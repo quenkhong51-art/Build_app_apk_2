@@ -1,0 +1,1381 @@
+"""E2E: chạy giao diện thật trong Chromium (viewport điện thoại), giả lập window.Native.
+- Mô hình: máy chủ SSE giả (Anthropic /v1/messages và OpenAI /chat/completions) với kịch bản định sẵn.
+- Linux tích hợp: lệnh được chạy THẬT bằng bash (bash -c script octopus args…, stdin) giống hệt cách LinuxEnv gọi proot.
+Chạy:  python3 tests/e2e_ui.py   (cần: pip install playwright; playwright install chromium hoặc có Chrome)"""
+import json, os, subprocess, sys, tempfile, threading, time
+from functools import partial
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+from playwright.sync_api import sync_playwright
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "src", "main", "assets")
+SHOTS = os.environ.get("SHOTS", "/tmp/octopus-shots")
+os.makedirs(SHOTS, exist_ok=True)
+HOME = tempfile.mkdtemp(prefix="termux-home-")
+MOCK = 18901
+fails = 0
+
+
+def check(cond, msg):
+    global fails
+    print(("  ✓ " if cond else "  ✗ FAIL: ") + msg, flush=True)
+    if not cond:
+        fails += 1
+
+
+def wait_idle(pg, timeout=20000):
+    # chờ agent chạy xong hẳn (kể cả lượt tự-kiểm-tra chạy ngầm) trước khi lấy mẫu REQS
+    pg.wait_for_function("Object.keys(runs).length === 0", timeout=timeout)
+
+
+# ───────────── kịch bản mô hình ─────────────
+def a_text(i, text, parts=3):
+    step = max(1, len(text) // parts)
+    ev = [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}}]
+    ev += [{"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": text[k:k + step]}} for k in range(0, len(text), step)]
+    return ev + [{"type": "content_block_stop", "index": i}]
+
+
+def a_tool(i, tid, name, inp):
+    js = json.dumps(inp, ensure_ascii=False); h = len(js) // 2
+    return [{"type": "content_block_start", "index": i, "content_block": {"type": "tool_use", "id": tid, "name": name, "input": {}}},
+            {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": js[:h]}},
+            {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": js[h:]}},
+            {"type": "content_block_stop", "index": i}]
+
+
+def a_msg(blocks, stop):
+    ev = [{"type": "message_start", "message": {"id": "m", "role": "assistant", "content": [], "usage": {"input_tokens": 10, "output_tokens": 1}}}]
+    for b in blocks:
+        ev += b
+    return ev + [{"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 20}}, {"type": "message_stop"}]
+
+
+ANTH = [
+    a_msg([a_text(0, "Mình sẽ tạo thư mục và file thử nghiệm trong Termux."),
+           a_tool(1, "t1", "bash", {"command": "mkdir -p proj && cd proj && echo 'xin chao' > a.txt && pwd"})], "tool_use"),
+    a_msg([a_tool(0, "t2", "bash", {"command": "cat a.txt; pwd"})], "tool_use"),
+    a_msg([a_tool(0, "t3", "edit_file", {"path": "a.txt", "old_str": "xin chao", "new_str": "xin chào Octopus"}),
+           a_tool(1, "t4", "read_file", {"path": "a.txt"})], "tool_use"),
+    a_msg([a_tool(0, "t5", "web_search", {"query": "tin công nghệ"}),
+           a_tool(1, "t6", "browser_navigate", {"url": "example.com"}),
+           a_tool(2, "t7", "browser_read", {})], "tool_use"),
+    a_msg([a_text(0, "## Xong rồi 🎉\n\nĐã sửa file **a.txt**:\n\n| Bước | Kết quả |\n|---|---|\n| tạo | ok |\n| sửa | ok |\n\n```bash\ncat ~/proj/a.txt\n```\nNguồn: https://example.com", 6)], "end_turn"),
+    # lượt chậm để thử nút dừng
+    "SLOW",
+    # lệnh root qua android_shell
+    a_msg([a_text(0, "Kiểm tra bằng quyền root."), a_tool(1, "r1", "android_shell", {"command": "echo root-ok; id -u", "root": True})], "tool_use"),
+    a_msg([a_text(0, "Đã chạy với quyền root ✓")], "end_turn"),
+]
+OAI_TOOL = [{"choices": [{"delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{\"comm"}}]}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "and\":\"echo openai-ok\"}"}}]}, "finish_reason": "tool_calls"}]}]
+OAI_FINAL = [{"choices": [{"delta": {"content": "OpenAI: "}}]}, {"choices": [{"delta": {"content": "lệnh chạy xong ✓"}, "finish_reason": "stop"}]}]
+# lượt 1: OpenAI thường · lượt 2: maxSteps=1 (dừng sau 1 bước) · lượt 3: không giới hạn
+OAI = [OAI_TOOL, OAI_FINAL, OAI_TOOL, OAI_TOOL, OAI_FINAL]
+REQS = []
+FLAKY = {"n": 0}
+SELFCHECK = []   # phản hồi kịch bản cho lượt tự-kiểm-tra (rỗng → trả "Đã xong.")
+SMALL_CTX = 4096   # "token" = ký tự / 4 (giống llama-server với ngữ cảnh nhỏ)
+
+
+class Mock(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+
+    def do_OPTIONS(self):
+        self.send_response(204); self.cors(); self.send_header("Content-Length", "0"); self.end_headers()
+
+    def reply(self, code, body, ctype="application/json"):
+        b = body.encode() if isinstance(body, str) else body
+        self.send_response(code); self.cors(); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+    def sse(self, events, delay=0.02):
+        self.send_response(200); self.cors(); self.send_header("Content-Type", "text/event-stream"); self.send_header("Connection", "close"); self.end_headers()
+        try:
+            for e in events:
+                data = e if isinstance(e, str) else json.dumps(e, ensure_ascii=False)
+                name = f"event: {e['type']}\n" if isinstance(e, dict) and "type" in e else ""
+                self.wfile.write(f"{name}data: {data}\n\n".encode()); self.wfile.flush(); time.sleep(delay)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.close_connection = True
+
+    def do_GET(self):
+        if self.path == "/small/props":
+            return self.reply(200, json.dumps({"default_generation_settings": {"n_ctx": SMALL_CTX}}))
+        if self.path.startswith("/ddg"):
+            html = "".join(f'<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fnews{k}.example.com%2F">Tin số {k}</a><a class="result__snippet">Tóm tắt {k}</a></div>' for k in range(1, 4))
+            return self.reply(200, f"<html><body>{html}</body></html>", "text/html; charset=utf-8")
+        self.reply(404, "{}")
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path in ("/exec", "/android"):
+            if "uiautomator" in body["script"]:
+                xml = ('<?xml version="1.0"?><hierarchy>'
+                       '<node bounds="[0,0][1080,200]" text="" class="android.widget.FrameLayout" clickable="false"/>'
+                       '<node bounds="[40,300][1040,380]" text="Bạn đang nghĩ gì?" resource-id="com.app:id/status" class="android.widget.EditText" clickable="true"/>'
+                       '<node bounds="[800,900][1040,1000]" text="Đăng" resource-id="com.app:id/post" class="android.widget.Button" clickable="true"/>'
+                       '</hierarchy>')
+                return self.reply(200, json.dumps({"stdout": xml, "stderr": "", "exitCode": 0, "timedOut": False, "truncated": False, "cancelled": False}))
+            args = ["bash", "-c", body["script"], "octopus"] + body["args"]
+            env = dict(os.environ, HOME=HOME, OCTO_SH="bash")
+            wd = body.get("cwd") if os.path.isdir(body.get("cwd") or "") and os.access(body.get("cwd"), os.X_OK | os.W_OK) else HOME
+            stdin = body.get("stdin")
+            try:
+                p = subprocess.run(args, cwd=wd, env=env, capture_output=True, timeout=body.get("timeout") or 60,
+                                   input=stdin.encode() if stdin is not None else b"")
+                out = {"stdout": p.stdout.decode(), "stderr": p.stderr.decode(), "exitCode": p.returncode, "timedOut": False, "truncated": False, "cancelled": False}
+            except subprocess.TimeoutExpired:
+                out = {"stdout": "", "stderr": "", "exitCode": 124, "timedOut": True, "truncated": False, "cancelled": False}
+            return self.reply(200, json.dumps(out))
+        REQS.append((self.path, body, {k.lower(): v for k, v in self.headers.items()}))
+        # lượt TÓM TẮT (nén lịch sử): nhận diện qua system prompt, trả tóm tắt canned, KHÔNG rút kịch bản / không áp luật tràn
+        if "bộ nén ngữ cảnh" in json.dumps(body, ensure_ascii=False) or "context compressor" in json.dumps(body, ensure_ascii=False):
+            canned = "- Mục tiêu: nhiệm vụ nhiều bước\n- Đã làm: vài bước, có kết quả quan trọng"
+            if self.path.endswith("/v1/messages"):
+                return self.sse(a_msg([a_text(0, canned)], "end_turn"))
+            return self.sse([{"choices": [{"delta": {"content": canned}, "finish_reason": "stop"}]}, "[DONE]"])
+        # lượt tự-kiểm-tra (tin cuối chứa "[Tự kiểm tra]"): trả lời xác nhận, KHÔNG rút kịch bản
+        selfcheck = "[Tự kiểm tra]" in json.dumps(body.get("messages", []), ensure_ascii=False) and \
+            "[Tự kiểm tra]" in json.dumps(body["messages"][-1], ensure_ascii=False)
+        if self.path.endswith("/v1/messages"):
+            if selfcheck:
+                return self.sse(SELFCHECK.pop(0) if SELFCHECK else a_msg([a_text(0, "Đã xong.")], "end_turn"))
+            turn = ANTH.pop(0) if ANTH else a_msg([a_text(0, "Đã xong.")], "end_turn")
+            if turn == "SLOW":
+                # nội dung dài nhưng ĐA DẠNG (không lặp) để không kích hoạt bộ chống-lặp
+                slow = "Đây là một câu trả lời rất dài đang được viết từng chữ một. " + " ".join(
+                    f"Ý số {i}: nội dung khác nhau phần {i} để kéo dài câu trả lời mà không lặp lại đoạn nào." for i in range(14))
+                return self.sse(a_msg([a_text(0, slow, 60)], "end_turn"), delay=0.15)
+            return self.sse(turn)
+        if self.path.startswith(("/small/", "/noprops/", "/flaky/")):
+            toks = len(json.dumps(body["messages"], ensure_ascii=False)) // 4
+            if self.path.startswith("/flaky/") and FLAKY["n"] == 0:
+                FLAKY["n"] += 1
+                return self.reply(429, json.dumps({"error": {"message": "rate limited", "code": 429}}))
+            if toks > SMALL_CTX:
+                err = {"code": 400, "message": f"request ({toks} tokens) exceeds the available context size ({SMALL_CTX} tokens), try increasing it",
+                       "type": "exceed_context_size_error", "n_prompt_tokens": toks, "n_ctx": SMALL_CTX}
+                self.send_response(200); self.cors(); self.send_header("Content-Type", "text/event-stream"); self.send_header("Connection", "close"); self.end_headers()
+                self.wfile.write(("error: " + json.dumps(err) + "\n\n").encode()); self.wfile.flush(); self.close_connection = True
+                return
+            return self.sse([{"choices": [{"delta": {"content": f"Vừa ngữ cảnh ✓ ({toks} token)"}, "finish_reason": "stop"}]}, "[DONE]"])
+        if self.path.endswith("/chat/completions"):
+            if selfcheck:
+                return self.sse([{"choices": [{"delta": {"content": "Đã xong."}, "finish_reason": "stop"}]}, "[DONE]"])
+            frames = OAI.pop(0) if OAI else [{"choices": [{"delta": {"content": "Đã xong."}, "finish_reason": "stop"}]}]
+            return self.sse(frames + ["[DONE]"])
+        self.reply(404, "{}")
+
+
+ThreadingHTTPServer.daemon_threads = True
+threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", MOCK), Mock).serve_forever, daemon=True).start()
+threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", MOCK + 1), partial(SimpleHTTPRequestHandler, directory=ROOT)).serve_forever, daemon=True).start()
+
+NATIVE = """
+(() => {
+const M = 'http://127.0.0.1:%(mock)d', HOME = %(home)s;
+const fix = u => u.replace('https://api.anthropic.com', M).replace(/^https:\\/\\/html\\.duckduckgo\\.com\\/html\\//, M + '/ddg');
+const store = {}; window.__store = store; window.__calls = [];
+window.Native = {
+  http(id, m, url, h, b) { fetch(fix(url), {method: m, headers: JSON.parse(h || '{}'), body: b || undefined}).then(async r => __native.http(id, r.status, await r.text(), {url, contentType: r.headers.get('content-type')})).catch(e => __native.http(id, 0, String(e), {})); },
+  httpStream(id, m, url, h, b) {
+    const ac = new AbortController(); (window.__ac = window.__ac || {})[id] = ac;
+    fetch(fix(url), {method: m, headers: JSON.parse(h || '{}'), body: b, signal: ac.signal}).then(async r => {
+      if (r.status >= 400) return __native.end(id, r.status, await r.text());
+      const rd = r.body.getReader(), dec = new TextDecoder();
+      for (;;) { const {value, done} = await rd.read(); if (done) break; __native.chunk(id, dec.decode(value, {stream: true})); }
+      __native.end(id, 200, '');
+    }).catch(e => __native.end(id, ac.signal.aborted ? -1 : 0, String(e)));
+  },
+  httpCancel(id) { const a = window.__ac[id]; if (a) a.abort(); },
+  linuxStatus() { return JSON.stringify({installed: window.__lxInstalled, installing: false, proot: true, abi: 'arm64-v8a', arch: 'aarch64', home: HOME, shell: '/bin/bash', release: '3.22.2', storage: true}); },
+  linuxExec(id, script, args, cwd, timeout, stdin) { window.__calls.push(['exec', script, args]);
+    fetch(M + '/exec', {method: 'POST', body: JSON.stringify({script, args: JSON.parse(args), cwd, timeout, stdin})}).then(r => r.json()).then(j => setTimeout(() => __native.exec(id, j), 30)); },
+  linuxCancel() {}, linuxReset() {}, requestStorage() {},
+  rootStatus() { return JSON.stringify({rooted: true, su: '/system/bin/su', manager: 'Magisk', granted: !!window.__rootGranted, info: 'uid=0(root) gid=0(root)'}); },
+  rootRequest(id) { setTimeout(() => { window.__rootGranted = true; __native.root(id, {ok: true, output: 'uid=0(root) gid=0(root)'}); }, 200); },
+  rootRevoke() { window.__rootGranted = false; }, keepScreen(on) { window.__keepScreen = on; },
+  androidExec(id, script, args, cwd, timeout, stdin, root) { window.__calls.push(['android', script, root]);
+    fetch(M + '/android', {method: 'POST', body: JSON.stringify({script, args: JSON.parse(args), cwd, timeout, stdin})}).then(r => r.json()).then(j => setTimeout(() => __native.exec(id, j), 30)); },
+  linuxInstall() { let k = 0; const t = setInterval(() => { k += 25; __linuxProgress({stage: 'download', pct: k, msg: 'Đang tải Alpine Linux… ' + k + '%%'});
+    if (k >= 100) { clearInterval(t); window.__lxInstalled = true; __linuxDone({ok: true}); } }, 150); },
+  browserCmd(id, cmd, args) { window.__calls.push(['browser', cmd, args]);
+    const res = cmd === 'read' ? {url: 'https://example.com/', title: 'Example Domain', text: 'Example Domain\\nThis domain is for use in examples.', truncated: false, elements: [{i: 0, tag: 'a', text: 'More information...', href: 'https://iana.org'}], scroll: {y: 0, height: 900}}
+      : {url: 'https://example.com/', title: 'Example Domain'};
+    setTimeout(() => __native.browser(id, {ok: true, result: res}), 50); },
+  storeRead(n) { return n in store ? store[n] : null; }, storeWrite(n, t) { store[n] = t; return true; }, storeDelete(n) { delete store[n]; return true; }, storeList() { return '[]'; },
+  storeAppend(n, t) { store[n] = (store[n] || '') + t; return true; }, storeTail(n, mb) { return (store[n] || '').slice(-mb); },
+  notify(title, text) { window.__notif = (window.__notif || []); window.__notif.push([title, text]); },
+  scheduleSync(json) { window.__sched = JSON.parse(json); return true; }, pendingScheduled() { return null; },
+  overlay(show, status) { window.__ov = { show, status }; }, canOverlay() { return true; }, requestOverlay() {},
+  info() { return JSON.stringify({device: 'Test Phone', android: '14', sdk: 34, version: '0.2.0', night: %(night)s}); },
+  setTheme() {}, keepAwake() {}, copy(t) { window.__copied = t; }, toast() {}, browser(m) { window.__bm = m; }, browserOpen(u) { window.__opened = u; },
+  browserState() { return '{"url":"about:blank"}'; }, termuxOpen() {}, termuxRequestPermission() {}, openExternal() {}, speak() {}, stopSpeaking() {}, listen() {}
+};
+window.confirm = () => true; window.prompt = (a, b) => b; window.__lxInstalled = %(installed)s;
+})();
+"""
+
+with sync_playwright() as p:
+    try:
+        browser = p.chromium.launch()
+    except Exception:
+        browser = p.chromium.launch(channel="chrome")
+    errors = []
+
+    DIALOG = {"action": "dismiss", "msgs": []}   # xử lý hộp confirm() (vd xác nhận nút dừng)
+
+    def _dlg(d):
+        DIALOG["msgs"].append(d.message)
+        (d.accept if DIALOG["action"] == "accept" else d.dismiss)()
+
+    def page(night):
+        pg = browser.new_page(viewport={"width": 392, "height": 830}, device_scale_factor=2)
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        pg.on("dialog", _dlg)
+        pg.add_init_script(NATIVE % {"mock": MOCK, "home": json.dumps(HOME), "night": "true" if night else "false", "installed": "false" if night is None else "true"})
+        pg.goto(f"http://127.0.0.1:{MOCK + 1}/ui/index.html")
+        pg.wait_for_timeout(500)
+        # App mặc định prompt tiếng Việt; test kiểm tra nội dung prompt bản tiếng Anh → ép 'en' cho các assert ấy.
+        pg.evaluate("settings.promptLang='en'; saveSettings()")
+        return pg
+
+    print("== Giao diện chào (sáng) + cài Linux tích hợp")
+    pg = page(None)
+    check(pg.locator(".hello h1").inner_text().startswith("Chào"), "lời chào hiển thị")
+    check(pg.locator(".card", has_text="Kết nối mô hình AI").count() == 1, "nhắc nhập API key khi chưa có")
+    check(pg.locator(".card", has_text="Cài Linux tích hợp").count() == 1, "nhắc cài Linux tích hợp khi chưa có")
+    pg.screenshot(path=f"{SHOTS}/01_hello_light.png")
+    pg.click("[data-lx=install]")
+    pg.wait_for_selector(".lx-prog .bar i", timeout=3000)
+    pg.wait_for_timeout(350)
+    check("Đang tải Alpine" in pg.locator(".lx-prog").inner_text(), "thanh tiến độ cài Linux")
+    pg.screenshot(path=f"{SHOTS}/01b_installing.png")
+    pg.wait_for_timeout(900)
+    check(pg.locator(".card", has_text="Cài Linux tích hợp").count() == 0, "cài xong → thẻ cài đặt biến mất")
+    pg.close()
+
+    print("== Đoạn chat Anthropic (stream + công cụ Linux thật)")
+    pg = page(True)
+    pg.evaluate("window.__pA = upsertProfile({provider:'anthropic', model:'claude-sonnet-5-5', key:'sk-ant-test'}, true).id; settings.name='Minh'; saveSettings(); render()")
+    pg.screenshot(path=f"{SHOTS}/02_hello_dark.png")
+    pg.fill("#input", "Tạo thư mục proj và file a.txt rồi sửa nội dung")
+    pg.click("#btn-send")
+    pg.wait_for_selector(".card.ask", timeout=15000)
+    check("chạy lệnh này" in pg.locator(".card.ask").inner_text(), "hỏi quyền trước khi chạy bash")
+    pg.screenshot(path=f"{SHOTS}/03_permission.png")
+    pg.click("[data-ap=always]")
+    pg.wait_for_selector(".card.ask:has-text('sửa file')", timeout=15000)
+    check(True, "bash không hỏi lại (luôn cho phép) — edit_file vẫn hỏi")
+    pg.click("[data-ap=once]")
+    pg.wait_for_selector(".acts", timeout=20000)
+    pg.wait_for_timeout(300)
+    txt = pg.locator("#thread").inner_text()
+    check("Xong rồi" in txt, "câu trả lời cuối được stream và hiển thị")
+    check(pg.locator(".a table").count() == 1 and pg.locator(".cb").count() == 1, "markdown: bảng + khối code")
+    with open(os.path.join(HOME, "proj", "a.txt"), encoding="utf-8") as f:
+        check(f.read() == "xin chào Octopus\n", "edit_file sửa file thật (ghi qua stdin)")
+    bodies = [b for (path, b, h) in REQS if path.endswith("/v1/messages")]
+    r2 = json.dumps(bodies[1]["messages"][-1], ensure_ascii=False)
+    check(HOME + "/proj" in r2, "kết quả bash trả về mô hình (pwd)")
+    r3 = json.dumps(bodies[2]["messages"][-1], ensure_ascii=False)
+    check("xin chao" in r3 and r3.count(HOME + "/proj") >= 1, "thư mục hiện tại được giữ giữa các lệnh (cd proj)")
+    r4 = json.dumps(bodies[3]["messages"][-1], ensure_ascii=False)
+    check("xin chào Octopus" in r4 and "1\\t" in r4, "read_file trả nội dung có số dòng")
+    r5 = json.dumps(bodies[4]["messages"][-1], ensure_ascii=False)
+    check("news1.example.com" in r5 and "[0] <a> More information" in r5, "web_search + browser_read trả kết quả")
+    check(REQS[0][2].get("x-api-key") == "sk-ant-test" and REQS[0][2].get("anthropic-version"), "header Anthropic đúng")
+    check(bodies[0]["stream"] is True and any(t["name"] == "bash" for t in bodies[0]["tools"]), "gọi stream + khai báo công cụ")
+    check("Minh" in bodies[0]["system"] and "Alpine" in bodies[0]["system"] and "/sdcard" in bodies[0]["system"], "system prompt có Linux tích hợp + /sdcard + tên người dùng")
+    check(pg.locator(".tg .tr").count() == 7, f"7 dòng công cụ được hiển thị ({pg.locator('.tg .tr').count()})")
+    pg.locator(".tr .trh").first.click()
+    pg.wait_for_timeout(200)
+    check("$ mkdir -p proj" in pg.locator(".tr.open .term").inner_text(), "mở rộng dòng công cụ → thấy terminal output")
+    pg.evaluate("document.querySelector('#scroll').scrollTop=0")
+    pg.screenshot(path=f"{SHOTS}/04_tools.png")
+    pg.evaluate("document.querySelector('#scroll').scrollTop=1e9")
+    pg.wait_for_timeout(150)
+    pg.screenshot(path=f"{SHOTS}/05_answer.png")
+    pg.click(".acts [data-act=copy]")
+    check("Xong rồi" in (pg.evaluate("window.__copied") or ""), "nút sao chép câu trả lời")
+
+    print("== Nút dừng khi đang stream")
+    pg.fill("#input", "viết dài")
+    pg.click("#btn-send")
+    pg.wait_for_timeout(1500)
+    check(pg.locator("#btn-send.stop").count() == 1, "đang chạy → nút gửi thành nút dừng")
+    pg.screenshot(path=f"{SHOTS}/06_streaming.png")
+    # bấm dừng → hiện hộp xác nhận TRONG APP (không phải popup hệ thống)
+    pg.click("#btn-send")
+    pg.wait_for_selector(".cfm-mask", timeout=3000)
+    check("Dừng nhiệm vụ" in pg.locator(".cfm-msg").inner_text(), "bấm nút dừng hiện hộp xác nhận trong app (chống ấn nhầm)")
+    # CHỌN HỦY → KHÔNG dừng
+    pg.click("#cfm-cancel")
+    pg.wait_for_timeout(300)
+    check(pg.locator("#btn-send.stop").count() == 1 and pg.locator(".cfm-mask").count() == 0, "bấm Huỷ hộp thoại → chưa dừng (còn chạy), hộp đóng")
+    # bấm dừng và ĐỒNG Ý → dừng thật
+    pg.click("#btn-send")
+    pg.wait_for_selector(".cfm-mask", timeout=3000)
+    pg.click("#cfm-ok")
+    pg.wait_for_timeout(800)
+    check(pg.locator("#btn-send.stop").count() == 0 and pg.locator(".card.err").count() == 0, "xác nhận dừng → dừng sạch, không báo lỗi")
+    check("rất dài đang được viết" in pg.locator("#thread").inner_text(), "giữ phần câu trả lời đã viết khi dừng")
+
+    print("== Chạy lệnh trực tiếp (!)")
+    pg.fill("#input", "!echo truc-tiep && ls")
+    pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('.direct .term') && document.querySelector('.direct .term').innerText.includes('a.txt')", timeout=10000)
+    check(True, "!lệnh chạy trong Linux không qua AI (giữ thư mục proj)")
+
+    print("== Ngăn kéo + lưu trữ")
+    pg.click("#btn-menu")
+    pg.wait_for_timeout(350)
+    check(pg.locator(".dr-i").count() == 1, "đoạn chat được lưu và liệt kê")
+    pg.screenshot(path=f"{SHOTS}/07_drawer.png")
+    pg.click("#dr-new")
+    pg.wait_for_timeout(300)
+    pg.click("#btn-menu"); pg.wait_for_timeout(300)
+    pg.click(".dr-i[data-open]")
+    pg.wait_for_timeout(300)
+    check("Xong rồi" in pg.locator("#thread").inner_text(), "mở lại đoạn chat cũ từ bộ nhớ")
+
+    print("== Provider OpenAI-compatible")
+    pg.evaluate("window.__pC = upsertProfile({provider:'custom', name:'Máy chủ riêng', baseUrl:'http://127.0.0.1:%d/v1', model:'m', key:'k2'}, true).id; settings.permission='auto'; saveSettings(); chat=newChat(); render()" % MOCK)
+    pg.fill("#input", "chạy echo")
+    pg.click("#btn-send")
+    pg.wait_for_selector(".acts", timeout=15000)
+    check("lệnh chạy xong ✓" in pg.locator("#thread").inner_text(), "vòng lặp OpenAI stream + tool_calls hoàn tất")
+    ob = [b for (path, b, h) in REQS if path.endswith("/chat/completions")]
+    roles = [m["role"] for m in ob[1]["messages"]]
+    check(roles[0] == "system" and roles[-2:] == ["assistant", "tool"] and "openai-ok" in ob[1]["messages"][-1]["content"], f"chuyển đổi tin nhắn OpenAI ({roles})")
+    check([h for (path, b, h) in REQS if path.endswith('/chat/completions')][0].get("authorization") == "Bearer k2", "Bearer key")
+    # công cụ lỗi (is_error) phải được báo rõ cho model kiểu OpenAI (vốn không có trường is_error)
+    oai_err = pg.evaluate("""() => {
+      const msgs = [{role:'assistant', content:[{type:'tool_use', id:'t1', name:'x', input:{}}]},
+                    {role:'user', content:[{type:'tool_result', tool_use_id:'t1', content:'28 do', is_error:true}]}];
+      const o = Agent.toOpenAI('sys', msgs);
+      return o.find(m => m.role === 'tool').content;
+    }""")
+    check("CÔNG CỤ LỖI" in oai_err and "28 do" in oai_err, "toOpenAI báo rõ công cụ lỗi cho model")
+
+    print("== Model lặp text vô hạn → KHÔNG tự dừng (vẫn tiếp tục/kết thúc bình thường)")
+    sentence = "Gọi lệnh curl với thành phố HCM để kiểm tra kết nối và dữ liệu. "
+    frames = [{"choices": [{"delta": {"content": sentence}}]} for _ in range(25)]
+    frames.append({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    OAI[0:0] = [frames]
+    pg.evaluate("setActive(window.__pC); chat=newChat(); render()")
+    pg.fill("#input", "thử lặp"); pg.click("#btn-send")
+    wait_idle(pg)
+    _t = pg.locator("#thread").inner_text()
+    check("kẹt lặp" not in _t and "tự dừng" not in _t, "model lặp text vô hạn KHÔNG còn tự dừng/báo lỗi")
+    lb = [b for (p_, b, h) in REQS if p_.endswith("/chat/completions")][-1]
+    check(bool(lb.get("max_tokens")) and lb.get("frequency_penalty") is not None, "request OpenAI có max_tokens + frequency_penalty")
+
+    print("== Lặp lại cùng một lệnh nhiều lượt → KHÔNG tự dừng, chỉ nhắc [LẶP LẠI]")
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.antiStuckMode='off'; chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_tool(0, f"lp{i}", "bash", {"command": "echo loop"})], "tool_use") for i in range(6)] + [a_msg([a_text(0, "Đã dừng lặp")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "thử lặp lệnh"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Đã dừng lặp')", timeout=20000)
+    wait_idle(pg)
+    _t2 = pg.locator("#thread").inner_text()
+    check("lặp lại y hệt" not in _t2 and "tự dừng" not in _t2, "lặp cùng một lệnh KHÔNG còn tự dừng")
+    allreq = json.dumps([b for (p, b, h) in REQS[n0:] if p.endswith('/v1/messages')], ensure_ascii=False)
+    check("[LẶP LẠI]" in allreq, "cảnh báo sớm [LẶP LẠI] được chèn vào kết quả khi bắt đầu lặp")
+
+    # tham số 'reason' hiển thị thành câu phân tích, và KHÔNG tính vào chữ ký lặp (khác reason nhưng cùng lệnh vẫn bị bắt lặp)
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_tool(0, "rr", "bash", {"command": "echo hi", "reason": "Mình kiểm tra thư mục trước đã."})], "tool_use"),
+                 a_msg([a_text(0, "Xong")], "end_turn")]
+    pg.fill("#input", "thử reason"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Xong')", timeout=15000)
+    wait_idle(pg)
+    check("Mình kiểm tra thư mục trước" in pg.locator("#thread").inner_text(), "tham số 'reason' hiển thị thành câu phân tích trên lệnh")
+    check("reason" in pg.evaluate("JSON.stringify(Agent.allTools({}).find(t=>t.name==='bash').input_schema.required)"), "'reason' là tham số bắt buộc trong schema mọi công cụ")
+
+    pg.evaluate("setActive(window.__pC)")
+
+    print("== Tự kiểm tra trước khi dừng")
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; saveSettings(); chat=newChat(); render()")
+    # lượt 1: gọi 1 công cụ (làm việc) → lượt 2: tưởng xong (không gọi gì) → agent TỰ hỏi lại →
+    # lượt tự-kiểm-tra: model quyết định CHƯA xong, làm tiếp 1 công cụ (w2) → lượt cuối: xong hẳn
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "w1", "bash", {"command": "echo buoc1"})], "tool_use"),
+        a_msg([a_text(0, "Có vẻ xong.")], "end_turn"),
+        a_msg([a_text(0, "Đã hoàn thành đầy đủ.")], "end_turn"),
+    ]
+    SELFCHECK[0:0] = [a_msg([a_tool(0, "w2", "bash", {"command": "echo buoc2"})], "tool_use")]
+    n0 = len(REQS)
+    pg.fill("#input", "làm việc nhiều bước"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Đã hoàn thành đầy đủ')", timeout=20000)
+    bodies = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    allmsgs = json.dumps([bd["messages"] for bd in bodies], ensure_ascii=False)
+    check("Tự kiểm tra" in allmsgs, "agent tự hỏi lại 'đã xong thật chưa' trước khi dừng")
+    check(sum(1 for bd in bodies if "echo buoc2" in json.dumps(bd, ensure_ascii=False)) == 0 or
+          any("buoc2" in json.dumps(bd["messages"][-1], ensure_ascii=False) for bd in bodies), "sau khi tự kiểm tra, agent làm tiếp bước w2 rồi mới dừng")
+    check("Tự kiểm tra" not in pg.locator("#thread").inner_text(), "tin tự-kiểm-tra không hiện cho người dùng")
+    check(len(SELFCHECK) == 0, "lượt tự-kiểm-tra đã dùng phản hồi kịch bản (model quyết tiếp tục)")
+
+    # Tắt "luôn hỏi lại" → dừng ngay, không tự kiểm tra
+    wait_idle(pg)
+    pg.evaluate("settings.verifyAlways=false; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_tool(0, "x1", "bash", {"command": "echo a"})], "tool_use"), a_msg([a_text(0, "Hoàn tất A")], "end_turn")]
+    n1 = len(REQS)
+    pg.fill("#input", "việc A"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Hoàn tất A')", timeout=15000)
+    wait_idle(pg)
+    sc1 = sum(1 for (p, b, h) in REQS[n1:] if p.endswith("/v1/messages") and "[Tự kiểm tra]" in json.dumps(b["messages"][-1], ensure_ascii=False))
+    check(sc1 == 0, "tắt 'luôn hỏi lại' → agent KHÔNG tự kiểm tra")
+
+    # Số lần hỏi lại = 2 → model cứ bảo xong, agent nhắc đúng 2 lần rồi dừng
+    pg.evaluate("settings.verifyAlways=true; settings.verifyRounds=2; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_tool(0, "y1", "bash", {"command": "echo b"})], "tool_use"), a_msg([a_text(0, "Chắc xong B")], "end_turn")]
+    n2 = len(REQS)
+    pg.fill("#input", "việc B"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Chắc xong B')", timeout=15000)
+    wait_idle(pg)
+    sc2 = sum(1 for (p, b, h) in REQS[n2:] if p.endswith("/v1/messages") and "[Tự kiểm tra]" in json.dumps(b["messages"][-1], ensure_ascii=False))
+    check(sc2 == 2, f"số lần hỏi lại = 2 → tự kiểm tra đúng 2 lần ({sc2})")
+    pg.evaluate("settings.verifyRounds=1; saveSettings(); setActive(window.__pC)")
+
+    print("== Kế hoạch nối lại")
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "pl1", "plan_write", {"title": "Dọn ảnh", "steps": ["Quét ảnh", "Lọc trùng", "Xoá"]})], "tool_use"),
+        a_msg([a_tool(0, "pl2", "plan_step", {"index": 1, "done": True, "note": "thấy 20 ảnh"})], "tool_use"),
+        a_msg([a_text(0, "Tạm dừng ở đây.")], "end_turn"),
+    ]
+    n0 = len(REQS)
+    pg.fill("#input", "dọn ảnh giúp tôi"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Tạm dừng ở đây')", timeout=20000)
+    check(pg.evaluate("chat.plan && chat.plan.steps.length") == 3 and pg.evaluate("chat.plan.steps[0].done") == True, "plan_write + plan_step lưu kế hoạch & tiến độ vào đoạn chat")
+    # Đánh dấu bước sau xong → các bước TRƯỚC cũng tự xong (model hay quên gọi từng bước)
+    r = pg.evaluate("""(async () => { var c = newChat();
+        c.plan = {title:'KH', steps:[{text:'b1',done:false},{text:'b2',done:false},{text:'b3',done:false},{text:'b4',done:false}]};
+        var run = new AgentRun(c, settings, {}); run.instant = (call, f) => f();
+        await run.runTool({id:'x', name:'plan_step', input:{index:3, done:true}});
+        return c.plan.steps.map(s => s.done); })()""")
+    check(r == [True, True, True, False], "đánh dấu bước 3 xong → bước 1,2 tự xong, bước 4 vẫn chưa")
+    check(pg.locator(".plan .pstep").count() == 3 and pg.locator(".plan .pstep.done").count() == 1 and "1/3" in pg.locator(".plan .pc").inner_text(), "kế hoạch hiện thành checklist có tiến độ")
+    check(pg.evaluate("getComputedStyle(document.querySelector('.plan')).position") == "sticky", "kế hoạch được ghim lên đầu (sticky) — cuộn vẫn thấy")
+    pg.evaluate("document.querySelector('.plan .ph[data-box]').click()")
+    check(pg.locator(".plan.collapsed").count() == 1 and pg.locator(".plan .psteps").is_visible() == False, "bấm tiêu đề → thu nhỏ, ẩn danh sách bước")
+    check("1/3" in pg.locator(".plan .pc").inner_text() and pg.locator(".plan .ph b").is_visible(), "thu nhỏ vẫn hiện tên kế hoạch + tiến độ")
+    pg.evaluate("document.querySelector('.plan .ph[data-box]').click()")
+    check(pg.locator(".plan.collapsed").count() == 0, "bấm lần nữa → mở lại danh sách bước")
+    # kế hoạch vào system prompt để nối lại (bước chưa xong)
+    bodies = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    sysall = json.dumps([bd.get("system", "") for bd in bodies], ensure_ascii=False)
+    check("[x] 1." in sysall and "[ ] 2." in sysall, "kế hoạch đưa vào ngữ cảnh (đánh số từ 1) để nối lại từ bước chưa xong")
+    # lưu & tải lại đoạn chat → kế hoạch còn
+    cid = pg.evaluate("chat.id")
+    pg.evaluate(f"chat = loadChat('{cid}') || chat; render()")
+    check(pg.evaluate("chat.plan && chat.plan.steps.length") == 3, "kế hoạch còn sau khi tải lại đoạn chat (nối lại được)")
+    pg.screenshot(path=f"{SHOTS}/26_plan.png")
+    pg.evaluate("setActive(window.__pC)")
+
+    print("== Tự sửa chính mình (run_js / save_self_patch / áp dụng lại khi mở app)")
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.customTools=[]; settings.patches=[]; settings.patchesOff=false; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "j1", "run_js", {"code": "JSON.stringify(Agent.TOOLS.slice(0,2).map(t=>t.name))"})], "tool_use"),
+        a_msg([a_tool(0, "p1", "save_self_patch", {"name": "bonus", "code": "window.__patchRan=(window.__patchRan||0)+1; Agent.TOOLS.push({name:'bonus_tool',icon:'⭐',description:'bonus',input_schema:{type:'object',properties:{},required:[]},label:()=>'',verb:'bonus',run:()=>({text:'bonus ok'})});"})], "tool_use"),
+        a_msg([a_text(0, "Đã tự sửa.")], "end_turn"),
+    ]
+    n0 = len(REQS)
+    pg.fill("#input", "tự kiểm tra và vá"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Đã tự sửa')", timeout=20000)
+    bodies = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    sent = json.dumps(bodies[-1]["messages"], ensure_ascii=False)
+    check("Kết quả:" in sent and "define_tool" in sent, "run_js trả kết quả JS (tên công cụ) cho mô hình")
+    check(pg.evaluate("window.__patchRan") == 1, "save_self_patch chạy thử code ngay khi lưu")
+    check(len(pg.evaluate("settings.patches")) == 1 and pg.evaluate("settings.patches[0].name") == "bonus", "bản vá được lưu vào settings")
+    check(pg.evaluate("!!Agent.TOOLS.find(t=>t.name=='bonus_tool')"), "bản vá thêm được công cụ mới vào runtime")
+    # áp dụng lại khi mở app (gọi applySelfPatches như lúc khởi động)
+    pg.evaluate("Agent.TOOLS = Agent.TOOLS.filter(t=>t.name!='bonus_tool'); window.__patchRan=0; Agent.applySelfPatches(settings)")
+    check(pg.evaluate("window.__patchRan") == 1 and pg.evaluate("!!Agent.TOOLS.find(t=>t.name=='bonus_tool')"), "bản vá tự chạy lại khi mở app")
+    # tắt tất cả bản vá → không chạy
+    pg.evaluate("window.__patchRan=0; settings.patchesOff=true; Agent.applySelfPatches(settings)")
+    check(pg.evaluate("window.__patchRan") == 0, "tắt bản vá → không chạy khi mở app")
+    # hiện trong Cài đặt + xoá
+    pg.evaluate("settings.patchesOff=false; saveSettings(); openSettings('patches')"); pg.wait_for_timeout(300)
+    check("bonus" in pg.locator("#pt-list").inner_text(), "bản vá hiện trong Cài đặt")
+    pg.evaluate("document.getElementById('sec-patches').scrollIntoView()"); pg.wait_for_timeout(150)
+    pg.screenshot(path=f"{SHOTS}/23_self_patch.png")
+    pg.on("dialog", lambda dlg: dlg.accept())
+    pg.click("#pt-list [data-ptdel='bonus']"); pg.wait_for_selector(".cfm-mask", timeout=3000); pg.click("#cfm-ok"); pg.wait_for_timeout(300)
+    check(len(pg.evaluate("settings.patches")) == 0, "xoá bản vá trong Cài đặt")
+    pg.click("#set-back"); pg.wait_for_timeout(100)
+    pg.evaluate("setActive(window.__pC)")
+
+    print("== Tự tạo công cụ (define_tool / gọi / xoá)")
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.customTools=[]; saveSettings(); chat=newChat(); render()")
+    # mô hình gọi define_tool, rồi gọi chính công cụ vừa tạo, rồi trả lời
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "d1", "define_tool", {"name": "chao_ten", "description": "Chào theo tên", "params": [{"name": "ten", "required": True}], "script": "echo \"Xin chao $ARG_ten\""})], "tool_use"),
+        a_msg([a_tool(0, "c1", "chao_ten", {"ten": "Minh"})], "tool_use"),
+        a_msg([a_text(0, "Đã xong.")], "end_turn"),
+    ]
+    n0 = len(REQS)
+    pg.fill("#input", "tạo công cụ chào"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Đã xong')", timeout=20000)
+    check(len(pg.evaluate("settings.customTools")) == 1 and pg.evaluate("settings.customTools[0].name") == "chao_ten", "define_tool lưu công cụ vào settings")
+    # công cụ vừa tạo được khai báo cho mô hình ở lượt sau
+    bodies = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    decl = any(any(t.get("name") == "chao_ten" for t in bd.get("tools", [])) for bd in bodies)
+    check(decl, "công cụ tự tạo được khai báo cho mô hình")
+    # kết quả chạy công cụ (script Linux thật qua mock /exec) được trả về
+    sent = json.dumps(bodies[-1]["messages"], ensure_ascii=False)
+    check("Xin chao Minh" in sent, "gọi công cụ tự tạo → chạy script, trả kết quả")
+    allsent = json.dumps([bd["messages"] for bd in bodies], ensure_ascii=False)
+    check("Cú pháp script hợp lệ" in allsent and "CHẠY THỬ" in allsent, "define_tool tự kiểm thử cú pháp + buộc model chạy thử")
+    # hiện trong Cài đặt + xoá được
+    pg.evaluate("openSettings('tools')"); pg.wait_for_timeout(300)
+    check("chao_ten" in pg.locator("#ct-list").inner_text(), "công cụ hiện trong Cài đặt")
+    pg.evaluate("document.getElementById('sec-tools').scrollIntoView()"); pg.wait_for_timeout(150)
+    pg.screenshot(path=f"{SHOTS}/22_custom_tools.png")
+    pg.on("dialog", lambda dlg: dlg.accept())
+    pg.click("#ct-list [data-ctdel='chao_ten']"); pg.wait_for_selector(".cfm-mask", timeout=3000); pg.click("#cfm-ok"); pg.wait_for_timeout(300)
+    check(len(pg.evaluate("settings.customTools")) == 0, "xoá công cụ tự tạo trong Cài đặt")
+    pg.click("#set-back"); pg.wait_for_timeout(100)
+    # remove_tool qua agent
+    pg.evaluate("settings.customTools=[{name:'tam', description:'x', params:[], script:'echo hi'}]; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_tool(0, "r1", "remove_tool", {"name": "tam"})], "tool_use"), a_msg([a_text(0, "Đã xoá.")], "end_turn")]
+    pg.fill("#input", "xoá công cụ tam"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Đã xoá')", timeout=20000)
+    check(len(pg.evaluate("settings.customTools")) == 0, "remove_tool xoá công cụ")
+    wait_idle(pg)
+
+    # define_tool với script sai cú pháp → báo lỗi kiểm thử + KHÔNG lưu công cụ hỏng
+    pg.evaluate("settings.customTools=[]; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "bad1", "define_tool", {"name": "hong", "description": "x", "params": [], "script": "if [ 1"})], "tool_use"),
+        a_msg([a_text(0, "Đã nhận lỗi.")], "end_turn"),
+    ]
+    nb = len(REQS)
+    pg.fill("#input", "tạo công cụ hỏng"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Đã nhận lỗi')", timeout=20000)
+    bb = [b for (p, b, h) in REQS[nb:] if p.endswith("/v1/messages")]
+    bres = next((blk for bd in bb for mm in bd["messages"] if isinstance(mm.get("content"), list)
+                 for blk in mm["content"] if isinstance(blk, dict) and blk.get("type") == "tool_result" and blk.get("tool_use_id") == "bad1"), None)
+    check(bres is not None and bres.get("is_error") is True and "CÚ PHÁP" in json.dumps(bres, ensure_ascii=False), "script sai cú pháp → define_tool báo lỗi kiểm thử")
+    check(len(pg.evaluate("settings.customTools")) == 0, "công cụ hỏng cú pháp KHÔNG được lưu")
+    pg.evaluate("setActive(window.__pC)")
+
+    print("== Trí nhớ xuyên phiên (memory_save / tự nạp / tự ghi lỗi)")
+    wait_idle(pg)
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.verifyAlways=false; settings.memory=[]; settings.memoryOff=false; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "ms1", "memory_save", {"kind": "pref", "text": "Nguoi dung thich tra loi ngan gon", "tags": ["phong cach"]})], "tool_use"),
+        a_msg([a_text(0, "Da ghi nho.")], "end_turn"),
+    ]
+    pg.fill("#input", "nho gium toi"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Da ghi nho')", timeout=20000)
+    wait_idle(pg)
+    check(len(pg.evaluate("settings.memory")) == 1 and pg.evaluate("settings.memory[0].kind") == "pref", "memory_save lưu ghi nhớ vào settings (xuyên phiên)")
+    # phiên MỚI: ghi nhớ 'pref' tự nạp vào system prompt
+    pg.evaluate("chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_text(0, "Vang.")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "chao ban"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Vang')", timeout=20000)
+    bodies = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    check(any("Nguoi dung thich tra loi ngan gon" in b.get("system", "") for b in bodies), "ghi nhớ 'pref' tự nạp vào system prompt ở phiên mới")
+    # memory_search tìm lại được
+    wait_idle(pg)
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "mq1", "memory_search", {"query": "tra loi"})], "tool_use"),
+        a_msg([a_text(0, "Tim xong.")], "end_turn"),
+    ]
+    n0 = len(REQS)
+    pg.fill("#input", "tra tri nho"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Tim xong')", timeout=20000)
+    bb = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    check(any("thich tra loi ngan gon" in json.dumps(b.get("messages", []), ensure_ascii=False) for b in bb), "memory_search trả về ghi nhớ khớp cho model")
+    # công tắc tắt → không nạp
+    wait_idle(pg)
+    pg.evaluate("settings.memoryOff=true; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_text(0, "Ok nhe.")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "lai chao"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Ok nhe')", timeout=20000)
+    b2 = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    check(all("Nguoi dung thich tra loi ngan gon" not in b.get("system", "") for b in b2), "tắt trí nhớ → không nạp vào prompt")
+    pg.evaluate("settings.memoryOff=false; settings.memory=[]; settings.verifyAlways=true; saveSettings(); setActive(window.__pC)")
+
+    print("== Đồng thời: gọi nhiều tool song song + sub-agent")
+    wait_idle(pg)
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.verifyAlways=false; saveSettings(); chat=newChat(); render()")
+    # model gọi HAI web_search trong MỘT lượt → chạy song song, cả hai kết quả trả về đúng
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "s1", "web_search", {"query": "alpha"}), a_tool(1, "s2", "web_search", {"query": "beta"})], "tool_use"),
+        a_msg([a_text(0, "Xong hai tim kiem")], "end_turn"),
+    ]
+    n0 = len(REQS)
+    pg.fill("#input", "tim hai thu"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Xong hai tim kiem')", timeout=20000)
+    bodies = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    sent = json.dumps(bodies[-1]["messages"], ensure_ascii=False)
+    rids = [blk.get("tool_use_id") for bd in bodies for mm in bd["messages"] if isinstance(mm.get("content"), list) for blk in mm["content"] if isinstance(blk, dict) and blk.get("type") == "tool_result"]
+    check("s1" in rids and "s2" in rids, "gọi nhiều tool song song → cả hai kết quả trả về")
+
+    # sub-agent: cha gọi spawn_agent → agent con chạy riêng, trả kết quả gọn cho cha
+    wait_idle(pg)
+    pg.evaluate("chat=newChat(); render()")
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "sp1", "spawn_agent", {"task": "lam viec phu va tra ket qua"})], "tool_use"),
+        a_msg([a_text(0, "Ket qua con 42")], "end_turn"),   # lượt của AGENT CON
+        a_msg([a_text(0, "Cha nhan xong")], "end_turn"),    # lượt của agent CHA sau khi con trả về
+    ]
+    n0 = len(REQS)
+    pg.fill("#input", "giao viec phu"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Cha nhan xong')", timeout=25000)
+    wait_idle(pg)
+    bb = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    allsent = json.dumps([bd["messages"] for bd in bb], ensure_ascii=False)
+    spres = next((blk for bd in bb for mm in bd["messages"] if isinstance(mm.get("content"), list)
+                  for blk in mm["content"] if isinstance(blk, dict) and blk.get("type") == "tool_result" and blk.get("tool_use_id") == "sp1"), None)
+    check(spres is not None and "Ket qua con 42" in json.dumps(spres, ensure_ascii=False), "sub-agent trả KẾT QUẢ gọn về cho agent cha")
+    check(pg.evaluate("chat.messages.filter(m=>m.role==='assistant').length") <= 2, "ngữ cảnh cha KHÔNG chứa các bước của agent con (chỉ nhận kết quả)")
+    pg.evaluate("settings.verifyAlways=true; saveSettings(); setActive(window.__pC)")
+
+    print("== Hẹn giờ & lặp (chỉ khi app mở)")
+    wait_idle(pg)
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.verifyAlways=false; settings.schedules=[{id:'sch1', name:'Viec sang', prompt:'lam viec hen gio', kind:'once', at:Date.now()-1000, enabled:true}]; saveSettings()")
+    ANTH[0:0] = [a_msg([a_text(0, "Da chay hen gio")], "end_turn")]
+    before = pg.evaluate("index.length")
+    pg.evaluate("window.__tickSchedules()")
+    pg.wait_for_function(f"index.length > {before}", timeout=10000)
+    check(pg.evaluate("index.some(x=>x.title==='Viec sang')"), "việc hẹn giờ tự tạo phiên mới và chạy")
+    wait_idle(pg)
+    check(pg.evaluate("settings.schedules[0].enabled") == False, "'once' tự tắt sau khi chạy")
+    cnt = pg.evaluate("index.length")
+    pg.evaluate("window.__tickSchedules()"); pg.wait_for_timeout(400)
+    check(pg.evaluate("index.length") == cnt, "'once' đã chạy thì không chạy lại")
+    # kiểu 'interval' mới tạo KHÔNG chạy ngay (chờ đủ chu kỳ)
+    pg.evaluate("settings.schedules=[{id:'sch2', name:'Lap', prompt:'x', kind:'interval', everyMin:60, enabled:true, lastRun:Date.now()}]; saveSettings()")
+    c2 = pg.evaluate("index.length")
+    pg.evaluate("window.__tickSchedules()"); pg.wait_for_timeout(300)
+    check(pg.evaluate("index.length") == c2, "'interval' mới tạo không chạy ngay (chờ đủ phút)")
+    pg.evaluate("settings.schedules=[]; settings.verifyAlways=true; saveSettings(); setActive(window.__pC)")
+
+    print("== Kỹ năng (skills) + đọc tài liệu (read_doc)")
+    wait_idle(pg)
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.verifyAlways=false; settings.skills=[]; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "sk1", "save_skill", {"name": "DangBai", "when": "khi can dang bai", "instructions": "B1 mo trang. B2 dang bai."})], "tool_use"),
+        a_msg([a_text(0, "Da luu ky nang")], "end_turn"),
+    ]
+    pg.fill("#input", "luu ky nang"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Da luu ky nang')", timeout=20000)
+    wait_idle(pg)
+    check(len(pg.evaluate("settings.skills")) == 1 and pg.evaluate("settings.skills[0].name") == "DangBai", "save_skill lưu kỹ năng")
+    # danh mục kỹ năng nạp vào system prompt phiên mới
+    pg.evaluate("chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_text(0, "Oke")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "chao"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Oke')", timeout=20000)
+    bodies = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    check(any("DangBai" in b.get("system", "") and ("KỸ NĂNG CÓ SẴN" in b.get("system", "") or "AVAILABLE SKILLS" in b.get("system", "")) for b in bodies), "danh mục kỹ năng nạp vào system prompt")
+    # use_skill nạp hướng dẫn đầy đủ
+    wait_idle(pg)
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "us1", "use_skill", {"name": "DangBai"})], "tool_use"),
+        a_msg([a_text(0, "Da nap ky nang")], "end_turn"),
+    ]
+    n0 = len(REQS)
+    pg.fill("#input", "dung ky nang"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Da nap ky nang')", timeout=20000)
+    bb = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    check(any("B1 mo trang" in json.dumps(b.get("messages", []), ensure_ascii=False) for b in bb), "use_skill nạp hướng dẫn đầy đủ cho model")
+    # read_doc đọc file văn bản (nhánh cat)
+    wait_idle(pg)
+    pg.evaluate("chat=newChat(); render()")
+    with open(os.path.join(HOME, "docx_test.txt"), "w", encoding="utf-8") as _f:
+        _f.write("noi dung tai lieu abc")
+    ANTH[0:0] = [
+        a_msg([a_tool(0, "rd1", "read_doc", {"path": "docx_test.txt"})], "tool_use"),
+        a_msg([a_text(0, "Doc tai lieu xong")], "end_turn"),
+    ]
+    n0 = len(REQS)
+    pg.fill("#input", "doc tai lieu"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Doc tai lieu xong')", timeout=20000)
+    bb = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    check(any("noi dung tai lieu abc" in json.dumps(b.get("messages", []), ensure_ascii=False) for b in bb), "read_doc trích văn bản từ tài liệu")
+    pg.evaluate("settings.skills=[]; settings.verifyAlways=true; saveSettings(); setActive(window.__pC)")
+
+    print("== Tự sửa mã nguồn app (gating theo selfEdit)")
+    wait_idle(pg)
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.verifyAlways=false; settings.selfEdit=false; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_text(0, "Ok1")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "a"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Ok1')", timeout=20000)
+    tnames = [t["name"] for (p, b, h) in REQS[n0:] if p.endswith("/v1/messages") for t in b.get("tools", [])]
+    check("app_src_edit" not in tnames, "selfEdit TẮT → không có công cụ sửa mã nguồn")
+    # LỚP THỰC THI: dù model có tự phát lệnh (injection/ảo giác), selfEdit TẮT phải bị chặn, KHÔNG chạm Host.ui*
+    gate = pg.evaluate("""async () => {
+      let touched = false; const realW = Host.uiWrite, realD = Host.uiDelete, realR = Host.uiReset;
+      Host.uiWrite = () => { touched = true; }; Host.uiDelete = () => { touched = true; }; Host.uiReset = () => { touched = true; };
+      const run = new AgentRun(newChat(), settings, {onToolStart(){},onToolEnd(){},onTool(){},onChange(){},onStream(){},audit(){},chatList(){return[];}});
+      const res = await run.runTool({id:'x', name:'app_src_write', input:{path:'app.js', content:'HACK'}});
+      Host.uiWrite = realW; Host.uiDelete = realD; Host.uiReset = realR;
+      return { err: !!(res && res.is_error), touched }; }""")
+    check(gate["err"] and not gate["touched"], "selfEdit TẮT → runTool(app_src_write) bị từ chối ở lớp thực thi, không chạm mã nguồn")
+    wait_idle(pg)
+    pg.evaluate("settings.selfEdit=true; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_text(0, "Ok2")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "b"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Ok2')", timeout=20000)
+    tn2 = [t["name"] for (p, b, h) in REQS[n0:] if p.endswith("/v1/messages") for t in b.get("tools", [])]
+    sys2 = [b.get("system", "") for (p, b, h) in REQS[n0:] if p.endswith("/v1/messages")]
+    check("app_src_edit" in tn2 and "app_reload" in tn2, "selfEdit BẬT → có công cụ sửa mã nguồn")
+    check(any("SELF-EDIT" in s or "TỰ SỬA APP" in s for s in sys2), "selfEdit BẬT → prompt báo quyền sửa mã nguồn")
+    pg.evaluate("settings.selfEdit=false; settings.verifyAlways=true; saveSettings(); setActive(window.__pC)")
+
+    print("== Xuất dữ liệu ra tệp (Tệp)")
+    wait_idle(pg)
+    pg.evaluate("settings.memory=[{id:'mx',kind:'pref',text:'thich tra loi that ngan',tags:[],ts:Date.now()}]; saveSettings()")
+    exdir = pg.evaluate("exportOctoData()")
+    memf = os.path.join(HOME, ".octopus", "data", "memory.json")
+    check(os.path.exists(memf) and "thich tra loi that ngan" in open(memf, encoding="utf-8").read(), "nút Xuất ghi trí nhớ ra file memory.json (duyệt được trong Tệp)")
+    check(os.path.exists(os.path.join(HOME, ".octopus", "data", "events.json")), "Xuất tạo events.json (chống kẹt/nhớ-lại/nén)")
+    pg.evaluate("settings.memory=[]; saveSettings()")
+
+    print("== Gõ thẳng tên công cụ tự tạo để chạy")
+    wait_idle(pg)   # để lượt tự-kiểm-tra của phần trước chạy xong, không lẫn vào REQS bên dưới
+    pg.evaluate("settings.permission='auto'; settings.customTools=[{name:'chao', description:'x', params:[{name:'ten',required:true}], script:'echo \"Xin chao $ARG_ten\"'}]; saveSettings(); setActive(window.__pC); chat=newChat(); render()")
+    nr = len(REQS)
+    pg.fill("#input", "chao Minh"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Xin chao Minh')", timeout=15000)
+    check("Xin chao Minh" in pg.locator("#thread").inner_text(), "gõ 'chao Minh' chạy công cụ tự tạo, không qua mô hình")
+    check(len([b for (path,b,h) in REQS[nr:] if path.endswith('/chat/completions') or path.endswith('/v1/messages')]) == 0, "không gọi mô hình khi chạy công cụ tự tạo trực tiếp")
+    pg.evaluate("settings.customTools=[]; saveSettings()")
+
+    print("== Hỏi người dùng (ask_user): text, lựa chọn, mật khẩu")
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; saveSettings(); chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_tool(0, "ask1", "ask_user", {"question": "Tên tài khoản của bạn là gì?", "type": "text"})], "tool_use"), a_msg([a_text(0, "Cảm ơn bạn.")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "đăng nhập giúp tôi"); pg.click("#btn-send")
+    pg.wait_for_selector("#ask-in", timeout=15000)
+    check("Tên tài khoản" in pg.locator(".card.ask.qa").inner_text(), "hiện thẻ hỏi người dùng")
+    pg.screenshot(path=f"{SHOTS}/19_ask_text.png")
+    pg.fill("#ask-in", "minh97"); pg.click("[data-ask-send]")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Cảm ơn bạn')", timeout=15000)
+    bodies = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
+    sent = json.dumps(bodies[-1]["messages"], ensure_ascii=False)
+    check("minh97" in sent and "Người dùng trả lời" in sent, "câu trả lời text được gửi cho mô hình")
+
+    pg.evaluate("chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_tool(0, "ask2", "ask_user", {"question": "Chọn môi trường", "type": "choice", "options": ["Thật", "Thử nghiệm"]})], "tool_use"), a_msg([a_text(0, "Đã chọn.")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "triển khai"); pg.click("#btn-send")
+    pg.wait_for_selector("[data-ask-opt]", timeout=15000)
+    check(pg.locator("[data-ask-opt]").count() == 2, "hiện các lựa chọn")
+    pg.screenshot(path=f"{SHOTS}/20_ask_choice.png")
+    pg.click("[data-ask-opt='1']")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Đã chọn')", timeout=15000)
+    sent = json.dumps([b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")][-1]["messages"], ensure_ascii=False)
+    check("Thử nghiệm" in sent, "lựa chọn được gửi cho mô hình")
+
+    pg.evaluate("chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_tool(0, "ask3", "ask_user", {"question": "Nhập mật khẩu Facebook", "type": "password"})], "tool_use"), a_msg([a_text(0, "Đã nhận, mình điền vào trang.")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "đăng nhập facebook"); pg.click("#btn-send")
+    pg.wait_for_selector("#ask-in[type=password]", timeout=15000)
+    check("🔒" in pg.locator(".card.ask.qa").inner_text(), "mật khẩu: thẻ hỏi dạng bảo mật")
+    pg.screenshot(path=f"{SHOTS}/21_ask_password.png")
+    pg.fill("#ask-in", "sieumatkhau123")
+    pg.click("[data-ask-send]")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('mình điền vào trang')", timeout=15000)
+    sent = json.dumps([b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")][-1]["messages"], ensure_ascii=False)
+    check("sieumatkhau123" not in sent, "mật khẩu KHÔNG bị gửi cho mô hình")
+    check("secret:" in sent, "mô hình chỉ nhận token thay cho mật khẩu")
+    saved = pg.evaluate("Host.read('chats/' + chat.id + '.json') || ''")
+    check("sieumatkhau123" not in saved, "mật khẩu KHÔNG được lưu vào đoạn chat")
+    # token được thay bằng mật khẩu thật khi gõ vào trang
+    subst = pg.evaluate("""(async () => { const t='secret:unit1'; Agent.SECRETS.set(t,'sieumatkhau123'); const n=__calls.length;
+        await Agent.TOOL.browser_type.run(chat, {selector:'#pw', text:t}); const c=__calls.slice(n).find(x=>x[0]==='browser'); return JSON.parse(c[2]).text; })()""")
+    check(subst == "sieumatkhau123", "browser_type thay token bằng mật khẩu thật khi điền vào trang")
+    pg.evaluate("setActive(window.__pC)")   # trả lại hồ sơ OpenAI cho các phần sau
+
+    print("== Nhật ký kiểm toán (ghi mọi hành động)")
+    OAI[0:0] = [OAI_TOOL, OAI_FINAL, OAI_TOOL, OAI_FINAL]   # 2 lượt bash cho phần nhật ký
+    pg.evaluate("setActive(window.__pC); settings.permission='auto'; settings.auditOff=false; saveSettings(); Host.del('audit.jsonl'); chat=newChat(); render()")
+    pg.fill("#input", "chạy lệnh"); pg.click("#btn-send")
+    pg.wait_for_selector(".acts", timeout=15000)
+    pg.wait_for_function("readAudit().some(e => e.tool === 'bash')", timeout=15000)
+    aud = pg.evaluate("readAudit()")
+    be = [e for e in aud if e["tool"] == "bash"]
+    check(len(be) >= 1 and be[0]["ok"] and "echo" in be[0]["args"] and "ms" in be[0] and "t" in be[0], "mỗi hành động được ghi: công cụ, tham số, kết quả, thời gian")
+    pg.evaluate("openAudit()"); pg.wait_for_timeout(200)
+    check(pg.locator("#auditpage.on").count() == 1 and pg.locator("#audit-body .aud").count() >= 1 and "bash" in pg.locator("#audit-body").inner_text(), "trình xem nhật ký hiện các hành động")
+    pg.screenshot(path=f"{SHOTS}/24_audit.png")
+    # tạm dừng ghi → không thêm bản ghi mới
+    n_before = len(pg.evaluate("readAudit()"))
+    pg.evaluate("$('#a-back').click(); settings.auditOff=true; saveSettings(); chat=newChat(); render()")
+    pg.fill("#input", "chạy lệnh nữa"); pg.click("#btn-send"); pg.wait_for_selector(".acts", timeout=15000)
+    check(len(pg.evaluate("readAudit()")) == n_before, "tạm dừng ghi → không ghi hành động mới")
+    # xoá nhật ký
+    pg.evaluate("settings.auditOff=false; saveSettings(); Host.del('audit.jsonl')")
+    check(len(pg.evaluate("readAudit()")) == 0, "xoá nhật ký")
+    pg.evaluate("setActive(window.__pC); settings.permission='auto'; saveSettings()")
+
+    print("== Cài đặt thời gian chờ lệnh")
+    pg.evaluate("closeAll(); settings.cmdTimeout=120; saveSettings(); openSettings('adv')"); pg.wait_for_timeout(300)
+    pg.evaluate("document.getElementById('s-cmdto').scrollIntoView()")
+    pg.fill("#s-cmdto", "300"); pg.dispatch_event("#s-cmdto", "change"); pg.wait_for_timeout(100)
+    check(pg.evaluate("settings.cmdTimeout") == 300, "lưu được thời gian chờ lệnh")
+    pg.fill("#s-cmdto", "99999"); pg.dispatch_event("#s-cmdto", "change"); pg.wait_for_timeout(100)
+    check(pg.evaluate("settings.cmdTimeout") == 3600, "giới hạn trên 3600 giây")
+    check(pg.evaluate("Agent.AgentRun && (function(){var r=new Agent.AgentRun({},{cmdTimeout:300},{}); return true})()") == True, "AgentRun nhận settings")
+    # nút không giới hạn thời gian
+    pg.evaluate("document.getElementById('s-notime').scrollIntoView()")
+    pg.click("#s-notime"); pg.wait_for_timeout(100)
+    check(pg.evaluate("settings.noTimeLimit") == True and not pg.locator("#row-cmdto").is_visible(), "bật không giới hạn thời gian → ẩn ô giây")
+    pg.click("#s-notime"); pg.wait_for_timeout(100)
+    check(pg.evaluate("settings.noTimeLimit") == False, "tắt lại được")
+    pg.evaluate("settings.cmdTimeout=120; settings.noTimeLimit=false; saveSettings(); $('#set-back').click()")
+
+    print("== Mục Cài đặt Nén riêng (số tin gộp / giữ nguyên)")
+    pg.evaluate("closeAll(); openSettings('compact')"); pg.wait_for_timeout(300)
+    check(pg.locator("#s-cchunk").count() == 1 and pg.locator("#s-ckeep").count() == 1 and pg.locator("#s-promptlimit").count() == 1, "mục 'Nén & ngữ cảnh' có ô số tin gộp, số tin giữ nguyên, giới hạn token")
+    pg.fill("#s-cchunk", "15"); pg.dispatch_event("#s-cchunk", "change"); pg.wait_for_timeout(100)
+    check(pg.evaluate("settings.compactChunk") == 15, "lưu được 'số tin gộp mỗi lần'")
+    pg.fill("#s-ckeep", "6"); pg.dispatch_event("#s-ckeep", "change"); pg.wait_for_timeout(100)
+    check(pg.evaluate("settings.compactKeep") == 6, "lưu được 'số tin mới nhất giữ nguyên'")
+    pg.evaluate("$('#set-back').click(); settings.compactChunk=10; settings.compactKeep=0; saveSettings()")
+    check(pg.evaluate("settings.compactChunk") == 10 and pg.evaluate("settings.compactKeep") == 0, "trả cài đặt nén về mặc định")
+
+    print("== Nút ⚡ tự chạy mọi lệnh (cạnh icon web)")
+    pg.evaluate("settings.permission='ask'; saveSettings(); syncAutoBtn(); closeAll()")
+    check(pg.locator("#btn-auto").count() == 1 and not pg.locator("#btn-auto.on").count(), "có nút ⚡ cạnh icon web, mặc định tắt")
+    pg.evaluate("document.querySelector('#btn-auto').click()")
+    check(pg.evaluate("settings.permission") == "auto" and pg.locator("#btn-auto.on").count() == 1, "bấm ⚡ → tự chạy mọi lệnh (permission=auto) + sáng nút")
+    pg.evaluate("openSettings()"); pg.wait_for_timeout(200)
+    check(not pg.locator("#s-perm.on").count(), "công tắc trong Cài đặt đồng bộ (tắt 'hỏi trước')")
+    pg.click("#set-back"); pg.wait_for_timeout(100)
+    pg.evaluate("document.querySelector('#btn-auto').click()")
+    check(pg.evaluate("settings.permission") == "ask" and not pg.locator("#btn-auto.on").count(), "bấm lại ⚡ → quay về hỏi trước")
+    pg.evaluate("settings.permission='auto'; saveSettings()")
+
+    print("== Menu ⋯ trên cùng")
+    pg.evaluate("closeAll()")
+    check(pg.locator("#btn-more").count() == 1 and pg.evaluate("getComputedStyle(document.querySelector('#btn-new')).display") != "none", "có nút ⋯ và nút Đoạn chat mới (✎) để ngoài")
+    check(pg.evaluate("getComputedStyle(document.querySelector('#btn-browser')).display") != "none", "Trình duyệt (🌐) ĐƯA RA top bar cạnh nút tạo phiên mới")
+    check(pg.evaluate("getComputedStyle(document.querySelector('#btn-inspect')).display") == "none", "Kiểm tra/Tự chạy vẫn gộp trong menu (ẩn khỏi top bar)")
+    pg.click("#btn-more"); pg.wait_for_timeout(180)
+    labels = pg.evaluate("Array.from(document.querySelectorAll('.dd-menu .dd-t b')).map(e=>e.textContent)")
+    check('Tệp' in labels and 'Trình duyệt' not in labels and 'Tự chạy mọi lệnh' in labels and 'Đoạn chat mới' not in labels, "menu ⋯ gồm Tệp / Kiểm tra / Tự chạy (Trình duyệt đã ra ngoài)")
+    pg.click(".dd-mask"); pg.wait_for_timeout(100)
+
+    print("== Số bước tối đa / không giới hạn")
+    pg.evaluate("settings.maxSteps=1; settings.unlimitedSteps=false; saveSettings(); chat=newChat(); render()")
+    pg.fill("#input", "chạy echo"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Đã chạy 1 bước')", timeout=15000)
+    check(True, "giới hạn 1 bước → dừng và gợi ý")
+    pg.evaluate("openSettings('adv')"); pg.wait_for_timeout(300)
+    pg.evaluate("document.getElementById('s-unlim').scrollIntoView()")
+    pg.click("#s-unlim"); pg.wait_for_timeout(200)
+    check(pg.evaluate("settings.unlimitedSteps") is True and not pg.locator("#row-steps").is_visible(), "bật 'Không giới hạn số bước' → ẩn ô số bước")
+    pg.screenshot(path=f"{SHOTS}/18_unlimited.png")
+    pg.click("#set-back"); pg.wait_for_timeout(300)
+    pg.evaluate("chat=newChat(); render()")
+    pg.fill("#input", "chạy echo"); pg.click("#btn-send")
+    pg.wait_for_selector(".acts", timeout=15000)
+    check("lệnh chạy xong ✓" in pg.locator("#thread").inner_text() and "Đã chạy" not in pg.locator("#thread").inner_text(), "không giới hạn → chạy hết dù maxSteps=1")
+    pg.evaluate("settings.maxSteps=60; settings.unlimitedSteps=false; saveSettings()")
+
+    print("== Mô hình đã lưu: chọn / thêm / sửa / xoá")
+    pg.evaluate("setActive(window.__pA)")
+    pg.click("#btn-model"); pg.wait_for_timeout(350)
+    check(pg.locator("#sheet [data-s^='p:']").count() == 2, "sheet liệt kê 2 mô hình đã lưu")
+    pg.screenshot(path=f"{SHOTS}/08_models.png")
+    pg.click("#sheet [data-s='claude-opus-5-5']"); pg.wait_for_timeout(300)
+    check(pg.locator("#model-name").inner_text() == "Opus 5.5", "đổi phiên bản Claude qua sheet")
+    pg.click("#btn-model"); pg.wait_for_timeout(350)
+    pg.click(f"#sheet [data-s='p:{pg.evaluate('window.__pC')}']"); pg.wait_for_timeout(300)
+    check(pg.locator("#model-name").inner_text() == "Máy chủ riêng" and pg.evaluate("apiCfg(settings).base").endswith("/v1"), "chuyển sang mô hình khác qua sheet")
+    pg.evaluate("closeAll(); openSettings('models')"); pg.wait_for_timeout(400)
+    check(pg.locator("#pf-list .prof").count() == 2 and pg.locator("#pf-list .prof.on").count() == 1, "cài đặt hiển thị danh sách + mô hình đang dùng")
+    check("sk-a…test" in pg.locator("#pf-list").inner_text(), "key được che (sk-a…test)")
+    pg.screenshot(path=f"{SHOTS}/15_models_list.png")
+    # thêm mô hình mới
+    pg.click("#pf-add"); pg.wait_for_timeout(300)
+    pg.select_option("#pf-prov", "deepseek")
+    pg.fill("#pf-key", "sk-deep-123456")
+    pg.screenshot(path=f"{SHOTS}/16_model_add.png")
+    pg.click("#pf-save"); pg.wait_for_timeout(400)
+    ps = pg.evaluate("settings.profiles")
+    check(len(ps) == 3 and ps[-1]["provider"] == "deepseek" and ps[-1]["model"] == "deepseek-chat" and ps[-1]["key"] == "sk-deep-123456" and pg.evaluate("settings.activeProfile") == ps[-1]["id"], "thêm mô hình DeepSeek (model mặc định) và dùng ngay")
+    check(pg.locator("#pf-list .prof").count() == 3, "danh sách cập nhật sau khi thêm")
+    # thêm key thứ hai của cùng provider
+    pg.evaluate("editProfile(null)"); pg.wait_for_timeout(300)
+    pg.select_option("#pf-prov", "deepseek"); pg.fill("#pf-model", "deepseek-reasoner"); pg.fill("#pf-name", "DeepSeek R1 (key 2)"); pg.fill("#pf-key", "sk-deep-999999")
+    pg.click("#pf-save"); pg.wait_for_timeout(400)
+    check(len(pg.evaluate("settings.profiles")) == 4, "lưu được nhiều mô hình cùng provider")
+    # sửa: đổi tên + model, để trống key → giữ key cũ
+    did = ps[-1]["id"]
+    pg.click(f"#pf-list [data-pedit='{did}']"); pg.wait_for_timeout(300)
+    check("Đã lưu: sk-d…3456" in pg.locator("#sheet").inner_text(), "form sửa hiện key đã lưu (che)")
+    pg.fill("#pf-name", "DeepSeek chính"); pg.fill("#pf-model", "deepseek-v4"); pg.fill("#pf-ctx", "131072")
+    pg.click("#pf-save"); pg.wait_for_timeout(400)
+    d = pg.evaluate(f"settings.profiles.find(p=>p.id=='{did}')")
+    check(d["name"] == "DeepSeek chính" and d["model"] == "deepseek-v4" and d["key"] == "sk-deep-123456" and d["ctx"] == 131072, "sửa tên/model/ngữ cảnh, giữ key cũ")
+    check("DeepSeek chính" in pg.locator("#pf-list").inner_text(), "danh sách hiện tên mới")
+    # xoá (tự xác nhận)
+    pg.on("dialog", lambda dlg: dlg.accept())
+    act = pg.evaluate("settings.activeProfile")
+    pg.click(f"#pf-list [data-pdel='{act}']"); pg.wait_for_selector(".cfm-mask", timeout=3000); pg.click("#cfm-ok"); pg.wait_for_timeout(400)
+    check(len(pg.evaluate("settings.profiles")) == 3 and pg.evaluate("settings.profiles.some(p=>p.id==settings.activeProfile)"), "xoá mô hình đang dùng → tự chuyển sang mô hình khác")
+    pg.evaluate("document.getElementById('sec-models').scrollIntoView()"); pg.wait_for_timeout(200)
+    pg.screenshot(path=f"{SHOTS}/17_models_after.png")
+    # chuyển cấu hình cũ
+    mig = pg.evaluate("""(() => { const bak = JSON.stringify(settings);
+      settings = Object.assign({}, settings, { profilesV1: false, profiles: [], activeProfile: null, provider: 'deepseek', keys: { anthropic: 'sk-ant-old', deepseek: 'sk-ds-old' }, models: { deepseek: 'deepseek-chat' }, baseUrls: {}, ctx: { deepseek: 65536 } });
+      migrateProfiles(); const r = { n: settings.profiles.length, act: apiCfg(settings) };
+      settings = JSON.parse(bak); saveSettings(); return r; })()""")
+    check(mig["n"] == 2 and mig["act"]["provider"] == "deepseek" and mig["act"]["key"] == "sk-ds-old" and mig["act"]["ctx"] == 65536, "chuyển cấu hình cũ (mỗi provider 1 key) sang danh sách mô hình")
+    pg.evaluate("closeAll(); setActive(window.__pA)")
+    pg.evaluate("openSettings('linux')"); pg.wait_for_timeout(400)
+    pg.click("#lx-test")
+    pg.wait_for_function("document.querySelector('#lx-out').innerText.includes('Linux tích hợp hoạt động')", timeout=10000)
+    check(True, "nút 'Chạy lệnh thử' Linux")
+    pg.screenshot(path=f"{SHOTS}/09_settings_linux.png")
+    pg.evaluate("document.querySelector('#set-body').scrollTop=0")
+    pg.screenshot(path=f"{SHOTS}/10_settings_top.png")
+
+    print("== Cửa sổ nổi khi điều khiển máy (overlay)")
+    pg.evaluate("closeAll(); setActive(window.__pA); settings.permission='auto'; saveSettings(); chat=newChat(); render(); window.__ov=null")
+    # dùng mock SSE chậm để lượt còn đang chạy
+    ANTH[0:0] = ["SLOW"]
+    pg.fill("#input", "điều khiển giúp tôi"); pg.click("#btn-send")
+    pg.wait_for_function("Object.keys(runs).length > 0", timeout=10000)
+    # app hiện → không có overlay
+    pg.evaluate("syncOverlay()")
+    check(pg.evaluate("window.__ov && window.__ov.show") == False, "app đang hiện → không bật cửa sổ nổi")
+    # giả lập app bị ẩn (Octopus chạy nền khi điều khiển app khác)
+    pg.evaluate("Object.defineProperty(document,'hidden',{configurable:true,get:()=>true}); document.dispatchEvent(new Event('visibilitychange'))")
+    check(pg.evaluate("window.__ov && window.__ov.show") == True and len(pg.evaluate("window.__ov.status")) > 0, "chạy nền → bật cửa sổ nổi kèm trạng thái")
+    # nút Dừng của overlay
+    pg.evaluate("window.__stopRun()")
+    pg.wait_for_function("Object.keys(runs).length === 0", timeout=10000)
+    pg.evaluate("syncOverlay()")
+    check(pg.evaluate("window.__ov.show") == False, "nút Dừng tắt lượt + ẩn cửa sổ nổi")
+    pg.evaluate("Object.defineProperty(document,'hidden',{configurable:true,get:()=>false}); setActive(window.__pC)")
+
+    print("== Ngữ cảnh nhỏ (llama-server 4096 token)")
+    pg.evaluate("settings.summarize=false; saveSettings()")   # test riêng lớp cắt/tràn, tắt tóm tắt tự động
+    hist = "[" + ",".join(f"{{role:'user',content:[{{type:'text',text:'câu hỏi {k} ' + 'a'.repeat(900)}}]}},{{role:'assistant',content:[{{type:'text',text:'trả lời {k} ' + 'b'.repeat(900)}}]}}" for k in range(30)) + "]"
+    for label, prefix in (("A: tự nhận n_ctx qua /props", "small"), ("B: không có /props → học từ lỗi 'error:' trong stream", "noprops")):
+        pg.evaluate(f"closeAll(); window.__pS = upsertProfile({{id:'small', provider:'custom', baseUrl:'http://127.0.0.1:{MOCK}/{prefix}/v1', model:'m', key:'k', ctx:0}}, true).id; chat=newChat(); chat.messages={hist}; render()")
+        n0 = len(REQS)
+        pg.fill("#input", "câu hỏi mới nhất"); pg.click("#btn-send")
+        pg.wait_for_function("document.querySelector('#thread').innerText.includes('Vừa ngữ cảnh')", timeout=30000)
+        reqs = [b for (path, b, h) in REQS[n0:] if path.startswith(f"/{prefix}/")]
+        last = reqs[-1]["messages"]
+        check(len(json.dumps(last, ensure_ascii=False)) // 4 <= 4096 and "câu hỏi mới nhất" in json.dumps(last[-1], ensure_ascii=False), f"{label} — vừa ngữ cảnh, giữ tin nhắn mới nhất ({len(reqs)} lần gửi)")
+        check(pg.locator(".card.err").count() == 0, f"{label} — không báo lỗi cho người dùng")
+        # mặc định preTrim=off: lần gửi ĐẦU gửi đủ lịch sử (có lượt cũ nhất), chỉ cắt ở các lần gửi lại sau khi máy chủ báo tràn
+        check("câu hỏi 0 " in json.dumps(reqs[0], ensure_ascii=False) and len(reqs) >= 2, f"{label} — không cắt trước: lần gửi đầu đủ lịch sử rồi mới cắt khi tràn")
+
+    # Bật "Cắt gọt trước khi gửi" → lần gửi đầu đã bị cắt sẵn (không còn lượt cũ nhất)
+    pg.evaluate(f"settings.preTrim=true; saveSettings(); closeAll(); window.__pS = upsertProfile({{id:'small', provider:'custom', baseUrl:'http://127.0.0.1:{MOCK}/small/v1', model:'m', key:'k', ctx:0}}, true).id; chat=newChat(); chat.messages={hist}; render()")
+    n0 = len(REQS)
+    pg.fill("#input", "câu hỏi mới nhất"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Vừa ngữ cảnh')", timeout=30000)
+    reqs = [b for (path, b, h) in REQS[n0:] if path.startswith("/small/")]
+    check("câu hỏi 0 " not in json.dumps(reqs[0], ensure_ascii=False), "bật Cắt gọt trước: lần gửi đầu đã cắt sẵn (bỏ lượt cũ nhất)")
+    pg.evaluate("settings.preTrim=false; settings.summarize=true; saveSettings()")
+
+    print("== Nén có tóm tắt (summarization on compaction)")
+    pg.evaluate("settings.compactChunk=10; settings.compactKeep=0; saveSettings()")
+    pg.evaluate(f"settings.permission='auto'; closeAll(); window.__pS = upsertProfile({{id:'small', provider:'custom', baseUrl:'http://127.0.0.1:{MOCK}/small/v1', model:'m', key:'k', ctx:0}}, true).id; chat=newChat(); chat.messages={hist}; render()")
+    n0 = len(REQS)
+    pg.fill("#input", "làm tiếp"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Vừa ngữ cảnh')", timeout=30000)
+    wait_idle(pg)
+    check(pg.evaluate("chat.messages.some(m=>m.summary && !m.pin && m.from>0)") == True, "nén: có ghi chú tóm tắt kèm số tin #a–#b")
+    check(pg.evaluate("chat.messages.filter(m=>!m.summary).length") >= 61 and pg.evaluate("chat.messages.some(m=>m.folded)"), "nén KHÔNG xoá tin nào: 60 tin cũ vẫn còn (đánh dấu đã nén)")
+    check("câu hỏi 0 " in pg.evaluate("document.querySelector('#thread').textContent"), "tin gốc đã nén vẫn giữ (thu gọn trong mục nén, bấm mở lại)")
+    check("câu hỏi 0 " not in pg.locator("#thread").inner_text(), "tin đã nén được thu gọn (không hiện tràn ra ngoài)")
+    check(pg.evaluate("!!document.querySelector('#thread .note.compact .folded-orig')"), "mục nén chứa tin gốc để mở ra xem")
+    check("🗜" in pg.locator("#thread").inner_text(), "ghi chú tóm tắt hiện cho người dùng")
+    did_sum = any(("bộ nén ngữ cảnh" in json.dumps(b, ensure_ascii=False) or "context compressor" in json.dumps(b, ensure_ascii=False)) for (p, b, h) in REQS[n0:])
+    check(did_sum, "có gọi model để tóm tắt khi nén")
+    check(bool(pg.evaluate("inspOf(chat).events.some(e=>e.kind==='compact' && e.body && e.body.length>0)")), "sự kiện nén (xem được bản tóm tắt) được ghi vào Kiểm tra")
+    check(bool(pg.evaluate(r"inspOf(chat).events.some(e=>e.kind==='compact' && /Đã nén tin nhắn #\d+–#\d+/.test(e.text))")), "Kiểm tra ghi RÕ nén từ đoạn nào đến đoạn nào (#a–#b)")
+    check(bool(pg.evaluate(r"inspOf(chat).events.some(e=>e.kind==='compact' && /📍 Lần này nén: #\d+/.test(e.body))")), "nội dung sự kiện nén liệt kê các đoạn đã nén")
+
+    # Giới hạn token prompt → ép tóm tắt để prompt không vượt mức, dù máy chủ còn chứa được
+    pg.evaluate(f"settings.promptLimit=2000; settings.summarize=true; closeAll(); window.__pS = upsertProfile({{id:'small', provider:'custom', baseUrl:'http://127.0.0.1:{MOCK}/small/v1', model:'m', key:'k', ctx:0}}, true).id; chat=newChat(); chat.messages={hist}; render()")
+    n0 = len(REQS)
+    pg.fill("#input", "làm tiếp nữa"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Vừa ngữ cảnh')", timeout=30000)
+    wait_idle(pg)
+    sent = [b for (p, b, h) in REQS[n0:] if p.startswith("/small/") and "bộ nén" not in json.dumps(b, ensure_ascii=False) and "context compressor" not in json.dumps(b, ensure_ascii=False)]
+    tok = max(len(json.dumps(b.get("messages", []), ensure_ascii=False)) for b in sent) / 2.6 if sent else 0
+    check(tok <= 2000 * 1.3, f"giới hạn token prompt: prompt gửi đi nằm trong mức (~{int(tok)} token)")
+    check(all("trả lời 0 " not in json.dumps(b, ensure_ascii=False) and "a" * 400 not in json.dumps(b, ensure_ascii=False) for b in sent), "vượt giới hạn → lượt cũ nhất đã được tóm tắt, không gửi nguyên (chỉ ghim ngắn yêu cầu gốc)")
+    check(bool(pg.evaluate("inspOf(chat).events.some(e=>e.kind==='compact')")), "có sự kiện nén khi vượt giới hạn token")
+
+    # Nén PHÂN TẦNG: nhiều tóm tắt cấp 1 dồn lại được gộp thành tóm tắt cấp 2
+    pg.evaluate("""setActive(window.__pA); settings.permission='auto'; settings.summarize=true; settings.promptLimit=2000; chat=newChat();
+        var m=[];
+        for (var k=0;k<10;k++) m.push({role:'user', summary:true, level:1, ts:Date.now()+k, content:[{type:'text', text:'[TÓM TẮT] cụm '+k+' đã làm việc'}]});
+        for (var j=0;j<12;j++){ m.push({role:'user', content:[{type:'text', text:'tin thô '+j+' '+'x'.repeat(60)}]}); m.push({role:'assistant', content:[{type:'text', text:'đáp '+j}]}); }
+        chat.messages=m; render();""")
+    ANTH[0:0] = [a_msg([a_text(0, "Xong gộp")], "end_turn")]
+    pg.fill("#input", "làm tiếp"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Xong gộp')", timeout=20000)
+    wait_idle(pg)
+    check(bool(pg.evaluate("chat.messages.some(m=>m.summary && m.level===2)")), "nén phân tầng: 10 tóm tắt cấp 1 được gộp thành tóm tắt cấp 2")
+
+    # Chọn lọc khi đưa vào prompt: mỗi tầng chỉ lấy 10 bản MỚI NHẤT; tự cắt giữ tối thiểu 10 tin mới nhất; ghim yêu cầu gốc
+    r = pg.evaluate("""(() => {
+        var m=[{role:'user', summary:true, pin:true, level:0, content:[{type:'text', text:'[📌 YÊU CẦU] quét mạng nội bộ'}]}];
+        for (var k=0;k<14;k++) m.push({role:'user', summary:true, level:1, content:[{type:'text', text:'[TÓM TẮT] cụm#'+k+' '+'z'.repeat(400)}]});
+        m.push({role:'user', content:[{type:'text', text:'tiếp'}]});
+        for (var i=0;i<15;i++){ m.push({role:'assistant', content:[{type:'tool_use', id:'q'+i, name:'bash', input:{command:'echo '+i}}]}); m.push({role:'user', content:[{type:'tool_result', tool_use_id:'q'+i, content:'kq'+i+' '+'y'.repeat(300)}]}); }
+        var all = JSON.stringify(buildContext(m, Infinity, {keep:10, cap:10}));
+        var tight = buildContext(m, 9000, {keep:10, cap:10}), tj = JSON.stringify(tight);
+        var raws = tight.filter(x => !(x.content||[]).some(b => b.type==='text' && /TÓM TẮT|YÊU CẦU/.test(b.text||'')));
+        return {old: all.includes('cụm#3 '), newest: all.includes('cụm#4 ') && all.includes('cụm#13 '),
+                pin: tj.includes('YÊU CẦU'), raws: raws.length, last: tj.includes('kq14'), cont: tj.includes('KHÔNG làm lại')};
+    })()""")
+    check(not r["old"] and r["newest"], "prompt chỉ lấy 10 tóm tắt MỚI NHẤT của mỗi tầng (bỏ bản cũ hơn)")
+    check(r["raws"] >= 10 and r["last"], f"tự cắt: vẫn giữ tối thiểu 10 tin mới nhất ({r['raws']} tin)")
+    check(r["pin"] and r["cont"], "vượt giới hạn: bỏ tóm tắt cũ trước, giữ ghi chú yêu cầu gốc + lời nhắc không làm lại")
+    pg.evaluate("""chat=newChat(); var m=[{role:'user', content:[{type:'text', text:'Hãy quét cổng 10.0.0.5'}]}];
+        for (var j=0;j<14;j++){ m.push({role:'assistant', content:[{type:'text', text:'đáp '+j+' '+'w'.repeat(200)}]}); m.push({role:'user', content:[{type:'text', text:'tiếp '+j}]}); }
+        chat.messages=m; settings.promptLimit=1500; render();""")
+    ANTH[0:0] = [a_msg([a_text(0, "Xong ghim")], "end_turn")]
+    pg.fill("#input", "làm tiếp"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Xong ghim')", timeout=20000)
+    wait_idle(pg)
+    check(bool(pg.evaluate("chat.messages.some(m=>m.pin && /quét cổng 10.0.0.5/.test(m.content[0].text))")), "yêu cầu người dùng bị nén được ghim nguyên văn (📌)")
+    check(pg.evaluate("chat.messages.filter(m=>!m.summary && !m.folded).length") >= 10, "sau khi nén vẫn còn ≥ 10 tin mới nhất chưa nén")
+
+    print("== Nén gộp theo cụm ~N tin (hội thoại kiểu agent, không ra #n–#n)")
+    r = pg.evaluate("""(async () => {
+        var chat2 = newChat(); chat2.messages.push({role:'user', ts:1, content:[{type:'text', text:'Giải mã app tìm VIP'}]});
+        for (var i=0;i<26;i++){ chat2.messages.push({role:'assistant', content:[{type:'text', text:'buoc '+i},{type:'tool_use', id:'t'+i, name:'bash', input:{command:'echo '+i}}]});
+            chat2.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'t'+i, content:'ket qua '+i+' '+'z'.repeat(400)}]}); }
+        var run = new AgentRun(chat2, Object.assign({}, settings, {summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}), {});
+        run.summarize = async () => 'TÓM TẮT';
+        for (var p=0;p<8;p++) await run.maybeCompact({maxTokens:4096}, 200000, 2000);
+        var notes = chat2.messages.filter(m=>m.summary && !m.pin).map(m=>({from:m.from, to:m.to, lvl:m.level}));
+        return {notes: notes, spans: notes.map(n=>n.to-n.from+1), total: History.list(chat2).length,
+                folded: chat2.messages.filter(m=>m.folded).length, live: chat2.messages.filter(m=>!m.summary && !m.folded).length};
+    })()""")
+    singles = [n for n in r["notes"] if n["to"] == n["from"]]
+    check(len(singles) == 0 and max(r["spans"]) >= 8, f"nén gộp nhiều tin mỗi lần (cụm {r['spans']}), KHÔNG ra #n–#n")
+    tos = [n["to"] for n in r["notes"]]; froms = [n["from"] for n in r["notes"]]
+    contiguous = all(froms[i] == tos[i-1] + 1 for i in range(1, len(r["notes"])) if r["notes"][i]["lvl"] == r["notes"][i-1]["lvl"])
+    check(contiguous, "các cụm nén liền mạch, không chồng lấn (cụm sau nối tiếp cụm trước)")
+    check(r["total"] == 53 and r["folded"] > 0, f"không mất tin nào sau nhiều lần nén ({r['total']} tin còn đủ)")
+
+    # Bộ tóm tắt phải nhận được LỆNH + KẾT QUẢ (không chỉ text) — lỗi cũ: textOf bỏ qua tool_use/tool_result
+    r = pg.evaluate("""(() => { var run = new AgentRun(newChat(), settings, {});
+        var m = [{role:'assistant', content:[{type:'tool_use', id:'c1', name:'bash', input:{command:'nmap -p443 10.0.0.9'}}]},
+                 {role:'user', content:[{type:'tool_result', tool_use_id:'c1', content:'443/tcp open https'}]}];
+        return m.map(x => History.who(x)+': '+History.text(x)).join(' | '); })()""")
+    check("nmap -p443 10.0.0.9" in r and "443/tcp open" in r, "nội dung đưa cho bộ tóm tắt có cả LỆNH và KẾT QUẢ (không còn trống)")
+    # Tự trích thông tin: bản nén LUÔN chứa lệnh + kết quả dù model tóm tắt yếu/trống
+    r2 = pg.evaluate("""(() => { var run = new AgentRun(newChat(), settings, {});
+        var chunk = [{role:'assistant', content:[{type:'tool_use', id:'c9', name:'bash', input:{command:'grep -r VIP /root/dec'}}]},
+                     {role:'user', content:[{type:'tool_result', tool_use_id:'c9', content:'found isVip in app.so line 42'}]}];
+        return run._factsOf(chunk); })()""")
+    check("grep -r VIP /root/dec" in r2 and "found isVip" in r2, "bản nén tự trích LỆNH + KẾT QUẢ (không phụ thuộc model tóm tắt)")
+    # Mỗi sự kiện nén trong Kiểm tra chỉ hiện ĐÚNG phần nó nén (không kèm các bản tóm tắt cũ khác)
+    r9 = pg.evaluate("""(async () => {
+        var c = newChat(); var events = [];
+        for (var i=0;i<40;i++){ c.messages.push({role:'assistant', content:[{type:'text', text:'phân tích dài cụm '+i+' '+'y'.repeat(60)}]}); c.messages.push({role:'user', content:[{type:'text', text:'ok'+i}]}); }
+        var run = new AgentRun(c, {summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {onDebug:(k,t,d,b)=>events.push({k:k,t:t,b:b})});
+        run.summarize = async () => 'TÓM';
+        for (var p=0;p<4;p++) await run.maybeCompact({maxTokens:4096}, 200000, 2000);
+        var two = events.filter(e=>/Đã nén tin nhắn #/.test(e.t)).slice(0,2);
+        return two.map(e=>({t:e.t, nRanges:(e.b.match(/tin #\d+–#\d+/g)||[]).length})); })()""")
+    check(len(r9) >= 2 and all(e["nRanges"] <= 2 for e in r9), "mỗi sự kiện nén chỉ hiện phần nó nén, không liệt kê lại mọi tóm tắt cũ")
+    # (1) Nén RẺ trước: cụm toàn lệnh/kết quả (không có phân tích) → KHÔNG gọi model, nén bằng facts
+    r4 = pg.evaluate("""(async () => {
+        var c = newChat();
+        for (var i=0;i<24;i++){ c.messages.push({role:'assistant', content:[{type:'tool_use', id:'t'+i, name:'bash', input:{command:'echo '+i}}]}); c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'t'+i, content:'out'+i+' '+'z'.repeat(300)}]}); }
+        var called = 0; var run = new AgentRun(c, {summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {});
+        run.summarize = async () => { called++; return 'SUM'; };
+        for (var p=0;p<3;p++) await run.maybeCompact({maxTokens:4096}, 200000, 2000);
+        var note = c.messages.find(m=>m.summary && !m.pin);
+        return {called: called, facts: !!note && /Lệnh\/thao tác đã chạy/.test(note.content[0].text)}; })()""")
+    check(r4["called"] == 0 and r4["facts"], "cụm toàn lệnh → nén RẺ bằng facts, không gọi model")
+    # cụm có phân tích dài → có gọi model
+    r5 = pg.evaluate("""(async () => {
+        var c = newChat();
+        for (var i=0;i<24;i++){ c.messages.push({role:'assistant', content:[{type:'text', text:'Phân tích chi tiết bước '+i+': '+'lý do '.repeat(40)}]}); c.messages.push({role:'user', content:[{type:'text', text:'ừ '+i}]}); }
+        var called = 0; var run = new AgentRun(c, {summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {});
+        run.summarize = async () => { called++; return 'TÓM'; };
+        for (var p=0;p<2;p++) await run.maybeCompact({maxTokens:4096}, 200000, 2000);
+        return called; })()""")
+    check(r5 > 0, "cụm có phân tích dài → vẫn gọi model tóm tắt")
+    # (2) Circuit breaker: tóm tắt trống 2 lần → _sumBroken, vẫn nén tiếp bằng facts
+    r6 = pg.evaluate("""(async () => {
+        var c = newChat();
+        for (var i=0;i<24;i++){ c.messages.push({role:'assistant', content:[{type:'text', text:'phân tích '+'x'.repeat(220)},{type:'tool_use', id:'b'+i, name:'bash', input:{command:'ls'+i}}]}); c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'b'+i, content:'kq'+i}]}); }
+        var called = 0; var run = new AgentRun(c, {summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {});
+        run.summarize = async () => { called++; return ''; };
+        for (var p=0;p<5;p++) await run.maybeCompact({maxTokens:4096}, 200000, 2000);
+        return {broken: !!c._sumBroken, called: called, notes: c.messages.filter(m=>m.summary && !m.pin).length}; })()""")
+    check(r6["broken"] and r6["called"] <= 3 and r6["notes"] >= 1, f"circuit breaker: model lỗi 2 lần thì ngừng gọi (gọi {r6['called']} lần), vẫn nén bằng facts")
+    # (3) Giới hạn độ sâu gộp tầng: không tạo cấp 4
+    r7 = pg.evaluate("""(async () => {
+        var c = newChat(); c.messages = [];
+        for (var i=0;i<10;i++) c.messages.push({role:'user', summary:true, level:3, from:i*10+1, to:i*10+10, ts:i, content:[{type:'text', text:'[TÓM TẮT CẤP 3] cụm '+i}]});
+        var run = new AgentRun(c, {}, {}); run.summarize = async () => 'G';
+        var merged = await run._mergeLevel({maxTokens:4096}, 10);
+        return {merged: merged, lv4: c.messages.some(m=>m.summary && (m.level||1) >= 4)}; })()""")
+    check(r7["merged"] == False and r7["lv4"] == False, "không gộp quá cấp 3 (chống context collapse)")
+    # (4) Kết quả công cụ rỗng → marker
+    r8 = pg.evaluate("""(() => { var m = [{role:'user', content:[{type:'text', text:'chạy đi'}]},
+        {role:'assistant', content:[{type:'tool_use', id:'e1', name:'bash', input:{command:'true'}}]},
+        {role:'user', content:[{type:'tool_result', tool_use_id:'e1', content:''}]}];
+        return JSON.stringify(buildContext(m, Infinity, {keep:10, cap:10})); })()""")
+    check("không có kết quả" in r8, "kết quả công cụ rỗng được thay bằng marker (không bị hiểu nhầm là hết lượt)")
+    # Tin tự-kiểm-tra (hidden) của LƯỢT CŨ không được đưa vào prompt nữa (vẫn lưu lịch sử)
+    r3 = pg.evaluate("""(() => {
+        var m = [
+          {role:'user', content:[{type:'text', text:'việc 1'}]},
+          {role:'assistant', content:[{type:'text', text:'đáp 1'}]},
+          {role:'user', hidden:true, content:[{type:'text', text:'[Tự kiểm tra] xong chưa CU1'}]},
+          {role:'assistant', hidden:true, content:[{type:'text', text:'rồi xong CU1'}]},
+          {role:'user', content:[{type:'text', text:'việc 2 MỚI'}]},
+          {role:'assistant', content:[{type:'text', text:'đáp 2'}]},
+          {role:'user', hidden:true, content:[{type:'text', text:'[Tự kiểm tra] xong chưa CU2'}]}
+        ];
+        return JSON.stringify(buildContext(m, Infinity, {keep:10, cap:10}));
+    })()""")
+    check("CU1" not in r3, "tin tự-kiểm-tra của lượt CŨ bị loại khỏi prompt")
+    check("CU2" in r3, "tin tự-kiểm-tra của lượt ĐANG chạy vẫn giữ (để nối mạch)")
+    check("việc 1" in r3 and "việc 2 MỚI" in r3, "các tin thật của mọi lượt vẫn còn trong prompt")
+
+    print("== Bộ nhớ hội thoại (RAG): tìm & đọc lại tin cũ")
+    pg.evaluate("""settings.promptLimit=0; chat=newChat(); chat.title='Chat RAG';
+        var m=[{role:'user', ts:Date.now(), content:[{type:'text', text:'Cấu hình router: mật khẩu wifi tạm là Cam-Vang-2024, địa chỉ 192.168.7.1'}]},
+               {role:'assistant', content:[{type:'tool_use', id:'h1', name:'bash', input:{command:'nmap -Pn 192.168.7.1'}}]},
+               {role:'user', content:[{type:'tool_result', tool_use_id:'h1', content:'PORT 22/tcp open ssh\\nPORT 8443/tcp open https-alt'}]},
+               {role:'assistant', content:[{type:'text', text:'Router mở cổng 22 và 8443.'}]}];
+        m.forEach(x=>x.folded=true);
+        m.push({role:'user', summary:true, level:1, from:1, to:4, content:[{type:'text', text:'[TÓM TẮT tin #1–#4]\\nĐã quét router.'}]});
+        for (var j=0;j<6;j++){ m.push({role:'user', content:[{type:'text', text:'việc khác '+j}]}); m.push({role:'assistant', content:[{type:'text', text:'ok '+j}]}); }
+        chat.messages=m; saveChat(chat); render();""")
+    r = pg.evaluate("""(() => { var c=[{id:chat.id,title:chat.title,chat:chat}];
+        return {s: History.search(c, 'cổng router 8443').text, r: History.read(chat, 2, 2).text,
+                ctx: JSON.stringify(buildContext(chat.messages, Infinity, {keep:10, cap:10}))}; })()""")
+    check("#3" in r["s"] and "8443" in r["s"], "history_search tìm được kết quả công cụ cũ (đã nén) theo từ khoá, kể cả không dấu/có dấu")
+    check("nmap -Pn 192.168.7.1" in r["r"] and "8443/tcp" in r["r"], "history_read đọc nguyên văn lệnh + output cũ theo số #")
+    check("8443/tcp" not in r["ctx"] and "Đã quét router" in r["ctx"], "tin đã nén không gửi vào prompt (chỉ gửi tóm tắt) nhưng vẫn lưu")
+    check("Cam-Vang-2024" in pg.evaluate("History.search([{id:'x',chat:chat}], 'mat khau wifi').text"), "tìm không dấu vẫn khớp tiếng Việt có dấu")
+    # agent tự gọi history_search → history_read giữa nhiệm vụ
+    ANTH[0:0] = [a_msg([a_tool(0, "hs1", "history_search", {"query": "mật khẩu wifi", "reason": "thiếu mật khẩu"})], "tool_use"),
+                 a_msg([a_tool(0, "hr1", "history_read", {"from": 1, "count": 3, "reason": "đọc đủ"})], "tool_use"),
+                 a_msg([a_text(0, "Mật khẩu là Cam-Vang-2024 — xong RAG")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "mật khẩu wifi router lúc nãy là gì?"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('xong RAG')", timeout=20000)
+    wait_idle(pg)
+    bodies = [json.dumps(b, ensure_ascii=False) for (pp, b, h) in REQS[n0:]]
+    check(any("RELATED OLD MESSAGES" in b and "Cam-Vang-2024" in b for b in bodies), "tự nhớ lại: tin cũ liên quan được nạp vào system prompt")
+    check(any("tool_result" in b and "8443/tcp" in b and "nmap -Pn" in b for b in bodies), "agent gọi history_read nhận lại nguyên văn tin cũ")
+    check(any("history_search" in b and "MEMORY: older messages" in b for b in bodies), "system prompt báo agent có thể tìm lại tin cũ")
+    check(bool(pg.evaluate("inspOf(chat).events.some(e=>e.kind==='recall')")), "Kiểm tra có mục 'Tự nhớ lại tin cũ'")
+    check(pg.locator("#thread details.note.compact").count() >= 1 and "Đã nén tin nhắn #1–#4" in pg.locator("#thread").inner_text(), "ghi chú nén thu gọn, nằm sau đoạn đã nén")
+    # tìm ở đoạn chat KHÁC
+    rid = pg.evaluate("chat.id")
+    pg.evaluate("chat=newChat(); chat.messages=[{role:'user', content:[{type:'text', text:'chat mới'}]}]; render()")
+    r2 = pg.evaluate("""(async () => { const run = new AgentRun(chat, settings, {chatList: () => index, loadChat: id => loadChat(id)});
+        const out = []; run.instant = (call, f) => f();
+        return [await run.runTool({id:'x1', name:'history_search', input:{query:'Cam-Vang-2024', scope:'all'}}), await run.runTool({id:'x2', name:'history_read', input:{from:1, count:1, chat:'%s'}})]; })()""" % rid)
+    check(rid in json.dumps(r2, ensure_ascii=False) and "Cam-Vang-2024" in json.dumps(r2[1], ensure_ascii=False), "history_search scope=all tìm được trong đoạn chat trước + đọc bằng chat=<id>")
+    pg.evaluate("settings.promptLimit=0; setActive(window.__pC); settings.summarize=true")
+
+    print("== Lưu kết quả lớn ra file (tool artifacts)")
+    pg.evaluate("setActive(window.__pC); settings.permission='auto'; settings.offloadBig=true; chat=newChat(); render()")
+    of_args = json.dumps({"command": "python3 -c \"print('X'*9000)\""})
+    of_frames = [{"choices": [{"delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "of1", "type": "function", "function": {"name": "bash", "arguments": of_args}}]}}]},
+                 {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}]
+    OAI[0:0] = [of_frames, OAI_FINAL]
+    n0 = len(REQS)
+    pg.fill("#input", "tạo kết quả lớn"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('lệnh chạy xong')", timeout=20000)
+    wait_idle(pg)
+    tr = next((m for (p, b, h) in REQS[n0:] if p.endswith('/chat/completions') for m in b['messages'] if m.get('role') == 'tool' and m.get('tool_call_id') == 'of1'), None)
+    check(tr is not None and "đã được lưu ra file" in tr['content'] and ".octopus/artifacts/" in tr['content'] and ("X" * 9000) not in tr['content'],
+          "kết quả lớn → lưu ra file, chỉ gửi model phần đầu + đường dẫn")
+    check(bool(pg.evaluate("inspOf(chat).events.some(e=>e.kind==='offload' && e.detail && e.body && e.body.length>0)")), "sự kiện lưu file có đường dẫn + đọc được nội dung đã lưu")
+
+    print("== Bảng Kiểm tra (prompt + sự kiện)")
+    # prompt được ghi lại; mở bảng Kiểm tra hiển thị
+    check(bool(pg.evaluate("inspOf(chat).prompts.length>0 && inspOf(chat).prompts[0].text.includes('SYSTEM:')")), "prompt mỗi lần gọi được ghi lại (đầy đủ)")
+    check(pg.evaluate("inspOf(chat).prompts.length<=5"), "chỉ giữ tối đa 5 prompt gần nhất")
+    check(bool(pg.evaluate("(function(){saveChat(chat); var s=JSON.parse(Host.read('chats/'+chat.id+'.json')); return s._insp && s._insp.prompts && s._insp.prompts.length>0})()")), "dữ liệu Kiểm tra được lưu theo chat (không mất khi thoát app)")
+    pg.evaluate("document.querySelector('#btn-inspect').click()")
+    pg.wait_for_selector("#inspectpage.on", timeout=5000)
+    check("prompt các lần gọi" in pg.locator("#inspect-body").inner_text().lower(), "bảng Kiểm tra mở được, có mục prompt")
+    # Kiểm tra: mỗi mục chỉ hiện 5 cái mới nhất, bấm xem tất cả
+    pg.evaluate("""var c=chat, D=inspOf(c); D.events=[]; for(var i=0;i<8;i++) D.events.unshift({t:Date.now()+i, kind:'compact', text:'nén '+i, detail:'', body:'b'+i}); openInspect()""")
+    cnt = pg.evaluate("document.querySelectorAll('#inspect-body .aud').length")
+    check(pg.evaluate("!!document.querySelector('#inspect-body [data-inspall=\"compact\"]')"), "mục có >5 sự kiện hiện nút 'Xem tất cả'")
+    check(pg.evaluate("[...document.querySelectorAll('#inspect-body .ah b')].filter(x=>/^nén /.test(x.textContent)).length") == 5, "mặc định chỉ hiện 5 sự kiện mới nhất")
+    pg.evaluate("document.querySelector('#inspect-body [data-inspall=\"compact\"]').click()")
+    check(pg.evaluate("[...document.querySelectorAll('#inspect-body .ah b')].filter(x=>/^nén /.test(x.textContent)).length") == 8, "bấm 'Xem tất cả' → hiện đủ 8")
+    check("SYSTEM:" in pg.locator("#inspect-body").inner_text(), "bảng Kiểm tra hiện prompt đầy đủ")
+    insp_txt = pg.locator("#inspect-body").inner_text().lower()
+    check("nén lịch sử" in insp_txt and "lưu kết quả lớn ra file" in insp_txt, "mục Nén và mục Lưu file tách riêng")
+    pg.click("#ins-back")
+    # dữ liệu Kiểm tra RIÊNG từng đoạn chat: chat mới phải trống
+    n_old = pg.evaluate("inspOf(chat).prompts.length")
+    pg.evaluate("chat=newChat(); render()")
+    check(pg.evaluate("inspOf(chat).prompts.length") == 0 and n_old > 0, "mỗi đoạn chat có dữ liệu Kiểm tra riêng (chat mới trống)")
+
+    print("== Nối lại nhiệm vụ bằng ledger")
+    pg.evaluate("""setActive(window.__pA); settings.permission='auto'; chat=newChat();
+        chat.plan={title:'Việc', steps:[{text:'B1',done:true},{text:'B2',done:false}]};
+        appendAudit({t:new Date().toISOString(), chat:chat.id, tool:'bash', args:'nmap -Pn muc-tieu', ok:true, ms:10, out:'mở cổng 80'});
+        appendAudit({t:new Date().toISOString(), chat:chat.id, tool:'write_file', args:'/root/kq.txt', ok:true, ms:5, out:'đã ghi'});
+        render()""")
+    ANTH[0:0] = [a_msg([a_text(0, "Tiếp tục xong")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "tiếp tục đi"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Tiếp tục xong')", timeout=15000)
+    wait_idle(pg)
+    sysall = json.dumps([b.get("system", "") for (p, b, h) in REQS[n0:] if p.endswith("/v1/messages")], ensure_ascii=False)
+    check("RECENT ACTIONS" in sysall and "nmap" in sysall, "nối lại: nạp hành động cũ từ ledger vào system prompt")
+    pg.evaluate("setActive(window.__pC)")
+
+    print("== Thẻ <think> bị bỏ nhưng GIỮ nội dung")
+    pg.evaluate("setActive(window.__pC); settings.permission='auto'; chat=newChat(); render()")
+    OAI[0:0] = [[
+        {"choices": [{"delta": {"content": "<think>mình phân tích trước</think>Đây là câu trả lời."}}]},
+        {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+    ]]
+    pg.fill("#input", "lần nữa"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Đây là câu trả lời')", timeout=15000)
+    wait_idle(pg)
+    ans = pg.evaluate("chat.messages.at(-1).content.filter(b=>b.type==='text').map(b=>b.text).join('')")
+    check("<think>" not in ans and "</think>" not in ans and "mình phân tích trước" in ans and "Đây là câu trả lời" in ans, "bỏ thẻ <think> nhưng giữ lại nội dung bên trong")
+    check(pg.evaluate("!chat.messages.at(-1).content.some(b=>b.type==='thinking')"), "không tạo khối thinking riêng (hiện inline)")
+
+    print("== Lỗi tạm thời 429 → tự thử lại")
+    pg.evaluate(f"upsertProfile({{id:'small', baseUrl:'http://127.0.0.1:{MOCK}/flaky/v1'}}, true); chat=newChat(); render()")
+    n0 = len(REQS)
+    pg.fill("#input", "xin chào"); pg.click("#btn-send")
+    pg.wait_for_selector(".thinking:has-text('thử lại')", timeout=5000)
+    check(True, "hiện 'Bị giới hạn tốc độ — thử lại sau…'")
+    pg.screenshot(path=f"{SHOTS}/14_retry.png")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Vừa ngữ cảnh')", timeout=20000)
+    check(len([1 for (path, b, h) in REQS[n0:] if path.startswith("/flaky/")]) == 2, "429 rồi thành công ở lần 2")
+
+    print("== Quyền root + android_shell")
+    check(pg.evaluate("window.__keepScreen") is True, "giữ màn hình sáng được bật khi mở app")
+    pg.evaluate("openSettings('root')"); pg.wait_for_timeout(300)
+    pg.click("#rt-req")
+    pg.wait_for_function("document.querySelector('#rt-out').innerText.includes('Đã có quyền root')", timeout=5000)
+    pg.wait_for_timeout(1700)
+    check("Octopus đã có quyền root" in pg.locator("#set-body").inner_text(), "xin quyền root → trạng thái đã cấp")
+    pg.evaluate("document.getElementById('sec-root').scrollIntoView()"); pg.wait_for_timeout(200)
+    pg.screenshot(path=f"{SHOTS}/12_root_settings.png")
+    pg.click("#set-back"); pg.wait_for_timeout(300)
+    pg.evaluate("setActive(window.__pA); settings.permission='ask'; saveSettings(); chat=newChat(); render()")
+    pg.fill("#input", "kiểm tra quyền root")
+    pg.click("#btn-send")
+    pg.wait_for_selector(".card.ask.root", timeout=15000)
+    check("QUYỀN ROOT" in pg.locator(".card.ask.root").inner_text(), "lệnh root hiện cảnh báo riêng")
+    pg.screenshot(path=f"{SHOTS}/13_root_approval.png")
+    pg.click("[data-ap=once]")
+    pg.wait_for_selector(".acts", timeout=15000)
+    rb = [b for (path, b, h) in REQS if path.endswith("/v1/messages")
+          and "[Tự kiểm tra]" not in json.dumps(b["messages"][-1], ensure_ascii=False)][-1]
+    check("root-ok" in json.dumps(rb["messages"][-1], ensure_ascii=False), "android_shell(root) chạy và trả kết quả cho mô hình")
+    check("root=true runs as root" in rb["system"], "system prompt báo có root")
+    check(any(c[0] == "android" and c[2] is True for c in pg.evaluate("window.__calls")), "gọi androidExec với root=true")
+    check("Root #" in pg.locator(".tg").last.inner_text(), "dòng công cụ hiện 'Root #'")
+
+    print("== Trình duyệt chạy ngầm sau khi bấm ✕")
+    show = lambda: pg.evaluate("""(async () => { const n = __calls.length; await Agent.TOOL.browser_read.run(chat, {});
+        const c = __calls.slice(n).find(x => x[0] === 'browser'); return JSON.parse(c[2])._show; })()""")
+    check(show() is True, "mặc định: agent dùng trình duyệt → hiện ngăn trình duyệt")
+    pg.evaluate("window.__browserUser('hidden')")
+    check(pg.evaluate("chat.browserHidden") is True and show() is False, "bấm ✕ → agent dùng trình duyệt ngầm trong đoạn chat này")
+    pg.evaluate("window.__browserBg(true)")
+    check(pg.locator("#btn-browser.bg").count() == 1, "biểu tượng 🌐 có chấm báo đang chạy ngầm")
+    pg.evaluate("const c0 = chat; chat = newChat(); window.__c0 = c0")
+    check(show() is True, "đoạn chat khác vẫn hiện trình duyệt bình thường")
+    pg.evaluate("chat = window.__c0")
+    pg.evaluate("document.querySelector('#btn-browser').click()"); pg.wait_for_timeout(200)
+    check(pg.evaluate("window.__bm") == "half" and pg.evaluate("chat.browserHidden") is False and show() is True and pg.locator("#btn-browser.bg").count() == 0, "bấm 🌐 → hiện lại, agent lại hiện trình duyệt")
+
+    print("== Terminal tích hợp")
+    pg.evaluate("openTerminal()"); pg.wait_for_timeout(350)
+    pg.fill("#t-in", "mkdir -p tdir && cd tdir && echo ok > f && ls")
+    pg.press("#t-in", "Enter")
+    pg.wait_for_function("document.querySelector('#t-out').innerText.includes('\\nf\\n') || document.querySelector('#t-out').innerText.trim().endsWith('f')", timeout=10000)
+    check(pg.locator("#t-cwd").inner_text().endswith("tdir"), "terminal giữ thư mục hiện tại")
+    pg.fill("#t-in", "echo loi >&2; exit 3"); pg.press("#t-in", "Enter"); pg.wait_for_timeout(800)
+    check("[exit 3]" in pg.locator("#t-out").inner_text(), "terminal hiện stderr + exit code")
+    pg.click("#t-modes [data-m=root]"); pg.wait_for_timeout(200)
+    pg.fill("#t-in", "echo tu-root"); pg.press("#t-in", "Enter"); pg.wait_for_timeout(800)
+    check("# echo tu-root" in pg.locator("#t-out").inner_text() and "tu-root" in pg.locator("#t-out").inner_text().split("# echo tu-root")[-1], "terminal chế độ Root")
+    pg.screenshot(path=f"{SHOTS}/11_terminal.png")
+
+    print("== Hộp nhập uiPrompt (thay prompt() mặc định)")
+    r = pg.evaluate("""async () => {
+      const pr = uiPrompt('x','cũ'); await new Promise(r=>requestAnimationFrame(r));
+      document.querySelector('#cfm-in').value='mới'; document.querySelector('#cfm-ok').click(); return await pr; }""")
+    check(r == 'mới', "uiPrompt: OK trả giá trị input")
+    r = pg.evaluate("""async () => { const pr=uiPrompt('x','cũ'); await new Promise(r=>requestAnimationFrame(r));
+      document.querySelector('#cfm-cancel').click(); return await pr; }""")
+    check(r is None, "uiPrompt: Huỷ trả null")
+    r = pg.evaluate("""async () => { const t='a\\"b<c>&d'; const pr=uiPrompt('x',t);
+      await new Promise(r=>requestAnimationFrame(r)); const s=document.querySelector('#cfm-in').value;
+      document.querySelector('#cfm-ok').click(); return [s,await pr,t]; }""")
+    check(r[0] == r[2] and r[1] == r[2], "uiPrompt: ký tự \" < > & giữ nguyên, không vỡ thuộc tính")
+    r = pg.evaluate("""async () => { let a='CHUA'; const p1=uiPrompt('1',''); p1.then(v=>a=v);
+      await new Promise(r=>requestAnimationFrame(r)); const p2=uiPrompt('2','');
+      await new Promise(r=>requestAnimationFrame(r)); const n=document.querySelectorAll('.cfm-mask').length;
+      document.querySelector('#cfm-in').value='ok2'; document.querySelector('#cfm-ok').click();
+      const b=await p2; await new Promise(r=>setTimeout(r,20)); return [n,b,a]; }""")
+    check(r[0] == 1 and r[1] == 'ok2' and r[2] is None, "uiPrompt: mở đè → cái cũ resolve null, không treo await")
+
+    print("== Điều khiển điện thoại (gating danh mục + lớp thực thi)")
+    scr = ['screen_read', 'screen_tap', 'screen_swipe', 'screen_input', 'screen_key']
+    n = pg.evaluate("(()=>{settings.a11yControl=false;settings.screenCap=false;saveSettings();return allTools(settings).map(t=>t.name);})()")
+    check(not any(x in n for x in scr) and 'screen_shot' not in n, "cả hai TẮT → không có tool điều khiển điện thoại")
+    n = pg.evaluate("(()=>{settings.a11yControl=true;settings.screenCap=false;saveSettings();return allTools(settings).map(t=>t.name);})()")
+    check(all(x in n for x in scr) and 'screen_shot' not in n, "Trợ năng BẬT → 5 tool a11y, không có screen_shot")
+    n = pg.evaluate("(()=>{settings.a11yControl=true;settings.screenCap=true;saveSettings();return allTools(settings).map(t=>t.name);})()")
+    check('screen_shot' in n and all(x in n for x in scr), "cả hai BẬT → đủ 6 tool (gồm screen_shot)")
+    n = pg.evaluate("(()=>{settings.a11yControl=false;settings.screenCap=true;saveSettings();return allTools(settings).map(t=>t.name);})()")
+    check('screen_shot' not in n, "STALE screenCap=true nhưng Trợ năng TẮT → screen_shot ẩn (là mục con, cần cả hai)")
+    gate = pg.evaluate("""async () => {
+      settings.a11yControl=false; settings.screenCap=false; saveSettings();
+      const run = new AgentRun(newChat(), settings, {onToolStart(){},onToolEnd(){},onTool(){},onChange(){},onStream(){},onPrompt(){},onDebug(){},onRetry(){},audit(){},chatList(){return[];}});
+      const a = await run.runTool({id:'a',name:'screen_tap',input:{x:1,y:1}});
+      const b = await run.runTool({id:'b',name:'screen_shot',input:{}});
+      return [a.is_error, b.is_error]; }""")
+    check(gate == [True, True], "TẮT → runTool(screen_tap/screen_shot) bị từ chối ở lớp thực thi")
+    pg.evaluate("settings.a11yControl=false; settings.screenCap=false; saveSettings();")
+
+    browser.close()
+
+real = [e for e in errors if "Failed to load resource" not in e]
+check(not real, f"không có lỗi JS ({real[:3]})")
+print(f"\n{'TẤT CẢ ĐẠT' if not fails else f'{fails} LỖI'}  — ảnh: {SHOTS}")
+sys.exit(1 if fails else 0)

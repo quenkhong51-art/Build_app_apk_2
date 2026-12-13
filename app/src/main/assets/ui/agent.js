@@ -1,0 +1,2421 @@
+/* Agent: vòng lặp gọi mô hình (stream) + công cụ. Terminal = Linux tích hợp trong app (Alpine/PRoot); trình duyệt = trình duyệt tích hợp. */
+'use strict';
+
+const PROVIDERS = {
+  anthropic: { label: 'Anthropic (Claude)', wire: 'anthropic', base: 'https://api.anthropic.com', model: 'claude-sonnet-5-5', key: 'sk-ant-…' },
+  openai: { label: 'OpenAI', wire: 'openai', base: 'https://api.openai.com/v1', model: 'gpt-4.1', key: 'sk-…' },
+  openrouter: { label: 'OpenRouter', wire: 'openai', base: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-4.5', key: 'sk-or-…' },
+  gemini: { label: 'Google Gemini', wire: 'openai', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', key: 'AIza…' },
+  deepseek: { label: 'DeepSeek', wire: 'openai', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', key: 'sk-…' },
+  groq: { label: 'Groq', wire: 'openai', base: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', key: 'gsk_…' },
+  ollama: { label: 'Ollama (máy cục bộ)', wire: 'openai', base: 'http://127.0.0.1:11434/v1', model: 'llama3.2', key: '(không cần)' },
+  custom: { label: 'Tuỳ chỉnh (OpenAI-compatible)', wire: 'openai', base: '', model: '', key: '' },
+};
+const CLAUDE_MODELS = [
+  { id: 'claude-opus-5-5', name: 'Opus 5.5', desc: 'Mạnh nhất cho việc phức tạp, nhiều bước' },
+  { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', desc: 'Thông minh và nhanh — phù hợp hằng ngày' },
+  { id: 'claude-haiku-5-5', name: 'Haiku 5.5', desc: 'Nhanh và tiết kiệm nhất' },
+];
+
+/* ───────────── tiện ích ───────────── */
+const clip = (s, n) => { s = String(s == null ? '' : s); return s.length <= n ? s : s.slice(0, n) + `\n…[đã cắt ${s.length - n} ký tự]`; };
+function b64encode(str) {
+  const bytes = new TextEncoder().encode(str); let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function b64decode(b64) {
+  const bin = atob(b64.replace(/\s+/g, '')); const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+const textOf = c => typeof c === 'string' ? c : (c || []).filter(b => b.type === 'text').map(b => b.text).join('\n');
+
+/* ───────────── Linux tích hợp (Alpine trên PRoot, chạy ngay trong app) ───────────── */
+const Linux = {
+  running: new Map(),   // id -> {owner, cancel}
+  get home() { return Host.linux().home || '/root'; },
+  resolve(chat, p) {
+    p = String(p == null ? '' : p).trim(); const home = this.home, cwd = chat.cwd || home;
+    if (!p || p === '.') return cwd;
+    if (p === '~') return home;
+    if (p.startsWith('~/')) return home + p.slice(1);
+    if (p.startsWith('/')) return p;
+    return cwd.replace(/\/$/, '') + '/' + p;
+  },
+  /** Chờ một tiến trình có "đồng hồ canh" — nếu quá hạn thì huỷ và báo lỗi, không treo vô hạn. */
+  await(p, timeoutSec, owner) {
+    this.running.set(p.id, { owner, cancel: p.cancel });
+    const ms = (Math.max(1, +timeoutSec || 60) + 20) * 1000;
+    let timer;
+    const guard = new Promise((_, rej) => { timer = setTimeout(() => { try { p.cancel(); } catch (e) {} rej(new Error(`Lệnh quá thời gian (~${Math.round(ms / 1000)}s) nên đã bị huỷ để tránh treo. Thử lại hoặc chia nhỏ việc.`)); }, ms); });
+    return Promise.race([p, guard]).finally(() => { clearTimeout(timer); this.running.delete(p.id); });
+  },
+  /** Chạy script; owner = id đoạn chat (để nút dừng huỷ được). */
+  async run(script, args, opts) {
+    opts = opts || {};
+    const st = Host.linux();
+    if (!st.installed) throw new Error('Môi trường Linux chưa được cài. Vào Cài đặt › Linux tích hợp (hoặc bấm “Cài Linux” ở màn hình chính).');
+    return this.await(Host.exec(script, args, opts), opts.timeoutSec, opts.owner);
+  },
+  cancelOwner(owner) { for (const [id, r] of this.running) if (r.owner === owner) r.cancel(); },
+};
+
+/* ───────────── công cụ ───────────── */
+const S = (props, req) => ({ type: 'object', properties: props, required: req || [] });
+let SETTINGS = {};   // trỏ tới settings của lượt đang chạy (để công cụ đọc, vd thời gian chờ mặc định)
+/** Thời gian chờ mặc định (giây) khi mô hình không tự đặt — người dùng chỉnh trong Cài đặt. 0 = không giới hạn. */
+const NO_LIMIT = 86400;   // "không giới hạn" trên thực tế = 24 giờ (vẫn có trần để không kẹt mãi)
+const defTimeout = () => SETTINGS.noTimeLimit ? NO_LIMIT : Math.max(5, Math.min(+SETTINGS.cmdTimeout || 120, 3600));
+const capTimeout = t => SETTINGS.noTimeLimit ? NO_LIMIT : Math.max(5, Math.min(t, 1800));
+
+/** Chạy lệnh như một terminal: giữ thư mục hiện tại (chat.cwd), có timeout. */
+async function runShell(chat, command, t) {
+  const inner = `${command}\n__octo_rc=$?\nprintf '\\n@@OCTO_CWD@@%s\\n' "$PWD" >&2\nexit $__octo_rc`;
+  const script = 'cd -- "$1" 2>/dev/null || cd "$HOME"; exec timeout -k 5 "$2" "$OCTO_SH" -c "$3" < /dev/null';
+  return Linux.run(script, [chat.cwd || Linux.home, t, inner], { owner: chat.id, timeoutSec: t + 15 });
+}
+/* ───────────── Bộ nhớ hội thoại (RAG): tìm & đọc lại tin cũ — không tin nào bị xoá khi nén ───────────── */
+const History = {
+  // bỏ dấu tiếng Việt nhưng GIỮ độ dài chuỗi (để cắt đoạn trích đúng chỗ)
+  norm(s) {
+    return String(s || '').split('').map(ch => { const n = ch.normalize('NFD').replace(/[̀-ͯ]/g, ''); return (n ? n[0] : ' ').toLowerCase()[0] || ' '; }).join('').replace(/đ/g, 'd');
+  },
+  toks(s) {
+    const out = [];
+    for (let t of this.norm(s).split(/[^a-z0-9_.\/:-]+/)) {
+      t = t.replace(/^[.:\/-]+|[.:\/-]+$/g, ''); if (t.length < 2) continue;
+      out.push(t);
+      if (/[.\/:-]/.test(t)) for (const p of t.split(/[.\/:-]+/)) if (p.length >= 2) out.push(p);   // 10.0.0.5, /etc/hosts → cả phần nhỏ
+    }
+    return out;
+  },
+  /** Tin nhắn có số thứ tự cố định #1.. (bỏ ghi chú tóm tắt — chúng không phải tin thật). */
+  list(chat) { return (chat.messages || []).filter(m => !m.summary); },
+  text(m) {
+    return (m.content || []).map(b => b.type === 'text' ? b.text
+      : b.type === 'tool_use' ? `→ ${b.name}(${clip(JSON.stringify(b.input || {}), 500)})`
+      : b.type === 'tool_result' ? `⇐ ${b.is_error ? '[LỖI] ' : ''}${textOf(b.content)}` : '').filter(Boolean).join('\n');
+  },
+  who(m) { return m.role === 'assistant' ? 'Agent' : (m.content || []).some(b => b.type === 'tool_result') ? 'Kết quả công cụ' : 'Người dùng'; },
+  time(m) { if (!m.ts) return ''; const d = new Date(m.ts); return `${d.getDate()}/${d.getMonth() + 1} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; },
+  /** BM25 trên từng tin. Trả [{n, m, score, hit, rare}] đã xếp hạng. */
+  rank(list, query, opts) {
+    opts = opts || {};
+    const q = [...new Set(this.toks(query))]; if (!q.length) return [];
+    const docs = list.map((m, i) => ({ n: i + 1, m, raw: this.text(m) })).filter(d => !d.m.hidden && d.raw && (!opts.onlyFolded || d.m.folded) && (!opts.skip || !opts.skip.has(d.n)));
+    if (!docs.length) return [];
+    for (const d of docs) { d.t = this.toks(d.raw); d.tf = {}; for (const t of d.t) d.tf[t] = (d.tf[t] || 0) + 1; }
+    const N = docs.length, avg = docs.reduce((a, d) => a + d.t.length, 0) / N || 1, df = {};
+    for (const t of q) df[t] = docs.filter(d => d.tf[t]).length;
+    const nq = this.norm(query).trim();
+    for (const d of docs) {
+      let sc = 0, hit = 0, rare = 0;
+      for (const t of q) {
+        const f = d.tf[t]; if (!f) continue;
+        hit++; if (df[t] / N < 0.35) rare++;
+        const idf = Math.log(1 + (N - df[t] + 0.5) / (df[t] + 0.5));
+        sc += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * d.t.length / avg));
+      }
+      if (nq.length >= 4 && this.norm(d.raw).includes(nq)) sc += 3;   // khớp nguyên cụm
+      Object.assign(d, { score: sc, hit, rare });
+    }
+    return docs.filter(d => d.score > 0).sort((a, b) => b.score - a.score || b.n - a.n);
+  },
+  snippet(raw, query, len) {
+    len = len || 260;
+    const nr = this.norm(raw); let pos = -1;
+    for (const t of this.toks(query).sort((a, b) => b.length - a.length)) { pos = nr.indexOf(t); if (pos >= 0) break; }
+    const st = Math.max(0, pos < 0 ? 0 : pos - Math.floor(len / 3));
+    return (st > 0 ? '…' : '') + raw.slice(st, st + len).replace(/\s+/g, ' ').trim() + (st + len < raw.length ? '…' : '');
+  },
+  /** chats: [{id,title,chat}] — chat hiện tại đứng đầu. */
+  search(chats, query, limit) {
+    limit = Math.max(1, Math.min(+limit || 6, 15));
+    const all = [];
+    chats.forEach((c, ci) => { for (const d of this.rank(this.list(c.chat), query)) all.push(Object.assign(d, { c, ci })); });
+    // điểm BM25 giữa các chat không cùng thang → ưu tiên chat hiện tại nhẹ
+    all.sort((a, b) => (b.score + (b.ci === 0 ? 0.5 : 0)) - (a.score + (a.ci === 0 ? 0.5 : 0)));
+    const top = all.slice(0, limit);
+    if (!top.length) return { text: `Không thấy tin nào khớp "${query}". Thử từ khoá khác (tên lệnh, đường dẫn, IP, tên file…).` };
+    const lines = top.map(d => {
+      const where = d.ci === 0 ? '' : `[chat ${d.c.id} «${clip(d.c.title || 'không tên', 40).split('\n')[0]}»] `;
+      return `${where}#${d.n} · ${this.time(d.m)} · ${this.who(d.m)}${d.m.folded ? ' (đã nén)' : ''}: ${this.snippet(d.raw, query)}`;
+    });
+    return { text: `${top.length} tin khớp "${query}" (đọc đầy đủ: history_read from=<số #>${chats.length > 1 ? ', thêm chat=<id> nếu ở chat khác' : ''}):\n` + lines.join('\n') };
+  },
+  read(chat, from, count) {
+    const list = this.list(chat);
+    if (!list.length) return { text: 'Đoạn chat này chưa có tin nào.', isError: true };
+    let i = Math.max(1, Math.floor(+from) || 1); if (i > list.length) return { text: `Chỉ có ${list.length} tin (#1–#${list.length}).`, isError: true };
+    const n = Math.max(1, Math.min(+count || 4, 20)), out = []; let total = 0, k = i;
+    for (; k < i + n && k <= list.length; k++) {
+      const m = list[k - 1]; if (m.hidden) continue;
+      let t = (m.content || []).map(b => b.type === 'text' ? b.text
+        : b.type === 'tool_use' ? `→ gọi ${b.name}(${clip(JSON.stringify(b.input || {}), 1500)})`
+        : b.type === 'tool_result' ? `⇐ ${b.is_error ? '[LỖI] ' : ''}${clip(textOf(b.content), 3000)}` : '').filter(Boolean).join('\n');
+      const block = `#${k} · ${this.time(m)} · ${this.who(m)}${m.folded ? ' (đã nén)' : ''}\n${t}`;
+      if (total && total + block.length > 12000) break;
+      out.push(block); total += block.length;
+    }
+    const more = k <= list.length ? `\n\n…còn tin #${k}–#${list.length}; gọi history_read from=${k} để đọc tiếp.` : '';
+    return { text: out.join('\n\n────\n') + more };
+  },
+};
+
+let _lastTap = { x: -999, y: -999, t: 0 };   // chống chạm-trùng (screen_tap)
+const TOOLS = [
+  {
+    name: 'define_tool', icon: '🧩',
+    description: 'Tự tạo một công cụ MỚI dùng lại được, chạy bằng script Linux (bash) trong app. Sau khi tạo, công cụ xuất hiện ngay và bạn (hoặc lượt chat sau) gọi thẳng như công cụ có sẵn — khỏi lặp lại cả chuỗi lệnh. Dùng khi một thao tác sẽ làm nhiều lần. '
+      + 'name: chữ thường a-z0-9_ (không trùng công cụ có sẵn). params: danh sách tham số, mỗi cái {name, type:"string|number|boolean", required, description}; trong script tham chiếu bằng biến $ARG_<name>. script: bash, in kết quả ra màn hình (stdout). '
+      + 'Ví dụ: name="thoi_tiet", params=[{name:"thanh_pho",required:true}], script=`curl -s "wttr.in/$ARG_thanh_pho?format=3&lang=vi"`. Lần sau chỉ cần gọi thoi_tiet{thanh_pho:"Hà Nội"}.',
+    input_schema: S({ name: { type: 'string' }, description: { type: 'string' }, params: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, type: { type: 'string' }, required: { type: 'boolean' }, description: { type: 'string' } }, required: ['name'] } }, script: { type: 'string' } }, ['name', 'description', 'script']),
+    label: i => i.name, verb: 'Tạo công cụ',
+    run: () => ({ text: '' }),   // xử lý riêng trong runTool (cần lưu settings)
+  },
+  {
+    name: 'remove_tool', icon: '🧩',
+    description: 'Xoá một công cụ tự tạo theo tên.',
+    input_schema: S({ name: { type: 'string' } }, ['name']),
+    label: i => i.name, verb: 'Xoá công cụ',
+    run: () => ({ text: '' }),   // xử lý riêng trong runTool
+  },
+  {
+    name: 'spawn_agent', icon: '🤖',
+    description: 'Giao một VIỆC PHỤ trọn gói cho một AGENT CON chạy riêng, rồi nhận lại KẾT QUẢ GỌN. Agent con có đủ công cụ (bash, trình duyệt, file…) và dùng CHUNG Linux/thư mục với bạn, nhưng NGỮ CẢNH RIÊNG — hợp để: nghiên cứu/thu thập nhiều bước rồi tóm tắt, thử một hướng rủi ro, hoặc làm một nhánh việc độc lập mà KHÔNG làm rối ngữ cảnh chính của bạn. Mô tả task thật rõ, TỰ CHỨA (agent con không thấy hội thoại của bạn); đưa thông tin cần vào context. Nó trả về việc đã làm + kết quả. Dùng cho việc phụ gọn; đừng lồng quá sâu.',
+    input_schema: S({ task: { type: 'string' }, context: { type: 'string' }, max_steps: { type: 'integer' } }, ['task']),
+    label: i => clip(i.task, 50), verb: 'Giao việc phụ', run: () => ({ text: '' }),
+  },
+  {
+    name: 'save_skill', icon: '📚',
+    description: 'Lưu một KỸ NĂNG dùng lại: gói HƯỚNG DẪN (cách làm một loại việc, quy trình, lưu ý). Khác define_tool (một lệnh chạy ngay) — skill là KIẾN THỨC/quy trình bạn nạp khi gặp việc hợp. name: tên ngắn. when: khi nào dùng (một câu, để nhận ra lúc cần). instructions: các bước/lưu ý chi tiết. Dùng khi học được một quy trình đáng dùng lại nhiều lần.',
+    input_schema: S({ name: { type: 'string' }, when: { type: 'string' }, instructions: { type: 'string' } }, ['name', 'instructions']),
+    label: i => i.name, verb: 'Lưu kỹ năng', run: () => ({ text: '' }),
+  },
+  {
+    name: 'use_skill', icon: '📚',
+    description: 'Nạp HƯỚNG DẪN đầy đủ của một kỹ năng đã lưu (theo name trong "KỸ NĂNG CÓ SẴN" ở đầu prompt). Gọi khi gặp việc khớp một kỹ năng để làm theo đúng quy trình đã lưu.',
+    input_schema: S({ name: { type: 'string' } }, ['name']),
+    label: i => i.name, verb: 'Dùng kỹ năng', run: () => ({ text: '' }),
+  },
+  {
+    name: 'remove_skill', icon: '📚',
+    description: 'Xoá một kỹ năng đã lưu theo tên.',
+    input_schema: S({ name: { type: 'string' } }, ['name']),
+    label: i => i.name, verb: 'Xoá kỹ năng', run: () => ({ text: '' }),
+  },
+  {
+    name: 'run_js', icon: '🛠', approve: true,
+    description: 'TỰ SỬA CHÍNH MÌNH: chạy JavaScript ngay trong app (cùng ngữ cảnh giao diện) để tự kiểm tra và sửa lỗi của chính Octopus khi một việc không chạy được. Truy cập được window.Agent (TOOLS, TOOL, AgentRun, Linux, PROVIDERS…), window.Host (bridge xuống Android), document, localStorage. Trả về giá trị (được JSON hoá). Ví dụ xem công cụ đang có: `JSON.stringify(Agent.TOOLS.map(t=>t.name))`; sửa nóng một công cụ, thêm công cụ bằng Agent.TOOLS.push(...). Thay đổi bằng run_js chỉ áp dụng tới khi tắt app — muốn giữ lại thì dùng save_self_patch.',
+    input_schema: S({ code: { type: 'string' } }, ['code']),
+    label: i => clip(i.code, 60), verb: 'Chạy JS',
+    run: () => ({ text: '' }),   // xử lý riêng trong runTool
+  },
+  {
+    name: 'save_self_patch', icon: '🛠', approve: true,
+    description: 'Lưu một BẢN VÁ cho chính Octopus: đoạn JavaScript được chạy lại mỗi lần mở app (cùng ngữ cảnh như run_js). Dùng để tự sửa/ghi đè hành vi, thêm công cụ… một cách LÂU DÀI (giữ qua khởi động lại). Cùng name = ghi đè bản vá cũ (đây là cách “sửa” bản vá). Giữ code ngắn gọn và tự bắt lỗi; bản vá lỗi sẽ bị bỏ qua chứ không làm hỏng app. Có thể tắt toàn bộ bản vá trong Cài đặt.',
+    input_schema: S({ name: { type: 'string' }, code: { type: 'string' } }, ['name', 'code']),
+    label: i => i.name, verb: 'Lưu bản vá',
+    run: () => ({ text: '' }),   // xử lý riêng trong runTool
+  },
+  {
+    name: 'remove_self_patch', icon: '🛠',
+    description: 'Xoá một bản vá tự tạo theo tên.',
+    input_schema: S({ name: { type: 'string' } }, ['name']),
+    label: i => i.name, verb: 'Xoá bản vá',
+    run: () => ({ text: '' }),   // xử lý riêng trong runTool
+  },
+  // ── TỰ SỬA MÃ NGUỒN APP (chỉ xuất hiện khi bật "Cho agent sửa mã nguồn app" trong Cài đặt) ──
+  {
+    name: 'app_src_list', icon: '🧬',
+    description: 'Liệt kê các TỆP MÃ NGUỒN của chính app (app.js, agent.js, native.js, index.html, app.css…) để chuẩn bị đọc/sửa. Đây là mã nguồn THẬT của app (bản ghi được), sửa xong gọi app_reload để áp dụng.',
+    input_schema: S({}), label: () => 'mã nguồn app', verb: 'Liệt kê mã nguồn', run: () => ({ text: '' }),
+  },
+  {
+    name: 'app_src_read', icon: '🧬',
+    description: 'Đọc một tệp mã nguồn của app (kèm số dòng). path: tên tệp như "app.js", "agent.js", "index.html", "app.css".',
+    input_schema: S({ path: { type: 'string' } }, ['path']), label: i => i.path, verb: 'Đọc mã nguồn', run: () => ({ text: '' }),
+  },
+  {
+    name: 'app_src_edit', icon: '🧬',
+    description: 'Sửa mã nguồn app bằng cách thay old (khớp CHÍNH XÁC, duy nhất) bằng new trong một tệp. all=true để thay mọi chỗ. Sửa xong nhớ gọi app_reload. Hãy sửa cẩn thận — sai cú pháp có thể làm hỏng giao diện (app sẽ tự khôi phục bản gốc nếu không khởi động được).',
+    input_schema: S({ path: { type: 'string' }, old: { type: 'string' }, new: { type: 'string' }, all: { type: 'boolean' } }, ['path', 'old', 'new']), label: i => i.path, verb: 'Sửa mã nguồn', run: () => ({ text: '' }),
+  },
+  {
+    name: 'app_src_write', icon: '🧬',
+    description: 'Ghi ĐÈ toàn bộ một tệp mã nguồn app bằng nội dung mới (hoặc tạo tệp mới). Dùng khi thêm tệp hoặc thay cả tệp. Sửa xong gọi app_reload. Cẩn thận cú pháp.',
+    input_schema: S({ path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']), label: i => i.path, verb: 'Ghi mã nguồn', run: () => ({ text: '' }),
+  },
+  {
+    name: 'app_src_delete', icon: '🧬',
+    description: 'Xoá một tệp mã nguồn app theo tên. Cẩn thận.',
+    input_schema: S({ path: { type: 'string' } }, ['path']), label: i => i.path, verb: 'Xoá tệp mã nguồn', run: () => ({ text: '' }),
+  },
+  {
+    name: 'app_reload', icon: '🧬',
+    description: 'Nạp lại giao diện app để ÁP DỤNG các thay đổi mã nguồn vừa sửa. Gọi SAU KHI đã sửa xong (và tự kiểm cú pháp). Lưu ý: nạp lại sẽ khởi động lại giao diện nên lượt hiện tại kết thúc tại đây — gọi cuối cùng.',
+    input_schema: S({}), label: () => 'áp dụng', verb: 'Nạp lại app', run: () => ({ text: '' }),
+  },
+  {
+    name: 'app_reset_source', icon: '🧬',
+    description: 'KHÔI PHỤC mã nguồn app về bản gốc đi kèm APK (bỏ mọi chỉnh sửa). Dùng khi chỉnh sửa gây lỗi và muốn quay lại bản sạch. Sẽ nạp lại app.',
+    input_schema: S({}), label: () => 'khôi phục gốc', verb: 'Khôi phục mã nguồn', run: () => ({ text: '' }),
+  },
+  {
+    name: 'plan_write', icon: '🗂', custom: false,
+    description: 'KẾ HOẠCH cho nhiệm vụ dài/phức tạp: đặt ra danh sách các bước. Hiện thành checklist cho người dùng theo dõi và được lưu cùng đoạn chat, nên nếu bị gián đoạn, mở lại là biết đã tới đâu để làm tiếp. Gọi lại = đặt kế hoạch mới. title: tên việc; steps: mảng các bước.',
+    input_schema: S({ title: { type: 'string' }, steps: { type: 'array', items: { type: 'string' } } }, ['steps']),
+    label: i => i.title || `${(i.steps || []).length} bước`, verb: 'Lập kế hoạch', run: () => ({ text: '' }),
+  },
+  {
+    name: 'plan_step', icon: '🗂',
+    description: 'Cập nhật tiến độ kế hoạch: đánh dấu một bước xong/chưa xong. index: số thứ tự bước (bắt đầu từ 1). done: true khi hoàn thành. note: ghi chú kết quả ngắn (tuỳ chọn). Cập nhật sau mỗi bước để không mất dấu khi làm việc dài.',
+    input_schema: S({ index: { type: 'number' }, done: { type: 'boolean' }, note: { type: 'string' } }, ['index']),
+    label: i => `bước ${i.index}${i.done === false ? ' (chưa)' : ' ✓'}`, verb: 'Cập nhật bước', run: () => ({ text: '' }),
+  },
+  {
+    name: 'history_search', icon: '🧠',
+    description: 'Tìm lại TIN NHẮN CŨ (không tin nào bị xoá, kể cả phần đã nén thành tóm tắt). Dùng khi thiếu thông tin chính xác: lệnh đã chạy, kết quả/output, đường dẫn, IP, số liệu, điều người dùng đã nói. query: từ khoá (tên lệnh, file, IP…). scope: "chat" (mặc định, đoạn chat này) hoặc "all" (cả các đoạn chat trước). Trả về danh sách #số + đoạn trích; sau đó dùng history_read để đọc đầy đủ.',
+    input_schema: S({ query: { type: 'string' }, scope: { type: 'string', enum: ['chat', 'all'] }, limit: { type: 'number' } }, ['query']),
+    label: i => `"${clip(i.query, 50)}"${i.scope === 'all' ? ' · mọi chat' : ''}`, verb: 'Tìm tin cũ', run: () => ({ text: '' }),
+  },
+  {
+    name: 'history_read', icon: '🧠',
+    description: 'Đọc NGUYÊN VĂN các tin cũ theo số thứ tự (#n lấy từ history_search hoặc từ ghi chú tóm tắt "tin #a–#b"). from: số tin bắt đầu (đặt nhỏ hơn 1–2 để xem cả ngữ cảnh trước); count: số tin (mặc định 4, tối đa 20); chat: id đoạn chat khác (chỉ khi history_search trả về từ chat khác).',
+    input_schema: S({ from: { type: 'number' }, count: { type: 'number' }, chat: { type: 'string' } }, ['from']),
+    label: i => `#${i.from}${i.count ? '–#' + (+i.from + +i.count - 1) : ''}${i.chat ? ' · ' + i.chat : ''}`, verb: 'Đọc lại tin cũ', run: () => ({ text: '' }),
+  },
+  {
+    name: 'memory_save', icon: '🧠',
+    description: 'Ghi nhớ LÂU DÀI, dùng được ở các phiên chat sau (khác history_search chỉ trong lịch sử một đoạn chat). Dùng khi gặp: sở thích/yêu cầu lặp lại của người dùng (kind="pref"), một sự thật ổn định đáng nhớ (kind="fact"), một cách làm hiệu quả (kind="success"), hoặc một lỗi/bài học để lần sau tránh (kind="error"). text: nội dung ngắn gọn, TỰ CHỨA (người đọc sau không có ngữ cảnh). tags: vài từ khoá để tìm lại.',
+    input_schema: S({ kind: { type: 'string', enum: ['pref', 'fact', 'success', 'error', 'note'] }, text: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } }, ['text']),
+    label: i => clip(i.text, 50), verb: 'Ghi nhớ', run: () => ({ text: '' }),
+  },
+  {
+    name: 'memory_search', icon: '🧠',
+    description: 'Tìm trong TRÍ NHỚ LÂU DÀI (các ghi nhớ từ những phiên trước) theo từ khoá. Dùng khi muốn kiểm tra đã biết gì về việc/người dùng này từ trước. Các ghi nhớ liên quan còn được TỰ nạp vào đầu mỗi việc, nên chỉ cần gọi khi muốn tra thêm.',
+    input_schema: S({ query: { type: 'string' }, limit: { type: 'number' } }, ['query']),
+    label: i => `"${clip(i.query, 40)}"`, verb: 'Tra trí nhớ', run: () => ({ text: '' }),
+  },
+  {
+    name: 'memory_forget', icon: '🧠',
+    description: 'Xoá ghi nhớ lâu dài: theo id (lấy từ memory_search) hoặc theo query (xoá mọi ghi nhớ chứa chuỗi đó). Dùng khi một ghi nhớ đã sai hoặc lỗi thời.',
+    input_schema: S({ id: { type: 'string' }, query: { type: 'string' } }),
+    label: i => i.id || i.query || '', verb: 'Quên', run: () => ({ text: '' }),
+  },
+  {
+    name: 'ask_user', icon: '💬',
+    description: 'Hỏi người dùng khi bạn cần thông tin hoặc một quyết định mà bạn không tự quyết được: thông tin đăng nhập (tài khoản, mật khẩu, mã OTP), lựa chọn giữa nhiều phương án, xác nhận một việc quan trọng, hay bất cứ dữ liệu nào chỉ người dùng mới biết. ' +
+      'type="password" cho dữ liệu nhạy cảm (mật khẩu, mã OTP, token): giá trị KHÔNG hiện cho bạn và KHÔNG lưu lại — bạn chỉ nhận một token, truyền token đó vào ô text của browser_type để điền vào trang (token tự thay bằng giá trị thật). ' +
+      'type="choice" kèm options để người dùng chọn nhanh. Dùng khi thật sự cần; đừng hỏi những gì bạn tự làm được.',
+    input_schema: S({ question: { type: 'string' }, type: { type: 'string', enum: ['text', 'password', 'choice'] }, options: { type: 'array', items: { type: 'string' } }, placeholder: { type: 'string' } }, ['question']),
+    label: i => clip(i.question, 60), verb: 'Hỏi bạn',
+    run: () => ({ text: '' }),   // xử lý riêng trong runTool (cần giao diện hỏi)
+  },
+  {
+    name: 'bash', icon: '⌨️', approve: true,
+    description: 'Chạy lệnh bash trong môi trường Linux (Alpine) tích hợp ngay trong app trên điện thoại người dùng — đây là terminal của bạn. Không có stdin, có timeout. Thư mục hiện tại được giữ giữa các lần gọi trong cùng đoạn chat. Cài phần mềm bằng `apk add <gói>`.',
+    input_schema: S({ command: { type: 'string', description: 'Lệnh bash' }, timeout_sec: { type: 'integer', description: 'Giới hạn giây (mặc định theo cài đặt, tối đa 1800)' } }, ['command']),
+    label: i => i.command ? String(i.command).split('\n')[0] : 'Chạy lệnh',
+    verb: 'Chạy lệnh',
+    async run(chat, i) {
+      const t = i.timeout_sec ? capTimeout(+i.timeout_sec) : defTimeout();
+      const r = await runShell(chat, i.command, t);
+      let err = r.stderr || '';
+      const m = err.match(/\n?@@OCTO_CWD@@([^\n]*)\n?$/);
+      if (m) { chat.cwd = m[1] || chat.cwd; err = err.slice(0, m.index); }
+      const code = r.exitCode;
+      let out = (r.stdout || '').replace(/\n$/, '');
+      let text = out;
+      if (err.trim()) text += (text ? '\n' : '') + '[stderr]\n' + err.replace(/\n$/, '');
+      if (code === 124) text += `\n[đã dừng: quá ${t} giây]`;
+      else if (code !== 0) text += `\n[exit code ${code}]`;
+      if (r.cancelled) text += '\n[đã huỷ]';
+      if (r.truncated) text = '[đầu ra quá dài — chỉ giữ ~256KB cuối]\n' + text;
+      return { text: clip(text || '(không có đầu ra)', 60000), isError: false, view: { kind: 'term', cmd: i.command, out, err, code, cwd: chat.cwd } };
+    },
+  },
+  {
+    name: 'android_shell', icon: '📱',
+    description: 'Chạy lệnh trong shell Android THẬT của điện thoại (toybox: pm, am, cmd, settings, dumpsys, input, screencap, logcat, getprop, svc…), KHÔNG phải Linux tích hợp. ' +
+      'root=true để chạy với quyền root (qua su — chỉ khi máy đã root và người dùng đã cấp quyền): toàn quyền /system, /data, dữ liệu của app khác, bật/tắt app, sửa cài đặt hệ thống. ' +
+      'Thư mục hiện tại được giữ giữa các lần gọi. Bộ nhớ máy ở /sdcard. Thao tác nguy hiểm (xoá, sửa /system, gỡ app) phải hỏi người dùng trước.',
+    input_schema: S({ command: { type: 'string' }, root: { type: 'boolean', description: 'chạy bằng su (root)' }, timeout_sec: { type: 'integer' } }, ['command']),
+    approveKey: i => i.root ? 'android_shell:root' : 'android_shell',
+    needsApproval: (i, settings) => i.root ? !settings.rootAuto : settings.permission !== 'auto',
+    label: i => i.command ? String(i.command).split('\n')[0] : '',
+    verb: i => i.root ? 'Root #' : 'Android',
+    async run(chat, i) {
+      if (i.root) {
+        const rs = Host.rootStatus();
+        if (!rs.granted) return { text: rs.rooted ? 'Chưa được cấp quyền root. Nhờ người dùng vào Cài đặt › Quyền root để cấp.' : 'Máy này chưa root (không có su). Dùng android_shell không root hoặc cách khác.', isError: true };
+      }
+      const t = i.timeout_sec ? capTimeout(+i.timeout_sec) : defTimeout();
+      const key = i.root ? 'rcwd' : 'acwd';
+      const inner = `${i.command}\n__octo_rc=$?\nprintf '\\n@@OCTO_CWD@@%s\\n' "$PWD" >&2\nexit $__octo_rc`;
+      const p = Host.android(inner, [], { cwd: chat[key] || (i.root ? '/' : '/sdcard'), timeoutSec: t, root: !!i.root });
+      const r = await Linux.await(p, t, chat.id);
+      let err = r.stderr || '';
+      const m = err.match(/\n?@@OCTO_CWD@@([^\n]*)\n?$/);
+      if (m) { chat[key] = m[1] || chat[key]; err = err.slice(0, m.index); }
+      const out = (r.stdout || '').replace(/\n$/, '');
+      let text = out;
+      if (err.trim()) text += (text ? '\n' : '') + '[stderr]\n' + err.replace(/\n$/, '');
+      if (r.exitCode === 124 || r.exitCode === 143) text += `\n[đã dừng: quá ${t} giây]`;
+      else if (r.exitCode !== 0) text += `\n[exit code ${r.exitCode}]`;
+      return { text: clip(text || '(không có đầu ra)', 60000), view: { kind: 'term', cmd: i.command, out, err, code: r.exitCode, cwd: chat[key], root: !!i.root } };
+    },
+  },
+  {
+    name: 'read_file', icon: '📄',
+    description: 'Đọc file văn bản trong Linux tích hợp (đánh số dòng). Đường dẫn tương đối tính từ thư mục hiện tại; ~ là /root.',
+    input_schema: S({ path: { type: 'string' }, start_line: { type: 'integer' }, max_lines: { type: 'integer', description: 'mặc định 400' } }, ['path']),
+    label: i => i.path, verb: 'Đọc',
+    async run(chat, i) {
+      const p = Linux.resolve(chat, i.path), s = Math.max(1, +i.start_line || 1), n = Math.max(1, Math.min(+i.max_lines || 400, 3000));
+      const awk = 'NR>=s && NR<e { l=$0; if (length(l)>2000) l=substr(l,1,2000) "…"; printf "%6d\\t%s\\n", NR, l } END { printf "@@TOTAL@@%d\\n", NR > "/dev/stderr" }';
+      const script = 'f="$1"; [ -e "$f" ] || { echo "Không tồn tại: $f" >&2; exit 2; }; [ -d "$f" ] && { echo "Đây là thư mục: $f" >&2; exit 2; }; ' +
+        'a=$(head -c 4000 "$f" | wc -c); b=$(head -c 4000 "$f" | tr -d "\\000" | wc -c); if [ "$a" != "$b" ]; then echo "File nhị phân ($(wc -c < "$f") byte)" >&2; exit 3; fi; awk -v s="$2" -v e="$3" "$4" "$f"';
+      const r = await Linux.run(script, [p, s, s + n, awk], { owner: chat.id, timeoutSec: 60 });
+      if (r.exitCode) return { text: (r.stderr || 'Lỗi đọc file').trim(), isError: true };
+      const total = +((r.stderr || '').match(/@@TOTAL@@(\d+)/) || [])[1] || 0;
+      let text = r.stdout || '(file trống)';
+      if (total >= s + n) text += `\n… (file có ${total} dòng; đọc tiếp với start_line=${s + n})`;
+      return { text: clip(text, 80000), view: { kind: 'code', path: p, body: r.stdout } };
+    },
+  },
+  {
+    name: 'view_image', icon: '🖼',
+    description: 'NHÌN/ĐỌC nội dung một file ảnh ở đường dẫn. Khi người dùng đưa đường dẫn một ảnh (vd /sdcard/… hay /storage/emulated/0/…) và muốn bạn xem hoặc đọc chữ trong ảnh, hãy GỌI NGAY công cụ này với đúng đường dẫn đó. TUYỆT ĐỐI KHÔNG tự làm bằng tay: không ls/cp/copy file, KHÔNG tự `apk add tesseract`, KHÔNG tự chạy `tesseract`/OCR. Công cụ tự tìm file, tự thu nhỏ, và lo HẾT: nếu model có thị giác thì trả ảnh để bạn xem; nếu model không xem được ảnh thì nó TỰ cài tesseract + chạy OCR và trả chữ cho bạn. Đây là cách duy nhất và nhanh nhất để xem/đọc một ảnh ở đường dẫn — chỉ một bước.',
+    input_schema: S({ path: { type: 'string' } }, ['path']),
+    label: i => (i.path || '').split('/').pop(), verb: 'Xem ảnh',
+    async run(chat, i) {
+      const p0 = Linux.resolve(chat, i.path);
+      // Thử cả ánh xạ Android: /storage/emulated/0 ↔ /sdcard (proot thường mount /sdcard)
+      const cands = [p0];
+      let mm = p0.match(/^\/storage\/emulated\/0(\/.*)?$/); if (mm) cands.push('/sdcard' + (mm[1] || ''));
+      mm = p0.match(/^\/sdcard(\/.*)?$/); if (mm) cands.push('/storage/emulated/0' + (mm[1] || ''));
+      const fr = await Linux.run('for f in "$@"; do [ -e "$f" ] && { echo "$f"; exit 0; }; done; exit 2', cands, { owner: chat.id, timeoutSec: 20 });
+      if (fr.exitCode) return { text: 'Không tìm thấy ảnh: ' + p0, isError: true };
+      const p = (fr.stdout || '').trim() || p0;
+      const szr = await Linux.run('wc -c < "$1"', [p], { owner: chat.id, timeoutSec: 30 });
+      const sz = +(szr.stdout || '0').trim() || 0;
+      if (sz > 25 * 1048576) return { text: `Ảnh quá lớn (${Math.round(sz / 1048576)}MB) để xem.`, isError: true };
+      // Model có thị giác → trả ảnh để xem. Chỉ khi model KHÔNG xem được ảnh (noVision / đã học) mới OCR đọc chữ (khỏi chậm cho model thị giác).
+      if (modelBlind(chat)) {
+        let ocr = '';
+        if (typeof ocrImage === 'function') { try { ocr = ((await ocrImage(p)) || '').trim(); } catch (e) {} }
+        if (ocr) return { text: `Chữ đọc được trong ảnh (OCR, vì model không xem trực tiếp được ảnh):\n${ocr}` };
+        // Không đọc được chữ và model mù → NÓI THẲNG để agent báo người dùng, không đoán.
+        return { text: `Không đọc được chữ trong ảnh và model này KHÔNG có thị giác → bạn không thực sự xem được ảnh ${p}. Hãy nói thẳng với người dùng là không xem được nội dung ảnh (nhờ họ mô tả hoặc gửi lại), TUYỆT ĐỐI không đoán/bịa nội dung ảnh.`, isError: true };
+      }
+      const CH = 150000, n = Math.max(1, Math.ceil((sz || 1) / CH)); let raw = '';
+      for (let k = 0; k < n; k++) {
+        const r = await Linux.run(`dd if="$1" bs=${CH} skip=${k} count=1 2>/dev/null | base64 | tr -d '\\n'`, [p], { owner: chat.id, timeoutSec: 60 });
+        if (r.exitCode) break; const part = (r.stdout || '').trim(); raw += part; if (part.length < 4) break;
+      }
+      if (!raw) return { text: 'Không đọc được ảnh: ' + p, isError: true };
+      let b64 = raw;
+      try {   // nén bằng canvas cho nhẹ (WebView có DOM)
+        const ext = (p.split('.').pop() || '').toLowerCase();
+        const srcMime = ext === 'png' ? 'png' : ext === 'webp' ? 'webp' : ext === 'gif' ? 'gif' : 'jpeg';
+        const small = await shrinkImageB64(raw, `image/${srcMime}`, 1400, 0.72);
+        if (small) b64 = small;
+      } catch (e) {}
+      return { text: `Đã nạp ảnh ${p} để xem.`, image: b64, view: { kind: 'image', data: b64 } };
+    },
+  },
+  {
+    name: 'open_app', icon: '📲',
+    description: 'MỞ một app hoặc màn hình Cài đặt bằng Intent — CHẠY ĐƯỢC KHÔNG CẦN ROOT (dùng cái này thay cho android_shell "am start"/"monkey"/"svc" vì chúng bị CHẶN QUYỀN khi máy không root). app: tên gói (vd com.android.settings), một action (android.settings.BLUETOOTH_SETTINGS), hoặc từ khoá: settings/bluetooth/wifi/location/display/sound/nfc/airplane/mạng, hoặc TÊN app (vd "Zalo"). Sau khi mở, chờ ~1s rồi screen_read để xem rồi screen_tap vào công tắc/nút.',
+    input_schema: S({ app: { type: 'string' } }, ['app']),
+    label: i => i.app, verb: 'Mở app',
+    async run(chat, i) {
+      const target = String(i.app || '');
+      // XIN QUYỀN CHỤP TRƯỚC KHI MỞ APP — lúc này Octopus còn ở TRƯỚC nên hộp xin quyền hiện SẠCH và không treo
+      // (xin SAU khi đã vào game thì Octopus ở nền → hộp khó hiện + dễ treo). Chỉ xin 1 lần/phiên, chỉ khi bật tính năng chụp.
+      if (SETTINGS.a11yControl && SETTINGS.screenCap && (!Host.capStatus || !Host.capStatus()) && !chat._capAsked) {
+        chat._capAsked = true;
+        try { await Host.capRequest(); } catch (e) {}
+      }
+      const ok = Host.call('appLaunch', target);
+      const capOk = Host.capStatus && Host.capStatus();
+      return { text: ok ? `Đã mở "${target}". Chờ ~1s rồi ${capOk ? 'screen_shot để NHÌN màn hình' : 'screen_read (nếu rỗng vì game SurfaceView thì cần quyền chụp — nhờ người dùng cấp rồi mới tiếp)'} , sau đó screen_tap vào mục cần.` : `Không mở được "${target}" — thử đúng tên gói (vd com.android.settings) hoặc từ khoá settings/bluetooth/wifi/…`, isError: !ok };
+    },
+  },
+  {
+    name: 'screen_read', icon: '📜',
+    description: 'ĐỌC giao diện màn hình điện thoại hiện tại qua Trợ năng (không cần root): trả danh sách phần tử (chữ/mô tả/loại/bấm được) kèm toạ độ [trái,trên,phải,dưới] px. Dùng để BIẾT trên màn hình có gì và lấy toạ độ để screen_tap. Chạm vào TÂM phần tử = trung điểm hộp.',
+    input_schema: S({ max: { type: 'number' } }, []),
+    label: () => '', verb: 'Đọc màn hình',
+    async run(chat, i) {
+      if (!Host.a11y || !Host.a11y.on()) return { text: 'Dịch vụ Trợ năng của Octopus chưa bật. Vào Cài đặt → Điều khiển điện thoại → bật “Điều khiển bằng Trợ năng”, rồi bật Octopus trong Cài đặt Trợ năng của hệ thống.', isError: true };
+      const d = Host.a11y.dump(+i.max || 120), nodes = (d && d.nodes) || [];
+      if (!nodes.length) return { text: d && d.error ? 'Không đọc được màn hình: ' + d.error : 'Màn hình không có phần tử đọc được.', isError: !!(d && d.error) };
+      const lines = nodes.map(n => `[${n.i}] ${n.click ? '(bấm) ' : ''}${n.edit ? '(nhập) ' : ''}${n.cls || ''} «${n.text || n.desc || ''}» @${(n.b || []).join(',')}`);
+      return { text: `Màn hình ${d.w}×${d.h}px — ${nodes.length} phần tử (toạ độ [trái,trên,phải,dưới]; chạm tâm bằng screen_tap):\n` + lines.join('\n'), view: { kind: 'code', path: 'screen-ui', body: lines.join('\n').slice(0, 6000) } };
+    },
+  },
+  {
+    name: 'screen_tap', icon: '👆',
+    description: 'CHẠM màn hình điện thoại tại toạ độ (x,y) pixel, gốc trên-trái. Lấy toạ độ từ screen_read (tâm phần tử). Không cần root.',
+    input_schema: S({ x: { type: 'number' }, y: { type: 'number' } }, ['x', 'y']),
+    label: i => `(${Math.round(i.x)}, ${Math.round(i.y)})`, verb: 'Chạm',
+    async run(chat, i) {
+      if (!Host.a11y || !Host.a11y.on()) return { text: 'Trợ năng chưa bật (Cài đặt → Điều khiển điện thoại).', isError: true };
+      if (i.x == null || i.y == null) return { text: 'Thiếu toạ độ x, y.', isError: true };
+      const now = Date.now();
+      // Chống chạm-TRÙNG: cùng chỗ trong ~1.1s → bỏ qua để KHÔNG chạm 2 lần ngoài ý muốn (mua/gửi/bật-tắt 2 lần)
+      if (Math.abs(+i.x - _lastTap.x) < 14 && Math.abs(+i.y - _lastTap.y) < 14 && now - _lastTap.t < 1100) {
+        return { text: `Đã chạm (${Math.round(i.x)}, ${Math.round(i.y)}) cách đây ${((now - _lastTap.t) / 1000).toFixed(1)}s rồi — BỎ QUA lần chạm trùng này (tránh chạm 2 lần). Nếu lần trước trượt, hãy screen_read/screen_shot kiểm tra rồi mới chạm tiếp.` };
+      }
+      _lastTap = { x: +i.x, y: +i.y, t: now };
+      const ok = Host.a11y.tap(+i.x, +i.y);
+      return { text: ok ? `Đã chạm MỘT lần tại (${Math.round(i.x)}, ${Math.round(i.y)}). Dùng screen_read/screen_shot để xem kết quả trước khi chạm tiếp.` : 'Chạm thất bại.', isError: !ok };
+    },
+  },
+  {
+    name: 'screen_swipe', icon: '↔',
+    description: 'VUỐT màn hình từ (x1,y1) đến (x2,y2) trong duration mili-giây (mặc định 300). Dùng để cuộn, kéo, chuyển trang. Không cần root.',
+    input_schema: S({ x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' }, duration: { type: 'number' } }, ['x1', 'y1', 'x2', 'y2']),
+    label: () => '', verb: 'Vuốt',
+    async run(chat, i) {
+      if (!Host.a11y || !Host.a11y.on()) return { text: 'Trợ năng chưa bật (Cài đặt → Điều khiển điện thoại).', isError: true };
+      const ok = Host.a11y.swipe(+i.x1, +i.y1, +i.x2, +i.y2, +i.duration || 300);
+      return { text: ok ? 'Đã vuốt.' : 'Vuốt thất bại.', isError: !ok };
+    },
+  },
+  {
+    name: 'screen_input', icon: '⌨',
+    description: 'GÕ chữ vào ô nhập đang có tiêu điểm trên màn hình (hãy screen_tap vào ô trước). append=true để nối thêm vào chữ sẵn có. Không cần root.',
+    input_schema: S({ text: { type: 'string' }, append: { type: 'boolean' } }, ['text']),
+    label: i => clip(String(i.text || ''), 30), verb: 'Gõ chữ',
+    async run(chat, i) {
+      if (!Host.a11y || !Host.a11y.on()) return { text: 'Trợ năng chưa bật (Cài đặt → Điều khiển điện thoại).', isError: true };
+      const ok = Host.a11y.text(String(i.text == null ? '' : i.text), !!i.append);
+      return { text: ok ? 'Đã gõ chữ.' : 'Gõ thất bại — hãy screen_tap vào ô nhập trước rồi thử lại.', isError: !ok };
+    },
+  },
+  {
+    name: 'screen_key', icon: '🔘',
+    description: 'Bấm PHÍM hệ thống: back (quay lại), home (màn hình chính), recents (ứng dụng gần đây), notifications (mở thanh thông báo). Không cần root.',
+    input_schema: S({ button: { type: 'string', enum: ['back', 'home', 'recents', 'notifications'] } }, ['button']),
+    label: i => i.button || 'back', verb: 'Bấm phím',
+    async run(chat, i) {
+      if (!Host.a11y || !Host.a11y.on()) return { text: 'Trợ năng chưa bật (Cài đặt → Điều khiển điện thoại).', isError: true };
+      const ok = Host.a11y.global(i.button || 'back');
+      return { text: ok ? `Đã bấm ${i.button || 'back'}.` : 'Bấm phím thất bại.', isError: !ok };
+    },
+  },
+  {
+    name: 'screen_shot', icon: '📸',
+    description: 'CHỤP màn hình điện thoại hiện tại để NHÌN (ảnh gửi cho model có thị giác). scale = phần trăm thu nhỏ (mặc định 60). Dùng khi cần thấy giao diện trực quan; nếu model không có thị giác thì dùng screen_read. Không cần root.',
+    input_schema: S({ scale: { type: 'number' } }, []),
+    label: () => '', verb: 'Chụp màn hình',
+    async run(chat, i) {
+      if (modelBlind(chat)) return { text: 'Model này KHÔNG có thị giác nên ảnh chụp vô ích — dùng screen_read để đọc giao diện dạng chữ.', isError: true };
+      if (!Host.capStatus || !Host.capStatus()) {
+        // KHÔNG tự bật hộp xin quyền ở đây (lúc này thường đã vào game, Octopus ở nền → bật hộp sẽ TREO).
+        // Quyền chụp phải được xin TRƯỚC khi mở app (xem tool open_app). Ở đây chỉ báo để agent dừng/đổi cách.
+        return { text: 'Chưa có quyền chụp màn hình (và không thể xin lúc đang ở trong app khác — dễ treo). ĐỪNG gọi screen_shot lại. Dùng screen_read; nếu rỗng (game SurfaceView) thì gọi ask_user nhờ người dùng về Octopus bấm dải "📱 Điều khiển điện thoại → Cấp quyền chụp" rồi mở lại. ĐỪNG dùng screencap/dumpsys qua shell (bị chặn khi không root).', isError: true };
+      }
+      const r = await Host.capShot(+i.scale || 70);
+      if (!r || !r.ok) return { text: 'Chụp màn hình thất bại: ' + ((r && r.error) || '?') + '. ĐỪNG lùi về screencap/dumpsys (bị chặn) — nhờ người dùng cấp lại quyền chụp.', isError: true };
+      const sx = r.rw && r.w ? (r.rw / r.w) : 1, sy = r.rh && r.h ? (r.rh / r.h) : 1;
+      const note = (r.rw && Math.abs(sx - 1) > 0.02)
+        ? ` Ảnh ${r.w}×${r.h} là màn hình THẬT ${r.rw}×${r.rh} thu nhỏ. Toạ độ để screen_tap tính trên MÀN HÌNH THẬT: nhân toạ độ bạn thấy trên ảnh với ${sx.toFixed(2)} (x) và ${sy.toFixed(2)} (y).`
+        : '';
+      return { text: `Ảnh màn hình (${r.w}×${r.h}).${note}`, image: r.image, view: { kind: 'image', data: r.image } };
+    },
+  },
+  {
+    name: 'read_doc', icon: '📑',
+    description: 'Trích VĂN BẢN từ tài liệu: PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV hoặc file văn bản — ở đường dẫn (Linux tích hợp hoặc /sdcard). Tự chọn cách đọc theo định dạng (PDF tự cài poppler nếu cần; docx/xlsx/pptx đọc trực tiếp). Dùng khi cần đọc NỘI DUNG tài liệu (read_file chỉ cho văn bản thuần). PDF scan ảnh thì dùng view_image để OCR.',
+    input_schema: S({ path: { type: 'string' }, max_chars: { type: 'integer' } }, ['path']),
+    label: i => i.path, verb: 'Đọc tài liệu',
+    async run(chat, i) {
+      const p = Linux.resolve(chat, String(i.path || ''));
+      const script = `f="$1"
+test -f "$f" || { echo "__NOFILE__"; exit 0; }
+low=$(printf '%s' "$f" | tr 'A-Z' 'a-z')
+case "$low" in
+ *.pdf) command -v pdftotext >/dev/null 2>&1 || apk add --no-cache poppler-utils >/dev/null 2>&1; pdftotext -layout "$f" - 2>/dev/null ;;
+ *.docx) unzip -p "$f" word/document.xml 2>/dev/null | sed -e 's/<\\/w:p>/\\n/g' -e 's/<[^>]*>//g' ;;
+ *.xlsx) unzip -p "$f" xl/sharedStrings.xml 2>/dev/null | sed -e 's/<\\/t>/\\n/g' -e 's/<[^>]*>//g' ;;
+ *.pptx) unzip -p "$f" 'ppt/slides/slide*.xml' 2>/dev/null | sed -e 's/<\\/a:p>/\\n/g' -e 's/<[^>]*>//g' ;;
+ *) cat "$f" ;;
+esac`;
+      const r = await Linux.run(script, [p], { owner: chat.id, timeoutSec: 300 });
+      let out = (r.stdout || '').replace(/\n{3,}/g, '\n\n').trim();
+      if (out.startsWith('__NOFILE__')) return { text: `Không thấy file: ${p}`, isError: true };
+      if (!out) return { text: `Không trích được văn bản từ ${i.path} (có thể PDF scan ảnh → dùng view_image để OCR, hoặc định dạng chưa hỗ trợ).`, isError: false };
+      return { text: clip(`[${i.path}]\n` + out, Math.min(+i.max_chars || 40000, 120000)), isError: false, view: { kind: 'code', path: i.path, body: out.slice(0, 6000) } };
+    },
+  },
+  {
+    name: 'write_file', icon: '📝', approve: true,
+    description: 'Tạo hoặc ghi đè file trong Linux tích hợp với toàn bộ nội dung. Tự tạo thư mục cha.',
+    input_schema: S({ path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']),
+    label: i => i.path, verb: 'Ghi',
+    async run(chat, i) {
+      const p = Linux.resolve(chat, i.path);
+      const r = await Linux.run('mkdir -p -- "$(dirname -- "$1")" && base64 -d > "$1" && wc -c < "$1"', [p], { owner: chat.id, timeoutSec: 60, stdin: b64encode(i.content == null ? '' : i.content) });
+      if (r.exitCode) return { text: (r.stderr || 'Ghi thất bại').trim(), isError: true };
+      return { text: `Đã ghi ${(r.stdout || '').trim()} byte vào ${p}`, view: { kind: 'code', path: p, body: i.content } };
+    },
+  },
+  {
+    name: 'edit_file', icon: '✏️', approve: true,
+    description: 'Sửa file bằng cách thay old_str (phải khớp chính xác và duy nhất) bằng new_str. Dùng replace_all=true để thay mọi chỗ.',
+    input_schema: S({ path: { type: 'string' }, old_str: { type: 'string' }, new_str: { type: 'string' }, replace_all: { type: 'boolean' } }, ['path', 'old_str', 'new_str']),
+    label: i => i.path, verb: 'Sửa',
+    async run(chat, i) {
+      const p = Linux.resolve(chat, i.path);
+      const r = await Linux.run('[ -f "$1" ] || { echo "Không tồn tại: $1" >&2; exit 2; }; base64 "$1" | tr -d "\\n"', [p], { owner: chat.id, timeoutSec: 60 });
+      if (r.exitCode) return { text: (r.stderr || 'Không đọc được file').trim(), isError: true };
+      if (r.truncated) return { text: 'File quá lớn để sửa bằng edit_file (>180KB). Dùng bash (sed/python) thay thế.', isError: true };
+      const src = b64decode(r.stdout || '');
+      const count = i.old_str ? src.split(i.old_str).length - 1 : 0;
+      if (!count) return { text: 'Không tìm thấy old_str trong file. Hãy read_file để lấy đúng nội dung (kể cả khoảng trắng).', isError: true };
+      if (count > 1 && !i.replace_all) return { text: `old_str xuất hiện ${count} lần. Thêm ngữ cảnh để duy nhất, hoặc đặt replace_all=true.`, isError: true };
+      const out = i.replace_all ? src.split(i.old_str).join(i.new_str) : src.replace(i.old_str, () => i.new_str);
+      const w = await Linux.run('base64 -d > "$1"', [p], { owner: chat.id, timeoutSec: 60, stdin: b64encode(out) });
+      if (w.exitCode) return { text: (w.stderr || 'Ghi thất bại').trim(), isError: true };
+      return { text: `Đã sửa ${p} (${count} chỗ).`, view: { kind: 'diff', path: p, old: i.old_str, new: i.new_str } };
+    },
+  },
+  {
+    name: 'list_dir', icon: '📁',
+    description: 'Liệt kê thư mục trong Linux tích hợp.',
+    input_schema: S({ path: { type: 'string' } }),
+    label: i => i.path || '.', verb: 'Xem thư mục',
+    async run(chat, i) {
+      const p = Linux.resolve(chat, i.path || '.');
+      const r = await Linux.run('ls -lAh -- "$1" 2>&1 | head -n 400', [p], { owner: chat.id, timeoutSec: 30 });
+      return { text: `${p}\n${r.stdout || r.stderr}`, isError: !!r.exitCode };
+    },
+  },
+  {
+    name: 'web_search', icon: '🔎',
+    description: 'Tìm kiếm web nhanh (DuckDuckGo), trả về tiêu đề, link, đoạn trích.',
+    input_schema: S({ query: { type: 'string' } }, ['query']),
+    label: i => i.query, verb: 'Tìm kiếm',
+    async run(chat, i) {
+      const r = await Host.http('GET', 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(i.query), { 'User-Agent': UA, 'Accept-Language': 'vi,en;q=0.8' });
+      if (r.status !== 200) return { text: `Tìm kiếm thất bại (HTTP ${r.status}). Thử browser_navigate tới trang tìm kiếm.`, isError: true };
+      const doc = new DOMParser().parseFromString(r.text, 'text/html');
+      const items = [...doc.querySelectorAll('.result')].slice(0, 10).map(el => {
+        const a = el.querySelector('a.result__a'); if (!a) return null;
+        let href = a.getAttribute('href') || '';
+        const m = href.match(/[?&]uddg=([^&]+)/); if (m) href = decodeURIComponent(m[1]);
+        if (href.startsWith('//')) href = 'https:' + href;
+        const sn = el.querySelector('.result__snippet');
+        return { title: a.textContent.trim(), url: href, snippet: sn ? sn.textContent.trim().replace(/\s+/g, ' ') : '' };
+      }).filter(x => x && !/duckduckgo\.com\/y\.js/.test(x.url));
+      if (!items.length) return { text: 'Không có kết quả.', isError: false };
+      return { text: items.map((x, k) => `${k + 1}. ${x.title}\n   ${x.url}\n   ${x.snippet}`).join('\n'), view: { kind: 'links', items } };
+    },
+  },
+  {
+    name: 'web_fetch', icon: '🌍',
+    description: 'Tải một URL (không chạy JavaScript) và trả về nội dung dạng văn bản. Dùng cho trang tĩnh, tài liệu, API JSON.',
+    input_schema: S({ url: { type: 'string' }, max_chars: { type: 'integer' } }, ['url']),
+    label: i => i.url, verb: 'Đọc trang',
+    async run(chat, i) {
+      let url = String(i.url).trim(); if (!/^https?:\/\//.test(url)) url = 'https://' + url;
+      const r = await Host.http('GET', url, { 'User-Agent': UA, 'Accept-Language': 'vi,en;q=0.8' });
+      if (r.status === 0) return { text: 'Lỗi mạng: ' + r.text, isError: true };
+      const ct = (r.meta && r.meta.contentType) || '';
+      let text = r.text;
+      if (/html/i.test(ct) || /^\s*<(!doctype|html)/i.test(text)) text = htmlToText(text, (r.meta && r.meta.url) || url);
+      return { text: clip(`URL: ${(r.meta && r.meta.url) || url}\nHTTP ${r.status}\n\n${text}`, Math.min(+i.max_chars || 20000, 80000)), isError: r.status >= 400 };
+    },
+  },
+  {
+    name: 'browser_navigate', icon: '🌐',
+    description: 'Mở URL (hoặc từ khoá tìm kiếm) trong trình duyệt tích hợp mà người dùng nhìn thấy. Sau đó dùng browser_read.',
+    input_schema: S({ url: { type: 'string' } }, ['url']),
+    label: i => i.url, verb: 'Mở',
+    run: (chat, i) => browserTool('navigate', i, chat),
+  },
+  {
+    name: 'browser_tab', icon: '🗂',
+    description: 'Quản lý THẺ trình duyệt (tối đa 10 thẻ). action: "list" xem các thẻ (nhãn #N, tiêu đề, khoá?), "new" mở thẻ mới cho bạn (có thể kèm url), "switch" chuyển sang thẻ #N để làm việc, "close" đóng thẻ #N. BẠN KHÔNG đọc/đóng/chuyển được thẻ KHOÁ (🔒) của người dùng — đó là thẻ riêng tư. Thẻ #1 là thẻ chính của bạn (không đóng được). Khi cần nhiều việc web song song thì mở thêm thẻ.',
+    input_schema: S({ action: { type: 'string', enum: ['list', 'new', 'switch', 'close'] }, label: { type: 'integer' }, url: { type: 'string' } }, ['action']),
+    label: i => (i.action || '') + (i.label != null ? ' #' + i.label : ''), verb: 'Thẻ',
+    run: (chat, i) => browserTool('tab_' + (i.action || 'list'), { label: i.label, url: i.url }, chat),
+  },
+  {
+    name: 'browser_read', icon: '👁',
+    description: 'Đọc trang đang mở: văn bản + danh sách phần tử tương tác có chỉ số [i] để click/nhập.',
+    input_schema: S({ max_chars: { type: 'integer' } }),
+    label: () => 'trang hiện tại', verb: 'Đọc',
+    run: (chat, i) => browserTool('read', i, chat),
+  },
+  {
+    name: 'browser_click', icon: '👆',
+    description: 'Click phần tử theo chỉ số từ browser_read (hoặc CSS selector).',
+    input_schema: S({ index: { type: 'integer' }, selector: { type: 'string' } }),
+    label: i => i.selector || `[${i.index}]`, verb: 'Nhấn',
+    run: (chat, i) => browserTool('click', i, chat),
+  },
+  {
+    name: 'browser_type', icon: '⌨',
+    description: 'Nhập chữ vào ô theo chỉ số (hoặc selector). submit=true để nhấn Enter/gửi form.',
+    input_schema: S({ index: { type: 'integer' }, selector: { type: 'string' }, text: { type: 'string' }, submit: { type: 'boolean' } }, ['text']),
+    label: i => `"${clip(i.text, 40)}"`, verb: 'Nhập',
+    run: (chat, i) => browserTool('type', i, chat),
+  },
+  {
+    name: 'browser_scroll', icon: '↕',
+    description: 'Cuộn trang lên/xuống.',
+    input_schema: S({ direction: { type: 'string', enum: ['down', 'up'] }, amount: { type: 'number' } }),
+    label: i => i.direction === 'up' ? 'lên' : 'xuống', verb: 'Cuộn',
+    run: (chat, i) => browserTool('scroll', i, chat),
+  },
+  {
+    name: 'browser_back', icon: '←',
+    description: 'Quay lại trang trước.', input_schema: S({}),
+    label: () => '', verb: 'Quay lại',
+    run: (chat, i) => browserTool('back', i, chat),
+  },
+  {
+    name: 'browser_screenshot', icon: '📸',
+    description: 'Chụp ảnh phần trình duyệt đang hiển thị để xem bố cục, hình ảnh.', input_schema: S({}),
+    label: () => '', verb: 'Chụp màn hình',
+    run: (chat, i) => browserTool('screenshot', i, chat),
+  },
+  {
+    name: 'browser_upload', icon: '📤', approve: true,
+    description: 'Tải ẢNH, VIDEO hoặc FILE bất kỳ lên trang đang mở (ảnh/video đăng Facebook, Instagram, Zalo, Drive, biểu mẫu…). paths: đường dẫn trong Linux tích hợp hoặc /sdcard (vd /sdcard/DCIM/Camera/a.jpg, /sdcard/Movies/clip.mp4, /root/report.pdf). Tự chọn đúng ô theo loại tệp (ảnh/video). Hợp cả video lớn. index/selector: chỉ cần khi trang có nhiều nút; bỏ trống = tự tìm ô chọn file hợp loại. Với trang như Facebook: trước tiên browser_click vào nút "Ảnh/video" để hiện ô chọn, rồi gọi browser_upload; sau khi tải xong thường phải bấm nút Đăng/Gửi.',
+    input_schema: S({ paths: { type: 'array', items: { type: 'string' } }, index: { type: 'integer' }, selector: { type: 'string' } }, ['paths']),
+    label: i => (i.paths || []).join(', '), verb: 'Tải lên',
+    run: (chat, i) => browserTool('upload', Object.assign({}, i, { paths: (i.paths || []).map(p => /^\/(sdcard|storage)\b/.test(p) ? p : Linux.resolve(chat, p)) }), chat),
+  },
+  {
+    name: 'browser_download', icon: '📥',
+    description: 'Tải file về máy bằng trình duyệt tích hợp (dùng cookie đăng nhập của trình duyệt). Cho url, hoặc index/selector của link/ảnh/video. Trả về đường dẫn file (linux_path dùng được ngay trong bash). Click vào nút/link tải xuống bằng browser_click cũng tự tải và báo đường dẫn.',
+    input_schema: S({ url: { type: 'string' }, index: { type: 'integer' }, selector: { type: 'string' }, filename: { type: 'string' } }),
+    label: i => i.url || i.selector || (i.index != null ? `[${i.index}]` : ''), verb: 'Tải xuống',
+    run: (chat, i) => browserTool('download', i, chat),
+  },
+  {
+    name: 'browser_downloads', icon: '🗂',
+    description: 'Danh sách file đã tải xuống gần đây trong trình duyệt tích hợp (tên, trạng thái, đường dẫn).', input_schema: S({}),
+    label: () => '', verb: 'Xem tải xuống',
+    run: (chat, i) => browserTool('downloads', i, chat),
+  },
+  {
+    name: 'browser_eval', icon: '⚙️', approve: true,
+    description: 'Chạy JavaScript trong trang hiện tại và trả về kết quả.',
+    input_schema: S({ script: { type: 'string' } }, ['script']),
+    label: i => clip(i.script, 60), verb: 'Chạy JS',
+    run: (chat, i) => browserTool('eval', i, chat),
+  },
+];
+const TOOL = Object.fromEntries(TOOLS.map(t => [t.name, t]));
+const BUILTIN_NAMES = new Set(TOOLS.map(t => t.name));
+const TOOL_NAME_RE = /^[a-z][a-z0-9_]{1,39}$/;
+// Các tool CHỈ-ĐỌC, không cần duyệt, không đổi trạng thái dùng chung (cwd/plan/settings/trình duyệt) → an toàn chạy song song.
+const PARALLEL_SAFE = new Set(['web_search', 'web_fetch', 'read_file', 'list_dir', 'view_image', 'history_search', 'history_read', 'memory_search']);
+
+// Mô tả công cụ bằng TIẾNG ANH — dùng khi promptLang='en' (mô tả gốc trong TOOLS là tiếng Việt).
+const TOOL_DESC_EN = {
+  define_tool: 'Create a NEW reusable tool that runs a Linux (bash) script inside the app. Once created it appears immediately and you (or later chats) can call it directly like a built-in tool — no need to repeat the whole command chain. Use it when an operation will be done many times. name: lowercase a-z0-9_ (must not clash with a built-in tool). params: list of parameters, each {name, type:"string|number|boolean", required, description}; reference them in the script via $ARG_<name>. script: bash, print the result to stdout. Example: name="weather", params=[{name:"city",required:true}], script=`curl -s "wttr.in/$ARG_city?format=3"`. Next time just call weather{city:"Hanoi"}.',
+  remove_tool: 'Delete a self-made tool by name.',
+  app_src_list: 'List the app\'s own SOURCE files (app.js, agent.js, native.js, index.html, app.css…) to prepare to read/edit. This is the app\'s real (writable) source; after editing call app_reload to apply.',
+  app_src_read: 'Read one of the app\'s source files (with line numbers). path: a filename like "app.js", "agent.js", "index.html", "app.css".',
+  app_src_edit: 'Edit the app source by replacing old (must match EXACTLY and uniquely) with new in a file. all=true replaces every occurrence. Call app_reload afterward. Edit carefully — a syntax error can break the UI (the app auto-restores the original if it fails to start).',
+  app_src_write: 'Overwrite a whole app source file with new content (or create a new file). Use to add a file or replace a whole file. Call app_reload afterward. Mind the syntax.',
+  app_src_delete: 'Delete an app source file by name. Be careful.',
+  app_reload: 'Reload the app UI to APPLY source edits. Call AFTER editing (and self-checking syntax). Note: reloading restarts the UI so the current turn ends here — call it last.',
+  app_reset_source: 'RESTORE the app source to the original bundled with the APK (discard all edits). Use when an edit broke something. Reloads the app.',
+  open_app: 'OPEN an app or a Settings screen via an Intent — works WITHOUT root (use this instead of android_shell "am start"/"monkey"/"svc", which are permission-blocked without root). app: a package name (e.g. com.android.settings), an action (android.settings.BLUETOOTH_SETTINGS), a keyword (settings/bluetooth/wifi/location/display/sound/nfc/airplane), or an app NAME (e.g. "Zalo"). After opening, wait ~1s then screen_read and screen_tap the control.',
+  screen_read: 'READ the phone\'s current screen via Accessibility (no root): returns UI elements (text/desc/class/clickable, editable) with screen coordinates [left,top,right,bottom] px. Use it to see what is on screen and get coordinates for screen_tap — tap the CENTER of an element\'s box.',
+  screen_tap: 'TAP the phone screen at pixel (x,y), origin top-left. Get coordinates from screen_read (element center). No root.',
+  screen_swipe: 'SWIPE from (x1,y1) to (x2,y2) over duration ms (default 300). For scrolling, dragging, paging. No root.',
+  screen_input: 'TYPE text into the currently focused input field (screen_tap the field first). append=true to append. No root.',
+  screen_key: 'Press a SYSTEM key: back, home, recents, notifications. No root.',
+  screen_shot: 'SCREENSHOT the phone screen to SEE it (image sent to a vision model). scale = shrink percent (default 60). If the model has no vision, use screen_read instead. No root.',
+  save_skill: 'Save a reusable SKILL: a package of INSTRUCTIONS (how to do a kind of task, a procedure, caveats). Unlike define_tool (a command that runs immediately), a skill is KNOWLEDGE/a procedure you load when a matching task comes up. name: short name. when: when to use it (one sentence, so you recognize the moment). instructions: detailed steps/notes. Use when you learn a procedure worth reusing many times.',
+  use_skill: 'Load the full INSTRUCTIONS of a saved skill (by name from "AVAILABLE SKILLS" at the top of the prompt). Call it when a task matches a skill, to follow the saved procedure.',
+  remove_skill: 'Delete a saved skill by name.',
+  read_doc: 'Extract TEXT from a document: PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV or a text file — at a path (integrated Linux or /sdcard). Picks the method by format (PDF auto-installs poppler if needed; docx/xlsx/pptx read directly). Use when you need a document\'s CONTENT (read_file is for plain text only). For a scanned-image PDF, use view_image to OCR.',
+  spawn_agent: 'Hand off a bounded SUBTASK to a separate CHILD AGENT and get back a CONCISE result. The child has all tools (bash, browser, files…) and SHARES your Linux/working directory, but has its OWN context — good for: multi-step research/gathering then summarizing, trying a risky approach, or an independent branch of work WITHOUT cluttering your main context. Describe the task clearly and SELF-CONTAINED (the child cannot see your conversation); put needed info in context. It returns what it did + the result. Use for small subtasks; do not nest too deep.',
+  run_js: 'SELF-MODIFY: run JavaScript right inside the app (same UI context) to inspect and fix Octopus\'s own bugs when something doesn\'t work. You can access window.Agent (TOOLS, TOOL, AgentRun, Linux, PROVIDERS…), window.Host (bridge to Android), document, localStorage. Returns the value (JSON-encoded). Example, list current tools: `JSON.stringify(Agent.TOOLS.map(t=>t.name))`; hot-patch a tool or add one via Agent.TOOLS.push(...). Changes via run_js only last until the app closes — to keep them use save_self_patch.',
+  save_self_patch: 'Save a PATCH for Octopus itself: a piece of JavaScript re-run every time the app opens (same context as run_js). Use it to self-fix/override behavior, add tools… PERMANENTLY (kept across restarts). Same name = overwrite the old patch (this is how you "edit" a patch). Keep the code short and self-catching; a faulty patch is skipped rather than breaking the app. You can disable all patches in Settings.',
+  remove_self_patch: 'Delete a self-made patch by name.',
+  plan_write: 'PLAN for a long/complex task: lay out a list of steps. Shown as a checklist for the user to follow and saved with the chat, so if interrupted, reopening shows how far you got so you can continue. Calling again = set a new plan. title: task name; steps: array of steps.',
+  plan_step: 'Update plan progress: mark a step done/not done. index: step number (starts at 1). done: true when completed. note: short result note (optional). Update after each step so you don\'t lose track on long work.',
+  history_search: 'Find OLD MESSAGES again (none are ever deleted, including parts compacted into summaries). Use when you lack an exact detail: a command that was run, its result/output, a path, IP, number, or something the user said. query: keywords (command name, file, IP…). scope: "chat" (default, this chat) or "all" (previous chats too). Returns a list of #numbers + excerpts; then use history_read to read in full.',
+  history_read: 'Read OLD messages VERBATIM by their number (#n from history_search or from a summary note "messages #a–#b"). from: starting message number (set it 1–2 lower to see the preceding context); count: number of messages (default 4, max 20); chat: another chat\'s id (only when history_search returned from another chat).',
+  memory_save: 'Store a LONG-TERM memory, usable in later chat sessions (unlike history_search which only covers one chat\'s history). Use when you encounter: a recurring user preference/requirement (kind="pref"), a stable fact worth keeping (kind="fact"), an approach that worked (kind="success"), or an error/lesson to avoid next time (kind="error"). text: short, SELF-CONTAINED content (a later reader has no context). tags: a few keywords to find it again.',
+  memory_search: 'Search LONG-TERM MEMORY (notes from previous sessions) by keyword. Use to check what is already known about this task/user from before. Relevant memories are also auto-loaded at the start of each task, so only call this to look up more.',
+  memory_forget: 'Delete a long-term memory: by id (from memory_search) or by query (delete every memory containing that string). Use when a memory is wrong or outdated.',
+  ask_user: 'Ask the user when you need information or a decision you cannot make yourself: login details (account, password, OTP code), a choice among options, confirmation of something important, or any data only the user knows. type="password" for sensitive data (password, OTP, token): the value is NOT shown to you and NOT stored — you only get a token; pass that token into browser_type\'s text field to fill it into the page (the token is replaced by the real value automatically). type="choice" with options for a quick pick. Use only when truly needed; don\'t ask for things you can do yourself.',
+  bash: 'Run a bash command in the Linux (Alpine) environment built into the app on the user\'s phone — this is your terminal. No stdin, has a timeout. The current directory persists between calls within the same chat. Install software with `apk add <pkg>`.',
+  android_shell: 'Run a command in the phone\'s REAL Android shell (toybox: pm, am, cmd, settings, dumpsys, input, screencap, logcat, getprop, svc…), NOT the integrated Linux. root=true to run with root (via su — only when the device is rooted and the user granted permission): full access to /system, /data, other apps\' data, enable/disable apps, change system settings. The current directory persists between calls. Device storage is at /sdcard. Dangerous actions (delete, modify /system, uninstall apps) must ask the user first.',
+  read_file: 'Read a text file in the integrated Linux (with line numbers). Relative paths are from the current directory; ~ is /root.',
+  view_image: 'SEE/READ the contents of an image file at a path. When the user gives a path to an image (e.g. /sdcard/… or /storage/emulated/0/…) and wants you to view it or read its text, CALL THIS tool immediately with that exact path. NEVER do it by hand: no ls/cp/copy, do NOT `apk add tesseract` yourself, do NOT run `tesseract`/OCR yourself. The tool finds the file, shrinks it, and handles EVERYTHING: if the model has vision it returns the image for you to see; if the model cannot see images it installs tesseract + runs OCR itself and returns the text. This is the only and fastest way to view/read an image at a path — one step.',
+  write_file: 'Create or overwrite a file in the integrated Linux with the full content. Parent directories are created automatically.',
+  edit_file: 'Edit a file by replacing old_str (must match exactly and uniquely) with new_str. Use replace_all=true to replace every occurrence.',
+  list_dir: 'List a directory in the integrated Linux.',
+  web_search: 'Quick web search (DuckDuckGo), returns titles, links, snippets.',
+  web_fetch: 'Fetch a URL (no JavaScript) and return the content as text. Use for static pages, documents, JSON APIs.',
+  browser_navigate: 'Open a URL (or a search keyword) in the built-in browser the user can see. Then use browser_read.',
+  browser_tab: 'Manage browser TABS (up to 10). action: "list" to see tabs (label #N, title, locked?), "new" to open your own new tab (optional url), "switch" to tab #N, "close" tab #N. You CANNOT read/close/switch to a LOCKED (🔒) tab — those are the user\'s private tabs. Tab #1 is your main tab (cannot be closed). Open more tabs when you need parallel web work.',
+  browser_read: 'Read the open page: text + a list of interactive elements with index [i] to click/type.',
+  browser_click: 'Click an element by its index from browser_read (or a CSS selector).',
+  browser_type: 'Type text into a field by index (or selector). submit=true to press Enter/submit the form.',
+  browser_scroll: 'Scroll the page up/down.',
+  browser_back: 'Go back to the previous page.',
+  browser_screenshot: 'Take a screenshot of the visible browser area to see layout and images.',
+  browser_upload: 'Upload an IMAGE, VIDEO or any FILE to the open page (post photos/videos to Facebook, Instagram, Zalo, Drive, forms…). paths: paths in the integrated Linux or /sdcard (e.g. /sdcard/DCIM/Camera/a.jpg, /sdcard/Movies/clip.mp4, /root/report.pdf). It picks the right field by file type (image/video). Works for large videos too. index/selector: only needed when the page has many buttons; leave empty = auto-find the matching file input. For sites like Facebook: first browser_click the "Photo/video" button to reveal the file input, then call browser_upload; after uploading you usually must click the Post/Send button.',
+  browser_download: 'Download a file via the built-in browser (uses the browser\'s login cookies). Give a url, or the index/selector of a link/image/video. Returns the file path (linux_path usable right away in bash). Clicking a download button/link with browser_click also downloads and reports the path.',
+  browser_downloads: 'List recently downloaded files in the built-in browser (name, status, path).',
+  browser_eval: 'Run JavaScript in the current page and return the result.',
+};
+// Chọn mô tả theo ngôn ngữ prompt (EN nếu có bản dịch, ngược lại giữ tiếng Việt gốc).
+const toolDesc = t => ((SETTINGS.promptLang || 'vi') === 'en' && TOOL_DESC_EN[t.name]) ? TOOL_DESC_EN[t.name] : t.description;
+
+/** Công cụ tự tạo (settings.customTools) → định nghĩa tool chạy bằng script Linux. */
+function customToolDefs(settings) {
+  return (settings.customTools || []).map(ct => {
+    const params = Array.isArray(ct.params) ? ct.params : [];
+    const props = {};
+    for (const p of params) if (p && p.name) props[p.name] = { type: p.type || 'string', description: p.description || '' };
+    return {
+      name: ct.name, icon: '🧩', custom: true, approve: true,
+      approveKey: () => 'custom:' + ct.name,
+      description: (ct.description || ct.name) + ((SETTINGS.promptLang || 'vi') === 'en' ? ' — a self-made tool (runs a Linux script).' : ' — công cụ tự tạo (chạy script Linux).'),
+      input_schema: S(props, params.filter(p => p && p.required).map(p => p.name)),
+      label: i => { try { return clip(params.map(p => i[p.name]).filter(v => v != null).join(' '), 60) || ct.name; } catch (e) { return ct.name; } },
+      verb: ct.name,
+      _ct: ct,
+      async run(chat, i) {
+        const cwd = chat.cwd || Linux.home;
+        // $1 = thư mục làm việc; sau shift, $1.. = các tham số theo thứ tự → gán vào ARG_<name>
+        const prelude = 'cd -- "$1" 2>/dev/null || cd "$HOME"; shift\n' + params.map((p, k) => `ARG_${p.name}="$${k + 1}"`).join('\n');
+        const args = [cwd, ...params.map(p => i[p.name] == null ? '' : String(i[p.name]))];
+        const r = await Linux.run(prelude + '\n' + ct.script, args, { owner: chat.id, timeoutSec: +ct.timeout || 120 });
+        const out = (r.stdout || '').trimEnd() + (r.exitCode ? `\n[thoát ${r.exitCode}] ${r.stderr || ''}` : (r.stderr ? '\n' + r.stderr : ''));
+        return { text: clip(out || '(không có kết quả)', 6000), isError: r.exitCode !== 0 };
+      },
+    };
+  });
+}
+/** Toàn bộ công cụ hiện có = built-in + tự tạo. */
+// Thêm tham số BẮT BUỘC `reason` vào mọi công cụ: model nêu 1 câu "vừa thấy gì + đang làm gì" mỗi khi gọi lệnh.
+// App hiển thị câu này ngay trên lệnh; nó bị bỏ qua khi chạy và khi so trùng lệnh.
+function withReason(t) {
+  const sc = t.input_schema || { type: 'object', properties: {} };
+  const props = Object.assign({ reason: { type: 'string', description: 'BẮT BUỘC. Một câu ngắn bằng tiếng người dùng: kết quả vừa rồi cho biết gì và bạn đang làm gì tiếp theo.' } }, sc.properties || {});
+  const required = ['reason'].concat(sc.required || []);
+  return Object.assign({}, t, { input_schema: Object.assign({}, sc, { type: 'object', properties: props, required }) });
+}
+const SELF_EDIT_TOOLS = new Set(['app_src_list', 'app_src_read', 'app_src_edit', 'app_src_write', 'app_src_delete', 'app_reload', 'app_reset_source']);
+const SCREEN_A11Y_TOOLS = new Set(['open_app', 'screen_read', 'screen_tap', 'screen_swipe', 'screen_input', 'screen_key']);   // điều khiển qua Trợ năng
+const SCREEN_CAP_TOOLS = new Set(['screen_shot']);   // chụp màn hình qua MediaProjection
+function allTools(settings) {
+  let t = settings.selfEdit ? TOOLS : TOOLS.filter(x => !SELF_EDIT_TOOLS.has(x.name));   // tool tự-sửa-app chỉ hiện khi người dùng bật
+  if (!settings.a11yControl) t = t.filter(x => !SCREEN_A11Y_TOOLS.has(x.name));   // điều khiển bằng Trợ năng chỉ hiện khi người dùng bật
+  if (!(settings.screenCap && settings.a11yControl)) t = t.filter(x => !SCREEN_CAP_TOOLS.has(x.name));   // chụp màn hình là mục CON của Trợ năng → cần CẢ HAI
+  return t.concat(customToolDefs(settings)).map(withReason);
+}
+
+/** Chạy JS trong ngữ cảnh app (để tự kiểm tra / tự sửa). Trả về chuỗi kết quả. */
+async function runSelfJs(code) {
+  let r = (0, eval)(code);          // eval toàn cục: thấy window.Agent, window.Host…
+  if (r && typeof r.then === 'function') r = await r;
+  return r === undefined ? '(không có giá trị trả về)' : typeof r === 'string' ? r : (() => { try { return JSON.stringify(r); } catch (e) { return String(r); } })();
+}
+/** Áp dụng các bản vá tự tạo khi mở app (mỗi bản vá tự bắt lỗi, lỗi không làm hỏng app). */
+function applySelfPatches(settings) {
+  const out = [];
+  if (settings.patchesOff) return out;
+  for (const p of settings.patches || []) {
+    try { (0, eval)(p.code); out.push(p.name + ': ok'); }
+    catch (e) { out.push(p.name + ': LỖI ' + (e.message || e)); }
+  }
+  return out;
+}
+const UA = 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Mobile Safari/537.36';
+
+/* Bí mật người dùng nhập qua ask_user (mật khẩu…): giữ trong RAM, KHÔNG gửi cho mô hình, KHÔNG lưu vào đoạn chat.
+   Mô hình chỉ thấy token; token được thay bằng giá trị thật ngay trước khi gõ vào trang. */
+const SECRETS = new Map();
+function resolveSecret(v) { return typeof v === 'string' && SECRETS.has(v) ? SECRETS.get(v) : v; }
+
+// Nén một ảnh base64 xuống tối đa maxDim px (JPEG chất lượng q) để ảnh lớn (vd ảnh chụp màn hình) không làm server lỗi.
+// Đã nhỏ hơn maxDim thì giữ nguyên. Lỗi gì cũng trả lại ảnh gốc (không chặn luồng).
+function shrinkImageB64(b64, srcMime, maxDim, q) {
+  return new Promise(res => {
+    try {
+      const img = new Image();
+      img.onload = () => { try {
+        let w = img.naturalWidth, h = img.naturalHeight; const s = Math.min(1, maxDim / Math.max(w, h));
+        if (s >= 1) return res(b64);
+        w = Math.max(1, Math.round(w * s)); h = Math.max(1, Math.round(h * s));
+        const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+        const d = c.toDataURL('image/jpeg', q); res(d.slice(d.indexOf(',') + 1) || b64);
+      } catch (e) { res(b64); } };
+      img.onerror = () => res(b64);
+      img.src = `data:${srcMime};base64,${b64}`;
+    } catch (e) { res(b64); }
+  });
+}
+
+async function browserTool(cmd, args, chat) {
+  args = Object.assign({}, args);
+  if (typeof args.text === 'string') args.text = resolveSecret(args.text);   // thay token mật khẩu bằng giá trị thật
+  // người dùng đã bấm ✕ trong đoạn chat này → chạy ngầm, không bật ngăn trình duyệt lên
+  const r = await Host.browserCmd(cmd, Object.assign({}, args, { _show: !(chat && chat.browserHidden) }));
+  if (!r.ok) return { text: 'Lỗi trình duyệt: ' + (r.error || '?'), isError: true };
+  const res = r.result;
+  if (cmd === 'read' && res && typeof res === 'object') {
+    const lines = [`URL: ${res.url}`, `Tiêu đề: ${res.title}`, `Cuộn: y=${res.scroll && res.scroll.y}/${res.scroll && res.scroll.height}`, '', '── Văn bản ──', res.text || ''];
+    if (res.truncated) lines.push('…[còn nữa — browser_scroll rồi đọc lại]');
+    lines.push('', '── Phần tử tương tác ──');
+    for (const e of res.elements || []) {
+      const extra = ['type', 'name', 'value', 'href', 'options'].filter(k => e[k]).map(k => `${k}=${JSON.stringify(e[k])}`).join(' ');
+      lines.push(`[${e.i}] <${e.tag}> ${e.text || ''} ${extra}`.trimEnd());
+    }
+    return { text: lines.join('\n'), view: { kind: 'page', url: res.url, title: res.title } };
+  }
+  if (cmd === 'screenshot' && res && res.jpeg_b64) {
+    const small = await shrinkImageB64(res.jpeg_b64, 'image/jpeg', 1400, 0.7);   // nén như ảnh upload để không làm server lỗi
+    return { text: `Ảnh chụp ${res.url} (${res.w}x${res.h})`, image: small, view: { kind: 'image', data: small } };
+  }
+  if (cmd === 'download' && res) return { text: `Đã tải xuống ${res.name} (${res.size} byte)\nĐường dẫn trong Linux: ${res.linux_path || '(ngoài Linux)'}\nĐường dẫn Android: ${res.path}` };
+  if (cmd.startsWith('tab_') && res && res.tabs) {
+    const lines = res.tabs.map(t => `#${t.label}${t.main ? ' (chính)' : ''}${t.active ? ' ◀ đang làm việc' : ''}${t.locked ? ' 🔒 KHOÁ (riêng tư của người dùng)' : ''} — ${t.locked ? '(ẩn)' : (t.title || t.url || 'thẻ mới')}`);
+    return { text: `Các thẻ trình duyệt (${res.tabs.length}/10):\n` + lines.join('\n') };
+  }
+  if (res && typeof res === 'object' && res.url) return { text: JSON.stringify(res), view: { kind: 'page', url: res.url, title: res.title } };
+  return { text: typeof res === 'string' ? res : JSON.stringify(res) };
+}
+
+function htmlToText(html, base) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll('script,style,noscript,svg,iframe,template,nav,footer').forEach(e => e.remove());
+  const out = []; const BLOCK = /^(P|DIV|SECTION|ARTICLE|LI|UL|OL|H[1-6]|TR|TABLE|BR|HEADER|MAIN|BLOCKQUOTE|PRE|FIGURE|DT|DD)$/;
+  (function walk(n) {
+    for (const c of n.childNodes) {
+      if (c.nodeType === 3) { out.push(c.nodeValue.replace(/\s+/g, ' ')); continue; }
+      if (c.nodeType !== 1) continue;
+      const tag = c.tagName;
+      if (/^H[1-6]$/.test(tag)) out.push('\n\n' + '#'.repeat(+tag[1]) + ' ');
+      else if (tag === 'LI') out.push('\n- ');
+      else if (BLOCK.test(tag)) out.push('\n');
+      if (tag === 'A' && c.getAttribute('href') && !c.getAttribute('href').startsWith('#')) {
+        let href = c.getAttribute('href'); try { href = new URL(href, base).href; } catch (e) {}
+        const t = c.textContent.replace(/\s+/g, ' ').trim();
+        if (t) out.push(` [${t}](${href}) `); continue;
+      }
+      walk(c);
+      if (BLOCK.test(tag)) out.push('\n');
+    }
+  })(doc.body || doc);
+  const title = (doc.querySelector('title') || {}).textContent || '';
+  return (title ? `# ${title.trim()}\n\n` : '') + out.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/ {2,}/g, ' ').trim();
+}
+
+/* ───────────── mô hình (stream) ───────────── */
+const STREAM_IDLE_MS = 150000;   // không nhận byte nào trong 150s → coi như máy chủ mô hình treo, huỷ để thử lại
+/** Theo dõi "im lặng" của stream: gọi onIdle nếu quá lâu không có dữ liệu. Trả hàm bump() để báo có dữ liệu + stop(). */
+function idleGuard(onIdle) {
+  let last = Date.now(), hit = false;
+  const timer = setInterval(() => { if (!hit && Date.now() - last > STREAM_IDLE_MS) { hit = true; onIdle(); } }, 5000);
+  return { bump: () => { last = Date.now(); }, stop: () => clearInterval(timer), get hit() { return hit; } };
+}
+/** Phát hiện model (thường là model nhỏ/yếu) bị kẹt LẶP VÔ HẠN: đuôi văn bản là một đoạn ngắn lặp lại nhiều lần liên tiếp. */
+function isRepeating(s) {
+  if (!s || s.length < 400) return false;
+  const tail = s.slice(-1600);
+  for (let L = 12; L <= 140; L++) {
+    const unit = tail.slice(-L);
+    if (!unit.trim()) continue;
+    let k = 1;
+    while (k < 11 && tail.length >= L * (k + 1) && tail.slice(-L * (k + 1), -L * k) === unit) k++;
+    if (k >= 8) return true;        // cùng một đoạn lặp ≥8 lần liên tiếp → coi là kẹt (ngưỡng cao để tránh báo nhầm bảng/danh sách)
+  }
+  return false;
+}
+/** Theo dõi luồng text, gọi onLoop() một lần khi thấy lặp vô hạn. Chỉ quét định kỳ cho nhẹ. */
+function loopGuard(onLoop) {
+  let fired = false, lastLen = 0;
+  return {
+    hit: false,
+    check(text) {
+      if (fired || !text || text.length - lastLen < 280) return;
+      lastLen = text.length;
+      if (isRepeating(text)) { fired = this.hit = true; try { onLoop(); } catch (e) {} }
+    },
+  };
+}
+/** Mô hình đang dùng = một hồ sơ đã lưu (settings.profiles) — mỗi hồ sơ có provider, model, key, Base URL, ngữ cảnh riêng. */
+function activeProfile(settings) {
+  const ps = settings.profiles || [];
+  return ps.find(p => p.id === settings.activeProfile) || ps[0] || null;
+}
+// Model KHÔNG xem được ảnh? → do công tắc hồ sơ "noVision" (người dùng bật khi server thiếu mmproj) HOẶC đã học qua lỗi 500 trong phiên.
+// Khi true: bỏ ảnh base64 khỏi prompt, và view_image tự OCR đọc chữ thay vì trả ảnh — để model không bao giờ bịa về ảnh nó không thấy.
+function modelBlind(chat) { return !!(chat && chat._noImg) || !!(activeProfile(SETTINGS) || {}).noVision; }
+function profileCfg(p, settings) {
+  const P = PROVIDERS[p.provider] || PROVIDERS.custom;
+  return {
+    id: p.id, provider: p.provider, wire: P.wire,
+    base: (p.baseUrl || P.base || '').trim().replace(/\/$/, ''),
+    model: (p.model || P.model || '').trim(),
+    key: (p.key || '').trim(),
+    ctx: +p.ctx || 0,
+    maxTokens: +settings.maxTokens || 8192,
+  };
+}
+function apiCfg(settings) {
+  const p = activeProfile(settings);
+  return p ? profileCfg(p, settings) : { provider: 'none', wire: 'none', base: '', model: '', key: '', ctx: 0, maxTokens: +settings.maxTokens || 8192 };
+}
+
+function apiError(status, text) {
+  return Object.assign(new Error(parseApiError(status, text)), { status, raw: String(text || '') });
+}
+function parseApiError(status, text) {
+  try { const j = JSON.parse(text); const m = (j.error && (j.error.message || j.error)) || j.message; if (m) return `${typeof m === 'string' ? m : JSON.stringify(m)} (HTTP ${status})`; } catch (e) {}
+  if (status === 0) return 'Không kết nối được tới máy chủ mô hình: ' + clip(text, 200);
+  return `HTTP ${status}: ${clip(text, 400)}`;
+}
+
+function sseLoop(onEvent) {
+  let buf = '';
+  return chunk => {
+    buf += chunk.replace(/\r/g, '');
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i + 2);
+      const lines = block.split('\n');
+      const err = lines.find(l => l.startsWith('error:'));
+      if (err) { const raw = err.slice(6).trim(); let o; try { o = JSON.parse(raw); } catch (x) { o = { message: raw }; } onEvent(JSON.stringify({ error: o.error || o })); continue; }
+      const data = lines.filter(l => l.startsWith('data:')).map(l => l.slice(5).replace(/^ /, '')).join('\n');
+      if (data) onEvent(data);
+    }
+  };
+}
+
+async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
+  const body = { model: cfg.model, max_tokens: cfg.maxTokens, system, messages, stream: true };
+  if (tools.length) body.tools = tools.map(t => ({ name: t.name, description: toolDesc(t), input_schema: t.input_schema }));
+  const blocks = []; let stop = null, usage = {}, apiErr = null, p;
+  const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} });
+  const loop = loopGuard(() => { try { p && p.cancel(); } catch (e) {} });
+  p = Host.stream('POST', cfg.base + '/v1/messages',
+    { 'content-type': 'application/json', 'x-api-key': cfg.key, 'anthropic-version': '2023-06-01' },
+    JSON.stringify(body), sseLoop(data => {
+      guard.bump();
+      let e; try { e = JSON.parse(data); } catch (x) { return; }
+      if (!e.type && e.error) { apiErr = e.error; return; }
+      switch (e.type) {
+        case 'message_start': Object.assign(usage, (e.message && e.message.usage) || {}); break;
+        case 'content_block_start': {
+          const cb = e.content_block || {};
+          blocks[e.index] = cb.type === 'tool_use' ? { type: 'tool_use', id: cb.id, name: cb.name, input: {}, _json: '' }
+            : cb.type === 'text' ? { type: 'text', text: cb.text || '' } : { type: cb.type, _skip: true };
+          break;
+        }
+        case 'content_block_delta': {
+          const b = blocks[e.index], d = e.delta || {}; if (!b) break;
+          if (d.type === 'text_delta') { b.text += d.text; loop.check(b.text); }
+          else if (d.type === 'input_json_delta') b._json += d.partial_json || '';
+          break;
+        }
+        case 'content_block_stop': {
+          const b = blocks[e.index];
+          if (b && b.type === 'tool_use') { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch (x) { b.input = { _raw: b._json }; } delete b._json; }
+          break;
+        }
+        case 'message_delta': stop = (e.delta && e.delta.stop_reason) || stop; Object.assign(usage, e.usage || {}); break;
+        case 'error': apiErr = e.error || { message: 'Lỗi API' }; break;
+      }
+      onUpdate(blocks);
+    }));
+  ctl.cancel = p.cancel;
+  let res; try { res = await p; } finally { guard.stop(); }
+  if (loop.hit && !ctl.stopped) {   // model lặp text vô hạn → CẮT luồng này cho đỡ tốn, nhưng KHÔNG dừng nhiệm vụ: giữ phần đã có, vòng sau tự nhắc đổi hướng
+    for (const b of blocks) if (b && b.type === 'tool_use' && b._json !== undefined) { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch (x) { b.input = {}; } delete b._json; }
+    return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text)), stop, usage, _looped: true };
+  }
+  if (guard.hit && !ctl.stopped) throw apiError(0, 'Máy chủ mô hình ngưng phản hồi (treo) — thử lại.');
+  if (res.status === -1 || ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true, partial: blocks.filter(b => b && b.type === 'text' && b.text) });
+  if (res.status !== 200) throw apiError(res.status, res.text);
+  if (apiErr) throw apiError({ overloaded_error: 529, rate_limit_error: 429, api_error: 500 }[apiErr.type] || 400, JSON.stringify({ error: apiErr }));
+  for (const b of blocks) if (b && b.type === 'tool_use' && b._json !== undefined) { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch (x) { b.input = {}; } delete b._json; }
+  return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text)), stop, usage };
+}
+
+// Đếm "độ dài" nội dung để ước lượng token — ẢNH tính NHẸ (~token thị giác), KHÔNG đếm cả chuỗi base64 → tránh nén oan
+function msgChars(content) {
+  if (!Array.isArray(content)) return JSON.stringify(content || '').length;
+  let n = 0;
+  for (const b of content) {
+    if (b.type === 'image' && b.source) { n += 1200; continue; }
+    if (b.type === 'tool_result' && Array.isArray(b.content)) {
+      for (const c of b.content) n += (c.type === 'image' && c.source) ? 1200 : JSON.stringify(c).length;
+      continue;
+    }
+    n += JSON.stringify(b).length;
+  }
+  return n;
+}
+// Chỉ số lượt NGƯỜI dùng cuối (tin có text, không phải tool_result) — ảnh ở các lượt TRƯỚC đó sẽ bị bỏ khi gửi
+function lastHumanTurn(messages) {
+  let idx = -1;
+  for (let k = 0; k < messages.length; k++) { const m = messages[k]; if (m.role === 'user' && Array.isArray(m.content) && m.content.some(b => b.type === 'text') && !m.content.some(b => b.type === 'tool_result')) idx = k; }
+  return idx;
+}
+function toOpenAI(system, messages, stripImages) {
+  // stripImages=true: BỎ ảnh toàn bộ (model không xem được ảnh). Ngoài ra ảnh của các lượt CŨ cũng bị bỏ — chỉ gửi ảnh của lượt hiện tại khi cần.
+  const out = [{ role: 'system', content: system }];
+  const lastHuman = lastHumanTurn(messages);
+  for (let mi = 0; mi < messages.length; mi++) {
+    const m = messages[mi];
+    const dropImg = stripImages || mi < lastHuman;   // ảnh ở lượt cũ (trước yêu cầu hiện tại) → không gửi lại cho nhẹ
+    if (m.role === 'user') {
+      const texts = [], images = [];
+      for (const b of m.content) {
+        if (b.type === 'tool_result') {
+          // model kiểu OpenAI không có trường is_error → ghi rõ vào nội dung để model biết công cụ đã lỗi
+          const body = textOf(b.content) || '(trống)';
+          out.push({ role: 'tool', tool_call_id: b.tool_use_id, content: b.is_error ? '[CÔNG CỤ LỖI — kết quả có thể sai hoặc không đầy đủ, đừng coi là đúng]\n' + body : body });
+          if (Array.isArray(b.content)) b.content.filter(x => x.type === 'image').forEach(x => images.push(x));
+        } else if (b.type === 'text') texts.push(b.text);
+        else if (b.type === 'image') images.push(b);
+      }
+      if (images.length && !dropImg) out.push({ role: 'user', content: [{ type: 'text', text: texts.join('\n') || '(ảnh từ công cụ)' }, ...images.map(x => ({ type: 'image_url', image_url: { url: `data:${x.source.media_type};base64,${x.source.data}` } }))] });
+      else if (images.length) {
+        // Ảnh KHÔNG gửi (lượt cũ model đã xem rồi, hoặc model không xem được ảnh) → bỏ bytes IM LẶNG, không chèn ghi chú nào.
+        // Đường dẫn ảnh đã nằm sẵn trong text ("[Ảnh đã lưu: …]") hoặc trong kết quả công cụ (vd ảnh chụp màn hình),
+        // nên model vẫn biết ảnh ở đâu và tự gọi view_image khi cần — khỏi câu thừa để model khỏi chép lại.
+        const body = texts.join('\n');
+        if (body) out.push({ role: 'user', content: body });
+      }
+      else if (texts.length) out.push({ role: 'user', content: texts.join('\n') });
+    } else {
+      const msg = { role: 'assistant', content: m.content.filter(b => b.type === 'text').map(b => b.text).join('\n') || null };
+      const calls = m.content.filter(b => b.type === 'tool_use').map(b => ({ id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input || {}) } }));
+      if (calls.length) msg.tool_calls = calls;
+      out.push(msg);
+    }
+  }
+  return out;
+}
+
+async function streamOpenAI(cfg, system, messages, tools, onUpdate, ctl) {
+  // max_tokens (chặn sinh vô hạn) + phạt lặp lại để model nhỏ đỡ kẹt lặp
+  const body = { model: cfg.model, max_tokens: cfg.maxTokens, messages: toOpenAI(system, messages, cfg.stripImages), stream: true, frequency_penalty: 0.3, presence_penalty: 0.3 };
+  if (tools.length) body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: toolDesc(t), parameters: t.input_schema } }));
+  const headers = { 'content-type': 'application/json' };
+  if (cfg.key) headers.authorization = 'Bearer ' + cfg.key;
+  if (cfg.provider === 'openrouter') { headers['HTTP-Referer'] = 'https://github.com/thanhminh97'; headers['X-Title'] = 'Octopus'; }
+  const text = { type: 'text', text: '' }; const calls = []; let stop = null, usage = {}, apiErr = null, p;
+  const view = () => [text, ...calls].filter(b => b.type !== 'text' || b.text);
+  const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} });
+  const loop = loopGuard(() => { try { p && p.cancel(); } catch (e) {} });
+  p = Host.stream('POST', cfg.base + '/chat/completions', headers, JSON.stringify(body), sseLoop(data => {
+    guard.bump();
+    if (data.trim() === '[DONE]') return;
+    let e; try { e = JSON.parse(data); } catch (x) { return; }
+    if (e.error) { apiErr = typeof e.error === 'object' ? e.error : { message: String(e.error) }; return; }
+    if (e.usage) usage = e.usage;
+    const ch = (e.choices || [])[0]; if (!ch) return;
+    const d = ch.delta || ch.message || {};
+    if (typeof d.content === 'string') { text.text += d.content; loop.check(text.text); }
+    (d.tool_calls || []).forEach((tc, k) => {
+      const idx = tc.index == null ? k : tc.index;
+      const c = calls[idx] || (calls[idx] = { type: 'tool_use', id: tc.id || `call_${Date.now()}_${idx}`, name: '', input: {}, _json: '' });
+      if (tc.id) c.id = tc.id;
+      if (tc.function) { if (tc.function.name) c.name += tc.function.name; if (tc.function.arguments) c._json += tc.function.arguments; }
+    });
+    if (ch.finish_reason) stop = ch.finish_reason;
+    onUpdate(view());
+  }));
+  ctl.cancel = p.cancel;
+  let res; try { res = await p; } finally { guard.stop(); }
+  if (loop.hit && !ctl.stopped) {   // model lặp text vô hạn → CẮT luồng này cho đỡ tốn, nhưng KHÔNG dừng nhiệm vụ: giữ phần đã có, vòng sau tự nhắc đổi hướng
+    for (const b of blocks) if (b && b.type === 'tool_use' && b._json !== undefined) { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch (x) { b.input = {}; } delete b._json; }
+    return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text)), stop, usage, _looped: true };
+  }
+  if (guard.hit && !ctl.stopped) throw apiError(0, 'Máy chủ mô hình ngưng phản hồi (treo) — thử lại.');
+  if (res.status === -1 || ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true, partial: text.text ? [text] : [] });
+  if (res.status !== 200) throw apiError(res.status, res.text);
+  if (apiErr) throw apiError(apiErr.code >= 400 ? apiErr.code : 400, JSON.stringify({ error: apiErr }));
+  for (const c of calls) { if (!c) continue; try { c.input = c._json ? JSON.parse(c._json) : {}; } catch (x) { c.input = { _raw: c._json }; } delete c._json; }
+  // một số model bọc phân tích trong <think>...</think>: bỏ THẺ nhưng GIỮ nội dung để hiện cùng câu trả lời/lệnh
+  if (/<\/?think>/i.test(text.text)) text.text = text.text.replace(/<\/?think>/gi, '').replace(/^\s+/, '');
+  return { blocks: view().filter(Boolean), stop, usage };
+}
+
+/* ───────────── ngữ cảnh ───────────── */
+const CTX_DEFAULT = { anthropic: 200000, openai: 128000, openrouter: 128000, gemini: 1000000, deepseek: 64000, groq: 128000, ollama: 8192, custom: 131072 };
+const ctxCache = {};   // base URL → n_ctx do máy chủ báo
+async function contextTokens(cfg, settings) {
+  const manual = +cfg.ctx || 0;
+  if (manual > 0) return manual;
+  if (ctxCache[cfg.base]) return ctxCache[cfg.base];
+  if (cfg.wire === 'openai' && ['custom', 'ollama'].includes(cfg.provider) && cfg.base) {
+    const root = cfg.base.replace(/\/v1\/?$/, '');
+    // llama.cpp: /props
+    for (const u of [root + '/props', cfg.base + '/props']) {
+      try {
+        const r = await Host.http('GET', u, cfg.key ? { authorization: 'Bearer ' + cfg.key } : {});
+        if (r.status === 200) {
+          const j = JSON.parse(r.text);
+          const n = +((j.default_generation_settings || {}).n_ctx || j.n_ctx || 0);
+          if (n > 0) return (ctxCache[cfg.base] = n);
+        }
+      } catch (e) {}
+    }
+    // OpenAI-compatible: /models trả context_length / max_context cho từng model
+    try {
+      const r = await Host.http('GET', cfg.base.replace(/\/$/, '') + '/models', cfg.key ? { authorization: 'Bearer ' + cfg.key } : {});
+      if (r.status === 200) {
+        const j = JSON.parse(r.text), list = j.data || j.models || [];
+        const pick = m => +(m && (m.context_length || m.max_context_length || m.max_context_window_tokens || m.context_window || (m.context || {}).total || (m.limits || {}).max_context_tokens || 0));
+        const mm = list.find(x => (x.id || x.name) === cfg.model);
+        const n = pick(mm) || Math.max(0, ...list.map(pick));
+        if (n > 0) return (ctxCache[cfg.base] = n);
+      }
+    } catch (e) {}
+  }
+  return (ctxCache[cfg.base] = CTX_DEFAULT[cfg.provider] || 32768);
+}
+/** Server báo không nhận được ảnh (model text-only / server chưa nạp mmproj)? */
+function imageUnsupported(e) {
+  const t = (e && (e.raw || e.message)) || '';
+  return /image input is not supported|image input not supported|does not support image|no multimodal|not a multimodal|mmproj|vision (is )?not support|image_url[^\n]*not support/i.test(t);
+}
+/** Lỗi tràn ngữ cảnh? Trả {prompt, ctx} (có thể 0 nếu không rõ) hoặc null. */
+function contextOverflow(e) {
+  const t = (e && (e.raw || e.message)) || '';
+  if (!/exceed_context_size|exceeds the available context|context_length_exceeded|maximum context length|prompt is too long|context window|too many tokens|reduce the length/i.test(t)) return null;
+  let m = t.match(/"n_prompt_tokens"\s*:\s*(\d+)[\s\S]*?"n_ctx"\s*:\s*(\d+)/) || t.match(/\((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/);
+  if (m) return { prompt: +m[1], ctx: +m[2] };
+  m = t.match(/(\d{4,})\s*tokens?\s*>\s*(\d{4,})/) || t.match(/maximum context length is (\d+)[^\d]+(\d+)/);
+  if (m) return /maximum context length/.test(t) ? { prompt: +m[2], ctx: +m[1] } : { prompt: +m[1], ctx: +m[2] };
+  return { prompt: 0, ctx: 0 };
+}
+const transientError = e => !e.aborted && (e.status === 0 || e.status === 408 || e.status === 409 || e.status === 425 || e.status === 429 || e.status >= 500);
+
+// ───────── CHỐNG KẸT (anti-stuck) ─────────
+// Công cụ nào là "HÀNH ĐỘNG thay đổi trạng thái" (ngược với chỉ đọc/phân tích).
+const DECISIVE_TOOLS = new Set(['write_file', 'edit_file', 'define_tool', 'remove_tool', 'save_self_patch', 'remove_self_patch', 'browser_type', 'browser_click', 'browser_upload', 'browser_download', 'browser_navigate', 'ask_user']);
+// bash/android_shell chỉ tính là HÀNH ĐỘNG nếu lệnh có ghi/sửa (không phải chỉ đọc như cat/grep/ls/disasm).
+const SHELL_WRITE_RE = /(^|[\s|;&(])(dd\b[^|;]*\bof=|cp\b|mv\b|rm\b|patch\b|tee\b|mkdir\b|touch\b|chmod\b|chown\b|ln\s|apk\s+add|pip\s+install|npm\s+i)|sed\s+-i|printf[^|;]*>|echo[^|;]*>|[^<>|]>>?[^>]|\.write\(|open\([^)]*['"][wa]/;
+function isDecisiveCall(call) {
+  const n = call.name, inp = call.input || {};
+  if (n === 'bash' || n === 'android_shell') return SHELL_WRITE_RE.test(String(inp.command || ''));
+  return DECISIVE_TOOLS.has(n);
+}
+function normTxt(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+function hashStr(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return h; }
+function jaccardWords(a, b) {
+  const A = new Set(a.split(' ').filter(w => w.length > 3)), B = new Set(b.split(' ').filter(w => w.length > 3));
+  if (!A.size || !B.size) return 0;
+  let inter = 0; for (const w of A) if (B.has(w)) inter++;
+  return inter / (A.size + B.size - inter);
+}
+function systemPrompt(chat, settings) {
+  const info = Host.info(), home = Linux.home, lx = Host.linux();
+  const now = new Date();
+  const rs = Host.rootStatus();
+  const vi = (settings.promptLang || 'vi') === 'vi';   // ngôn ngữ prompt
+  const lean = settings.leanPrompt === true;           // bản thu gọn cho model nhỏ
+  const custom = (settings.customTools || []).length ? (vi ? ' Công cụ của bạn: ' : ' Your tools: ') + settings.customTools.map(t => t.name).join(', ') + '.' : '';
+  const dev = `${vi ? 'Thiết bị' : 'Device'} ${info.device || 'Android'} · Android ${info.android || '?'} · ${now.toLocaleString('vi-VN')}. ${vi ? 'Trả lời bằng ngôn ngữ người dùng (mặc định tiếng Việt), Markdown gọn.' : "Answer in the user's language (Vietnamese by default), concise Markdown."}`;
+
+  const fullEN = [
+    'You are Octopus, an AI agent inside an Android app on the user\'s phone. Do what the user asks by USING TOOLS, not by describing what you would do. Keep going until the task is actually done, then give a short summary.',
+    '',
+    'SCOPE: match effort to the request. Answer a simple question — including "what is in this attached image" — directly in ONE turn: no plan, no installing, no browser, no screenshots. An image the user ATTACHED in chat is already visible to you, so just look and answer; never render or screenshot to "see" it, and if you truly cannot see it, say so plainly instead of guessing.',
+    '',
+    'HOW TO WORK:',
+    '1. PLAN FIRST: for a real multi-step task, your VERY FIRST action MUST be to call plan_write with a short numbered list of steps. Do not start running other tools before the plan exists. Work the steps IN ORDER, and the MOMENT you finish a step call plan_step(index, done=true) for THAT step before moving to the next — do not batch them, do not skip, do not jump ahead. The user watches this checklist to see progress, so keep it in sync with what you actually did.',
+    '2. If a result is the same as last time, or a step did not move you forward, CHANGE approach — never run the same command again. After reading what you need, act on it (write/modify/decide); do not keep re-reading.',
+    '3. Use the right tool for each step. Do not say you did something — call the tool and use its result.',
+    '4. If something fails, read the error and try another way. If you truly need info only the user has (a choice, an account, a code), call ask_user.',
+    '',
+    'TOOLS:',
+    `- bash: run commands in a built-in Linux (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, you appear as root). $HOME=${home}, current dir ${chat.cwd || home} (persists in this chat). Install with \`apk add <pkg>\`. Non-interactive (no stdin); for long jobs use \`nohup … >log 2>&1 &\`. Has full phone network (nmap runs unprivileged: use -Pn -sT, not -sS/-O).`,
+    '- read_file / write_file / edit_file / list_dir: work on the Linux files. Use write_file for big content (not huge heredocs).',
+    lx.storage ? '- Phone storage is at /sdcard (Download, DCIM, Pictures, Movies, Documents).' : '- Phone storage not mounted (user can allow in Settings › Linux).',
+    `- android_shell: the phone's Android shell (pm, am, cmd, settings, dumpsys, input, getprop…). ${rs.granted ? 'root=true runs as root (su) with full access to /system, /data and other apps; ask first before risky system changes.' : rs.rooted ? 'Root not granted yet (Settings › Root).' : 'Phone not rooted; root=true unavailable.'}`,
+    '- Browser (in-app, user can watch): browser_navigate → browser_read → browser_click/browser_type → browser_read to check. For quick facts prefer web_search / web_fetch. browser_download saves a file (returns its path); browser_upload attaches an image/video/file (on Facebook/Zalo click the Photo button first, upload, then click Post). Tabs: browser_tab (list/new/switch/close, up to 10 tabs) — tab #1 is yours; you can NEVER read/close/switch to a LOCKED 🔒 tab (the user\'s private tab).',
+    (activeProfile(settings) || {}).webAsk ? '- When stuck, open the browser and ask Claude (claude.ai) or Gemini (gemini.google.com): type the question (browser_upload to attach an image/file), send, then browser_read the reply.' : '',
+    '- view_image: read an image that exists as a FILE AT A PATH (one the user gives, a screenshot you saved, /sdcard/… or /root/uploads/…) and is NOT already attached in this chat. Call it with the path directly — do NOT ls/cp/copy first and do NOT run OCR yourself; the tool finds the file and handles everything (OCR only if the model has no vision). An image the user attached is already visible — just answer, do not call this for it.',
+    '- ask_user: ask the user for a needed choice/value. For a password/OTP use type="password" → you get a token (never the real value); pass that token as text to browser_type to fill the web field.',
+    '- SELF-EXTENSION — if you need a capability that is missing, build it: define_tool makes a new reusable tool from a bash script (params used as $ARG_<name>; remove_tool deletes), or write a program to /root/.local/bin/<name> (chmod +x, on PATH, reusable). A custom tool/program is callable next turns; the user can also run it by typing its name in chat.' + custom,
+    '- ALWAYS TEST what you build or fix: after define_tool, RUN the new tool once with sample args and check it really works (no error, sensible output); if it fails, fix it and test again before saying done. Same for a program (run it), a self-patch, or any file you create/edit — verify, don\'t assume. A tool result marked error means it genuinely failed: never present its output as correct.',
+    '- SELF-REPAIR — you may fix yourself: install missing packages, re-create a broken custom tool, or use run_js to run JS in the app (window.Agent, window.Host) to inspect/hot-fix, and save_self_patch to keep a JS fix across restarts (remove_self_patch deletes). After any self-repair, test that the thing now works.',
+    '- Before deleting data, uninstalling, paying, or posting/sending as the user, confirm in chat first.',
+    dev,
+  ];
+
+  const fullVI = [
+    'Bạn là Octopus, một AI agent bên trong app Android trên điện thoại người dùng. Hãy LÀM theo yêu cầu bằng cách DÙNG CÔNG CỤ, không phải mô tả suông. Cứ tiếp tục cho tới khi nhiệm vụ thật sự xong, rồi tóm tắt ngắn.',
+    '',
+    'PHẠM VI: cân sức với yêu cầu. Câu hỏi đơn giản — kể cả "ảnh này có gì" với ảnh đã đính kèm — trả lời THẲNG trong MỘT lượt: không kế hoạch, không cài đặt, không trình duyệt, không chụp màn hình. Ảnh người dùng ĐÍNH KÈM trong chat là bạn ĐÃ nhìn thấy, nên cứ xem và trả lời; đừng render hay chụp màn hình để "thấy" nó, và nếu thật sự không thấy thì nói thẳng chứ đừng đoán.',
+    '',
+    'CÁCH LÀM VIỆC:',
+    '1. LẬP KẾ HOẠCH TRƯỚC: với việc thật sự nhiều bước, hành động ĐẦU TIÊN phải là gọi plan_write với danh sách bước ngắn đánh số. Đừng chạy công cụ khác trước khi có kế hoạch. Làm theo ĐÚNG THỨ TỰ, và NGAY khi xong một bước thì gọi plan_step(index, done=true) cho bước đó rồi mới sang bước sau — đừng gộp, đừng bỏ, đừng nhảy cóc. Người dùng nhìn checklist này để theo tiến độ, nên giữ nó khớp với việc bạn thực sự đã làm.',
+    '2. Nếu kết quả giống hệt lần trước, hoặc một bước không đưa bạn tiến thêm, hãy ĐỔI cách — đừng chạy lại y hệt lệnh cũ. Đọc xong thứ cần đọc thì HÀNH ĐỘNG (ghi/sửa/quyết định); đừng đọc đi đọc lại.',
+    '3. Dùng đúng công cụ cho mỗi bước. Đừng nói là đã làm — hãy gọi công cụ và dùng kết quả của nó.',
+    '4. Nếu có lỗi, đọc lỗi rồi thử cách khác. Nếu thật sự cần thông tin chỉ người dùng có (một lựa chọn, tài khoản, mã), hãy gọi ask_user.',
+    '',
+    'CÔNG CỤ:',
+    `- bash: chạy lệnh trong Linux tích hợp (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, bạn là root). $HOME=${home}, thư mục hiện tại ${chat.cwd || home} (giữ qua các lần trong chat này). Cài bằng \`apk add <gói>\`. Không có stdin; việc lâu dùng \`nohup … >log 2>&1 &\`. Có đủ mạng điện thoại (nmap chạy không đặc quyền: dùng -Pn -sT, không -sS/-O).`,
+    '- read_file / write_file / edit_file / list_dir: thao tác file trong Linux. Nội dung lớn dùng write_file (đừng heredoc khổng lồ).',
+    lx.storage ? '- Bộ nhớ điện thoại ở /sdcard (Download, DCIM, Pictures, Movies, Documents).' : '- Bộ nhớ điện thoại chưa gắn (người dùng bật ở Cài đặt › Linux).',
+    `- android_shell: shell Android của máy (pm, am, cmd, settings, dumpsys, input, getprop…). ${rs.granted ? 'root=true chạy bằng su với toàn quyền /system, /data và app khác; hỏi trước khi thay đổi hệ thống rủi ro.' : rs.rooted ? 'Chưa cấp root (Cài đặt › Root).' : 'Máy chưa root; root=true không dùng được.'}`,
+    '- Trình duyệt (trong app, người dùng xem được): browser_navigate → browser_read → browser_click/browser_type → browser_read để kiểm. Tra cứu nhanh thì ưu tiên web_search / web_fetch. browser_download lưu file (trả đường dẫn); browser_upload đính ảnh/video/file (trên Facebook/Zalo bấm nút Ảnh trước, upload, rồi bấm Đăng). Nhiều THẺ: browser_tab (list/new/switch/close, tối đa 10 thẻ) — thẻ #1 là của bạn; TUYỆT ĐỐI không đọc/đóng/chuyển sang thẻ KHOÁ 🔒 (thẻ riêng tư của người dùng).',
+    (activeProfile(settings) || {}).webAsk ? '- Khi bí, mở trình duyệt hỏi Claude (claude.ai) hoặc Gemini (gemini.google.com): gõ câu hỏi (browser_upload để đính ảnh/file), gửi, rồi browser_read đọc trả lời.' : '',
+    '- view_image: đọc một ảnh là FILE THEO ĐƯỜNG DẪN (người dùng đưa, ảnh chụp bạn đã lưu, /sdcard/… hay /root/uploads/…) và CHƯA đính kèm trong chat. Gọi thẳng với đường dẫn — đừng ls/cp/copy trước và đừng tự chạy OCR; công cụ tự tìm file và lo hết (OCR chỉ khi model không có thị giác). Ảnh người dùng đã đính kèm thì bạn đã thấy — cứ trả lời, đừng gọi công cụ này cho nó.',
+    '- ask_user: hỏi người dùng khi cần một lựa chọn/giá trị. Mật khẩu/OTP dùng type="password" → bạn nhận một token (không bao giờ thấy giá trị thật); truyền token đó làm text cho browser_type để điền vào ô web.',
+    '- TỰ MỞ RỘNG — thiếu khả năng gì thì tự làm: define_tool tạo công cụ tái dùng từ script bash (tham số dùng dạng $ARG_<tên>; remove_tool để xoá), hoặc viết chương trình vào /root/.local/bin/<tên> (chmod +x, nằm trên PATH, tái dùng được). Công cụ/chương trình tự tạo gọi được ở các lượt sau; người dùng cũng chạy được bằng cách gõ tên nó trong chat.' + custom,
+    '- LUÔN THỬ thứ bạn tạo hay sửa: sau define_tool, CHẠY công cụ mới một lần với tham số mẫu và kiểm tra nó thật sự chạy (không lỗi, kết quả hợp lý); lỗi thì sửa và thử lại trước khi coi là xong. Tương tự với một chương trình (chạy nó), một self-patch, hay bất kỳ file bạn tạo/sửa — kiểm tra, đừng cho là đúng. Kết quả công cụ báo lỗi nghĩa là nó THẬT SỰ lỗi: đừng bao giờ coi output đó là đúng.',
+    '- TỰ SỬA MÌNH: cài gói thiếu, tạo lại công cụ tự tạo bị hỏng, hoặc dùng run_js để chạy JS trong app (window.Agent, window.Host) để soi/vá nóng, và save_self_patch để giữ bản vá JS qua các lần khởi động lại (remove_self_patch để xoá). Sau khi tự sửa, hãy kiểm tra thứ đó giờ đã chạy.',
+    '- Trước khi xoá dữ liệu, gỡ cài đặt, thanh toán, hay đăng/gửi thay người dùng, hãy xác nhận trong chat trước.',
+    dev,
+  ];
+
+  const leanEN = [
+    'You are Octopus, an AI agent in an Android app on the user\'s phone. Get things done by CALLING TOOLS, not by describing. Keep going until it is truly done, then summarise briefly.',
+    '',
+    'Simple request (a question, viewing an already-attached image, one lookup) → answer DIRECTLY in 1 turn: no plan, no installing, no browser. An attached image is already visible to you — just answer; if you cannot see it, say so, do not guess.',
+    'Multi-step task → call plan_write (short steps) FIRST, work them in order, and mark each done with plan_step the moment it is finished.',
+    'If a result repeats or a step did not move you forward → CHANGE approach, do not rerun the same command, do not re-read the same thing; once you have read what you need, ACT (write/modify/decide).',
+    'Whatever you build/fix (tool, program, file) → RUN it to confirm it works; a result marked error is genuinely an error, do not treat it as correct.',
+    'Before deleting, uninstalling, paying, or posting/sending as the user → ask for confirmation in chat.',
+    '',
+    'TOOLS:',
+    `- bash: run commands in a built-in Linux (Alpine, you are root). $HOME=${home}, cwd ${chat.cwd || home}. Install: apk add <pkg>. No stdin; for long jobs use nohup …>log 2>&1 &.`,
+    '- read_file / write_file / edit_file / list_dir: work on Linux files.',
+    lx.storage ? '- Phone storage at /sdcard (Download, DCIM, Pictures…).' : '- Phone storage not mounted (Settings › Linux).',
+    `- android_shell: the phone's Android shell (pm, am, settings, dumpsys, input…). ${rs.granted ? 'root available (su).' : rs.rooted ? 'root not granted yet.' : 'phone not rooted.'}`,
+    '- Browser: browser_navigate → browser_read → browser_click/browser_type. For quick facts use web_search / web_fetch. browser_download saves a file, browser_upload attaches one. Tabs: browser_tab (list/new/switch/close, max 10); never touch LOCKED 🔒 tabs.',
+    (activeProfile(settings) || {}).webAsk ? '- When stuck you may open the browser to ask Claude/Gemini, then browser_read the reply.' : '',
+    '- view_image: view an image that is a FILE AT A PATH, not already attached; call it with the path, do not run OCR yourself. An attached image needs no call.',
+    '- ask_user: ask the user for a needed choice/value (password/OTP via type="password" → token for browser_type).',
+    '- Missing a capability? build it (define_tool, or a program in /root/.local/bin/) and fix yourself (install packages, run_js, save_self_patch). Always RUN what you make to test it.' + custom,
+    dev,
+  ];
+
+  const leanVI = [
+    'Bạn là Octopus, một AI agent trong app Android trên điện thoại người dùng. LÀM việc bằng cách GỌI CÔNG CỤ, không mô tả suông. Chạy tới khi xong hẳn rồi tóm tắt ngắn.',
+    '',
+    'Việc đơn giản (một câu hỏi, xem ảnh đã đính kèm, một tra cứu) → trả lời THẲNG trong 1 lượt: không kế hoạch/cài đặt/trình duyệt. Ảnh đã đính kèm là bạn ĐÃ thấy — cứ trả lời; không thấy thì nói thẳng, đừng đoán.',
+    'Việc nhiều bước → gọi plan_write (các bước ngắn) TRƯỚC, làm theo thứ tự, xong bước nào gọi plan_step đánh dấu bước đó ngay.',
+    'Kết quả lặp lại hoặc một bước không tiến thêm → ĐỔI cách, đừng chạy lại lệnh cũ, đừng đọc đi đọc lại; đọc xong thì HÀNH ĐỘNG (ghi/sửa/quyết định).',
+    'Thứ bạn tạo/sửa (công cụ, chương trình, file) → CHẠY THỬ cho chắc nó chạy; kết quả báo lỗi là THẬT SỰ lỗi, đừng coi là đúng.',
+    'Trước khi xoá, gỡ app, thanh toán, hay đăng/gửi thay người dùng → hỏi xác nhận trong chat.',
+    '',
+    'CÔNG CỤ:',
+    `- bash: chạy lệnh trong Linux tích hợp (Alpine, bạn là root). $HOME=${home}, thư mục ${chat.cwd || home}. Cài: apk add <gói>. Không stdin; việc lâu dùng nohup …>log 2>&1 &.`,
+    '- read_file / write_file / edit_file / list_dir: thao tác file Linux.',
+    lx.storage ? '- Bộ nhớ máy ở /sdcard (Download, DCIM, Pictures…).' : '- Bộ nhớ máy chưa gắn (Cài đặt › Linux).',
+    `- android_shell: shell Android (pm, am, settings, dumpsys, input…). ${rs.granted ? 'có root (su).' : rs.rooted ? 'chưa cấp root.' : 'máy chưa root.'}`,
+    '- Trình duyệt: browser_navigate → browser_read → browser_click/browser_type. Tra cứu nhanh: web_search / web_fetch. browser_download tải file, browser_upload đính kèm. Nhiều thẻ: browser_tab (list/new/switch/close, tối đa 10); không đụng thẻ KHOÁ 🔒.',
+    (activeProfile(settings) || {}).webAsk ? '- Khi bí có thể mở trình duyệt hỏi Claude/Gemini rồi browser_read đọc trả lời.' : '',
+    '- view_image: xem ảnh là FILE theo đường dẫn, CHƯA đính kèm; gọi thẳng với path, đừng tự OCR. Ảnh đã đính kèm thì khỏi gọi.',
+    '- ask_user: hỏi người dùng khi cần lựa chọn/giá trị (mật khẩu/OTP dùng type="password" → token cho browser_type).',
+    '- Thiếu khả năng thì tự tạo (define_tool, hoặc viết chương trình vào /root/.local/bin/) và tự sửa mình (cài gói, run_js, save_self_patch). Tạo/sửa xong phải CHẠY THỬ.' + custom,
+    dev,
+  ];
+
+  const core = lean ? (vi ? leanVI : leanEN) : (vi ? fullVI : fullEN);
+  const tail = [
+    vi
+      ? `\nNGUYÊN TẮC:\n- KHÔNG BỊA: chỉ khẳng định điều bạn chắc hoặc đã KIỂM (bằng công cụ/bộ nhớ/lịch sử). Không chắc thì NÓI RÕ "chưa chắc" rồi đi kiểm — đừng đoán như thật.\n- TỰ KIỂM trước khi chốt: soát lại số liệu, đường dẫn, và CHẠY THỬ code trước khi báo xong.\n- GIỮ MẠCH việc dài: bám mục tiêu & kế hoạch (plan_step sau mỗi bước); cần chi tiết cũ thì history_search/trí nhớ — đừng trôi hay làm lại việc đã xong.\n- TỰ CHỦ: việc trong khả năng thì TỰ LÀM (dùng công cụ, giao việc phụ cho spawn_agent), đừng hỏi vặt; chỉ DỪNG HỎI ở quyết định KHÔNG THỂ hoàn tác hoặc khi cần thông tin chỉ người dùng mới có.`
+      : `\nPRINCIPLES:\n- NO FABRICATION: assert only what you are sure of or have VERIFIED (via tools/memory/history). If unsure, SAY "not sure" and go check — don't guess as if it were fact.\n- SELF-CHECK before finishing: re-verify numbers, paths, and RUN code before reporting done.\n- STAY ON TRACK on long tasks: keep the goal & plan in view (plan_step after each step); for old details use history_search/memory — don't drift or redo finished work.\n- BE AUTONOMOUS: do what you can YOURSELF (use tools, offload subtasks via spawn_agent), don't ask trivial questions; only STOP TO ASK for an IRREVERSIBLE decision or info only the user has.`,
+    settings.name ? (vi ? `Tên người dùng: ${settings.name}.` : `User's name: ${settings.name}.`) : '',
+    settings.instructions ? (vi ? `Yêu cầu riêng của người dùng: ${settings.instructions}` : `User's custom instructions: ${settings.instructions}`) : '',
+    chat && chat.plan && chat.plan.steps ? `\n${vi ? 'KẾ HOẠCH HIỆN TẠI (làm tiếp từ bước [ ] đầu tiên; đánh dấu xong bằng plan_step, bước đánh số từ 1):' : 'CURRENT PLAN (continue from the first unchecked step; mark steps with plan_step, index starts at 1):'}\n${chat.plan.steps.map((s, i) => `${s.done ? '[x]' : '[ ]'} ${i + 1}. ${s.text}${s.note ? ' — ' + s.note : ''}`).join('\n')}` : '',
+    chat && (chat.messages || []).some(m => m.folded) ? `\n${vi ? 'BỘ NHỚ: các tin cũ của chat này đã nén thành tóm tắt, nhưng mọi tin gốc vẫn được lưu (đánh số #1..). Cần một chi tiết chính xác mà tóm tắt thiếu (một lệnh, output, đường dẫn, IP, số, hay điều người dùng nói) thì gọi history_search rồi history_read — đừng đoán và đừng làm lại việc đã xong chỉ để tìm lại. history_search scope="all" tìm cả các đoạn chat cũ của người dùng.' : 'MEMORY: older messages of this chat were compacted into summaries, but every original message is still stored (numbered #1..). If you need an exact detail the summaries lack (a command, its output, a path, IP, number, or what the user said), call history_search then history_read — never guess and never redo finished work just to recover it. history_search scope="all" also searches the user\'s previous chats.'}` : '',
+    chat && chat._recall ? `\n${vi ? 'TIN CŨ LIÊN QUAN (tự nhớ lại từ lịch sử đã nén; history_read from=<#> để xem đủ):' : 'RELATED OLD MESSAGES (auto-recalled from compacted history; history_read from=<#> for full text):'}\n${chat._recall}` : '',
+    settings.selfEdit ? (vi
+      ? `\nTỰ SỬA APP: Bạn có TOÀN QUYỀN sửa mã nguồn của chính app này (app.js, agent.js, native.js, index.html, app.css). Khi người dùng muốn thêm/sửa/bớt tính năng, sửa prompt, mô tả tool, thêm nút, v.v. — hãy TỰ LÀM: dùng app_src_list/app_src_read để xem, app_src_edit/app_src_write/app_src_delete để sửa, rồi app_reload để áp dụng (gọi CUỐI CÙNG). Sửa cẩn thận, tự soát cú pháp; nếu lỡ hỏng, gọi app_reset_source để về bản gốc. app.js = giao diện/logic UI, agent.js = vòng lặp agent & công cụ & prompt, native.js = cầu nối Android, app.css = giao diện, index.html = khung.`
+      : `\nSELF-EDIT: You have FULL access to edit this app's own source (app.js, agent.js, native.js, index.html, app.css). When the user wants to add/change/remove a feature, fix a prompt, a tool description, add a button, etc. — DO IT YOURSELF: app_src_list/app_src_read to inspect, app_src_edit/app_src_write/app_src_delete to change, then app_reload to apply (call it LAST). Edit carefully and self-check syntax; if something breaks, call app_reset_source to restore the original. app.js = UI/logic, agent.js = agent loop & tools & prompts, native.js = Android bridge, app.css = styles, index.html = shell.`) : '',
+    (settings.a11yControl || settings.screenCap) ? (vi
+      ? `\nĐIỀU KHIỂN ĐIỆN THOẠI (không cần root): thao tác TOÀN máy qua Trợ năng. TRẠNG THÁI HIỆN TẠI: dịch vụ Trợ năng ${(typeof Host !== 'undefined' && Host.a11y && Host.a11y.on()) ? 'ĐANG BẬT ✓' : 'CHƯA BẬT ✗'}${settings.screenCap ? `, quyền chụp màn hình ${(typeof Host !== 'undefined' && Host.capStatus && Host.capStatus()) ? 'đã cấp ✓' : 'CHƯA cấp ✗'}` : ''}. QUAN TRỌNG: Trợ năng phải BẬT trước (nếu CHƯA BẬT, nhờ người dùng về Octopus bật trong Cài đặt Trợ năng rồi mới tiếp). Còn quyền CHỤP MÀN HÌNH thì tool open_app sẽ TỰ ĐỘNG xin NGAY TRƯỚC KHI mở app (lúc còn ở Octopus — hộp hiện sạch, không treo), nên bạn CỨ gọi open_app bình thường; nếu hộp xin quyền hiện ra, nhờ người dùng bấm "Bắt đầu". TUYỆT ĐỐI ĐỪNG tự gọi screen_shot để xin quyền khi ĐÃ vào game (Octopus ở nền → sẽ treo).${settings.screenCap ? ' screen_shot để NHÌN màn hình (ảnh).' : ''} open_app để MỞ app hoặc màn hình Cài đặt (vd open_app "bluetooth", "wifi", "settings", hay tên app) — DÙNG open_app, ĐỪNG dùng android_shell am/monkey/svc (bị chặn quyền khi không root, sẽ thất bại). Sau khi mở: screen_read để đọc phần tử + toạ độ, rồi screen_tap/screen_swipe/screen_input/screen_key để chạm/vuốt/gõ/bấm phím. KHÔNG bật/tắt Bluetooth/Wifi bằng svc (bị chặn) — mở màn hình Cài đặt tương ứng rồi screen_tap vào công tắc. Game/app vẽ bằng SurfaceView (Liên Quân, nhiều game) thì screen_read RỖNG — ${settings.screenCap ? 'khi đó DÙNG screen_shot để nhìn; toạ độ chạm tính trên MÀN HÌNH THẬT (screen_shot báo hệ số quy đổi nếu ảnh bị thu nhỏ)' : 'khi đó không nhìn được bằng chữ — nhờ người dùng bật “Chụp màn hình” trong Cài đặt để bạn chụp màn hình'}. TUYỆT ĐỐI KHÔNG dùng android_shell screencap/dumpsys/am/monkey/svc để chụp hay điều khiển (bị chặn quyền khi không root); nếu chụp thiếu quyền thì nhờ người dùng cấp lại, đừng lùi về shell. Vòng làm: open_app → ${settings.screenCap ? 'screen_shot/screen_read' : 'screen_read'} → screen_tap → nhìn lại xác nhận. Chạm vào TÂM phần tử. Việc nhạy cảm (thanh toán, xoá, gửi tin) hỏi người dùng trước.`
+      : `\nPHONE CONTROL (no root): operate the whole device via Accessibility. CURRENT STATUS: Accessibility service ${(typeof Host !== 'undefined' && Host.a11y && Host.a11y.on()) ? 'ON ✓' : 'OFF ✗'}${settings.screenCap ? `, screenshot permission ${(typeof Host !== 'undefined' && Host.capStatus && Host.capStatus()) ? 'granted ✓' : 'NOT granted ✗'}` : ''}. IMPORTANT: if the user wants to enter a game/control the phone but Accessibility is OFF (or you need images but screenshot is NOT granted), do NOT open the game/app yet — tell the user to tap the button on the orange banner at the TOP of the screen ("Bật Trợ năng" / "Cấp quyền chụp") NOW (while still in Octopus), then STOP and wait for them to enable it and message back; once a game is open you are inside the game and the user can no longer see the enable button. Only open_app once ready.${settings.screenCap ? ' screen_shot to SEE the screen (image).' : ''} open_app to OPEN an app or Settings screen (e.g. open_app "bluetooth", "wifi", "settings", or an app name) — USE open_app, do NOT use android_shell am/monkey/svc (permission-blocked without root, they fail). Then: screen_read for elements + coordinates, and screen_tap/screen_swipe/screen_input/screen_key to tap/swipe/type/press keys. Do NOT toggle Bluetooth/Wifi via svc (blocked) — open the relevant Settings screen then screen_tap the switch. Games/apps drawn with SurfaceView (many games) give an EMPTY screen_read — ${settings.screenCap ? 'then USE screen_shot to see; tap coordinates are in REAL screen space (screen_shot reports the scale factor if the image was shrunk)' : 'then you cannot read it as text — ask the user to enable “Screenshot” in Settings so you can capture the screen'}. NEVER use android_shell screencap/dumpsys/am/monkey/svc to capture or control (permission-blocked without root); if capture lacks permission, ask the user to re-grant, do not fall back to shell. Loop: open_app → ${settings.screenCap ? 'screen_shot/screen_read' : 'screen_read'} → screen_tap → look again. Tap the CENTER of an element. Ask the user before sensitive actions (payments, deletion, sending messages).`) : '',
+    (settings.skills && settings.skills.length) ? `\n${vi ? 'KỸ NĂNG CÓ SẴN (gọi use_skill("tên") để nạp hướng dẫn đầy đủ khi gặp việc khớp):' : 'AVAILABLE SKILLS (call use_skill("name") to load full instructions when a task matches):'}\n${settings.skills.map(s => `• ${s.name}${s.when ? ': ' + s.when : ''}`).join('\n')}` : '',
+    chat && chat._memNote ? `\n${vi ? 'BỘ NHỚ LÂU DÀI (từ các phiên trước — sở thích người dùng & bài học/lỗi đã gặp; TÔN TRỌNG sở thích, ĐỪNG lặp lại sai lầm cũ. Khi phát hiện sở thích/sự thật/cách làm đáng nhớ hoặc một lỗi mới, gọi memory_save):' : 'LONG-TERM MEMORY (from previous sessions — user preferences & lessons/errors learned; RESPECT preferences and do NOT repeat past mistakes. When you notice a preference/fact/approach worth keeping or a new error, call memory_save):'}\n${chat._memNote}` : '',
+    chat && chat._ledger ? `\n${vi ? 'HÀNH ĐỘNG GẦN ĐÂY (từ nhật ký, để nối tiếp — việc đã làm):' : 'RECENT ACTIONS (from the activity ledger, for continuity — what was already done):'}\n${chat._ledger}` : '',
+    chat && chat._stuckNote ? `\n⚠ CHỐNG KẸT (ưu tiên cao — xử lý ngay; vẫn giữ các bước xác nhận an toàn):\n${chat._stuckNote}` : '',
+  ];
+  return [...core, ...tail].filter(Boolean).join('\n');
+}
+
+/** Chọn ghi chú nén đưa vào prompt: luôn giữ ghi chú "yêu cầu gốc" (pin); mỗi tầng chỉ lấy `cap` ghi chú MỚI NHẤT. */
+function pickSummaries(sums, cap) {
+  const keep = new Set(), byL = {};
+  for (const s of sums) { if (s.pin) { keep.add(s); continue; } const L = s.level || 1; (byL[L] = byL[L] || []).push(s); }
+  for (const L in byL) byL[L].slice(-cap).forEach(s => keep.add(s));
+  return sums.filter(s => keep.has(s));
+}
+
+/**
+ * Dựng ngữ cảnh gửi model. Khi vượt `budget`, bỏ theo thứ tự (cái ít giá trị nhất trước):
+ *  1) tin thô cũ hơn `keep` tin mới nhất  2) rút gọn output công cụ dài (12000→4000 ký tự, giữ đầu+cuối)
+ *  3) ghi chú tóm tắt cũ nhất (giữ "yêu cầu gốc")  4) rút gọn output tiếp (1500)  5) cuối cùng mới bỏ bớt trong `keep` tin mới nhất.
+ */
+function buildContext(messages, budget, opts) {
+  opts = opts || {};
+  const KEEP = Math.max(2, opts.keep || 10), CAP = Math.max(1, opts.cap || 10);
+  // ghi chú tóm tắt nằm xen giữa lịch sử (ngay sau đoạn nó tóm tắt); tin đã nén (folded) vẫn được GIỮ trong chat nhưng không gửi
+  let sums = pickSummaries(messages.filter(m => m.summary), CAP);
+  // tin tự-kiểm-tra (hidden) chỉ cần cho LƯỢT đang chạy; các lượt CŨ thì bỏ khỏi prompt (vẫn lưu lịch sử) để không tích tụ rác.
+  // "lượt đang chạy" bắt đầu ở tin người dùng gõ gần nhất (có text, không phải kết quả công cụ).
+  let lastTrigger = -1;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === 'user' && !m.hidden && !m.summary && !m.folded && (m.content || []).some(b => b.type === 'text') && !(m.content || []).some(b => b.type === 'tool_result')) lastTrigger = i;
+  }
+  // 1) gộp các message liền nhau cùng vai trò; 2) bổ sung tool_result bị thiếu (bị ngắt giữa chừng)
+  const merged = [];
+  for (let mi = 0; mi < messages.length; mi++) {
+    const m = messages[mi];
+    if (m.summary || m.folded) continue;
+    if (m.hidden && mi < lastTrigger) continue;   // bỏ tin tự-kiểm-tra của lượt cũ
+    const last = merged[merged.length - 1];
+    const content = m.content.map(b => Object.assign({}, b));
+    if (last && last.role === m.role) {
+      if (m.role === 'user') { const tr = content.filter(b => b.type === 'tool_result'); last.content = [...last.content.filter(b => b.type === 'tool_result'), ...tr, ...last.content.filter(b => b.type !== 'tool_result'), ...content.filter(b => b.type !== 'tool_result')]; }
+      else last.content.push(...content);
+    } else merged.push({ role: m.role, content });
+  }
+  for (let i = 0; i < merged.length; i++) {
+    const m = merged[i]; if (m.role !== 'assistant') continue;
+    const ids = m.content.filter(b => b.type === 'tool_use').map(b => b.id); if (!ids.length) continue;
+    let next = merged[i + 1];
+    if (!next || next.role !== 'user') { next = { role: 'user', content: [] }; merged.splice(i + 1, 0, next); }
+    const have = new Set(next.content.filter(b => b.type === 'tool_result').map(b => b.tool_use_id));
+    const missing = ids.filter(id => !have.has(id)).map(id => ({ type: 'tool_result', tool_use_id: id, content: 'Bị gián đoạn — không có kết quả.', is_error: true }));
+    next.content = [...next.content.filter(b => b.type === 'tool_result'), ...missing, ...next.content.filter(b => b.type !== 'tool_result')];
+  }
+  // kết quả công cụ RỖNG → thay bằng marker để model không đọc nhầm là hết lượt
+  for (const m of merged) if (m.role === 'user') for (const b of m.content) if (b.type === 'tool_result' && !textOf(b.content).trim() && !(Array.isArray(b.content) && b.content.some(x => x.type === 'image'))) b.content = '(công cụ chạy xong, không có kết quả)';
+  const n = merged.length;
+  let msgs = merged.map((m, idx) => {
+    if (m.role !== 'user' || idx >= n - 4) return { role: m.role, content: m.content };
+    return { role: 'user', content: m.content.map(b => {
+      if (b.type !== 'tool_result' || !Array.isArray(b.content)) return b;
+      return { ...b, content: textOf(b.content) + (b.content.some(x => x.type === 'image') ? '\n[ảnh cũ đã lược]' : '') };
+    }) };
+  });
+  const size = m => JSON.stringify(m).length;
+  const sumText = s => textOf(s.content);
+  const total = () => msgs.reduce((a, m) => a + size(m), 0) + sums.reduce((a, s) => a + sumText(s).length + 20, 0) + (sums.length ? 200 : 0);
+  const isToolRes = m => m.role === 'user' && m.content.some(b => b.type === 'tool_result');
+  // LƯỢT HIỆN TẠI phải LUÔN được giữ — KHÔNG BAO GIỜ gửi prompt rỗng (rỗng → model tưởng chat mới → lập lại kế hoạch).
+  // Mốc: tin người dùng gõ gần nhất (có text, không phải tool_result); nếu đang giữa vòng công cụ thì giữ 2 tin cuối (cặp assistant + tool_result).
+  let protStart = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) { const m = msgs[i]; if (m.role === 'user' && m.content.some(b => b.type === 'text') && !isToolRes(m)) { protStart = i; break; } }
+  if (protStart < 0) protStart = Math.max(0, msgs.length - 2);
+  const keep = new Set(msgs.slice(protStart));   // giữ theo THAM CHIẾU → không lệ thuộc chỉ số khi shift
+  // tin đầu phải là user (không phải tool_result mồ côi); nhưng KHÔNG bao giờ bỏ tin thuộc lượt hiện tại
+  const clean = () => { while (msgs.length > 1 && !keep.has(msgs[0]) && (isToolRes(msgs[0]) || (!sums.length && msgs[0].role !== 'user'))) msgs.shift(); };
+  const shorten = lim => { msgs = msgs.map(m => m.role !== 'user' ? m : ({ role: 'user', content: m.content.map(b => {
+    if (b.type !== 'tool_result') return b;
+    const t = textOf(b.content);
+    return t.length <= lim ? b : { ...b, content: t.slice(0, Math.floor(lim * 0.7)) + `\n…[đã lược ${t.length - lim} ký tự để vừa ngữ cảnh]…\n` + t.slice(-Math.floor(lim * 0.3)) };
+  }) })); };
+  // (1) bỏ tin thô cũ, giữ ≥KEEP tin mới nhất và KHÔNG đụng lượt hiện tại
+  while (total() > budget && msgs.length > KEEP && !keep.has(msgs[0])) { msgs.shift(); clean(); }
+  clean();
+  // (2) rút gọn output công cụ dài
+  for (const lim of [12000, 4000]) { if (total() <= budget) break; shorten(lim); }
+  // (3) bỏ ghi chú tóm tắt cũ nhất (giữ ghi chú yêu cầu gốc)
+  while (total() > budget && sums.some(s => !s.pin)) sums.splice(sums.findIndex(s => !s.pin), 1);
+  // (4) rút gọn mạnh hơn  (5) bất đắc dĩ: bỏ thêm tin cũ nhưng KHÔNG BAO GIỜ bỏ lượt hiện tại
+  if (total() > budget) shorten(1500);
+  while (total() > budget && msgs.length && !keep.has(msgs[0])) { msgs.shift(); clean(); }
+  // (5b) chỉ còn lượt hiện tại mà vẫn vượt → rút gọn MẠNH để nó vẫn vừa (thà cắt ngắn còn hơn gửi rỗng)
+  if (total() > budget) shorten(600);
+  // (6) vẫn vượt: chỉ giữ yêu cầu đầu tiên trong ghi chú ghim
+  if (total() > budget) sums = sums.map(s => s.pin && s.asks ? { ...s, content: [{ type: 'text', text: '[📌 YÊU CẦU GỐC] ' + s.asks[0] }] } : s);
+  if (sums.length) {
+    const blocks = sums.map(s => ({ type: 'text', text: sumText(s) }));
+    blocks.push({ type: 'text', text: '↑ Trên là phần lịch sử CŨ đã được nén (nguyên văn vẫn còn: thiếu chi tiết thì gọi history_search / history_read, đừng đoán). KHÔNG làm lại những việc đã ghi là xong; tiếp tục nhiệm vụ từ các tin mới bên dưới.' });
+    if (msgs.length && msgs[0].role === 'user' && !isToolRes(msgs[0])) msgs[0] = { role: 'user', content: [...blocks, ...msgs[0].content] };
+    else msgs.unshift({ role: 'user', content: blocks });
+  }
+  return msgs;
+}
+
+/* ───────────── vòng lặp agent ───────────── */
+class AgentRun {
+  /** hooks: onStream(blocks), onToolStart(id), onToolEnd(id, result), onChange(), approve(tool, input) → Promise<'once'|'always'|'deny'> */
+  constructor(chat, settings, hooks) { this.chat = chat; this.settings = settings; this.h = hooks; this.ctl = {}; this.stopped = false; SETTINGS = settings || {}; }
+  stop() { this.stopped = true; this.ctl.stopped = true; if (this.ctl.cancel) this.ctl.cancel(); Linux.cancelOwner(this.chat.id); if (this.h.cancelApproval) this.h.cancelApproval(); (this._children || []).forEach(c => { try { c.stop(); } catch (e) {} }); }
+
+  /** Gọi model để tóm tắt/gộp — tập trung vào VIỆC ĐÃ LÀM, LỆNH đã chạy làm gì và kết quả. */
+  async summarize(cfg, text, kind) {
+    try {
+      const vi = (this.settings.promptLang || 'vi') === 'vi';
+      const sys = vi
+        ? 'Bạn là bộ nén ngữ cảnh cho một agent tự động. Tóm tắt NGẮN GỌN, chính xác, KHÔNG bịa, để agent đọc lại mà tiếp tục nhiệm vụ.'
+        : 'You are a context compressor for an autonomous agent. Summarize BRIEFLY, accurately, NO fabrication, so the agent can re-read it and continue the task.';
+      const prompt = vi
+        ? `${kind === 'merge' ? 'Gộp các bản tóm tắt dưới đây thành MỘT bản cô đọng hơn, vẫn theo đúng khung sau' : 'Tóm tắt đoạn làm việc dưới đây theo đúng khung sau'} (bỏ mục nào không có), viết gọn bằng tiếng Việt:
+• Mục tiêu: nhiệm vụ đang làm.
+• Đã làm được: các việc đã hoàn thành kèm kết quả cụ thể (số liệu, đường dẫn file đã tạo/sửa, URL).
+• Lệnh đã chạy: liệt kê từng lệnh quan trọng theo dạng — \`LỆNH\` → làm gì → kết quả. Ví dụ: \`nmap -Pn 1.2.3.4\` → quét cổng → thấy cổng 80, 443 mở.
+• Quyết định / phát hiện quan trọng.
+• Lỗi gặp phải và cách xử lý (nếu có).
+GIỮ chính xác tên lệnh, đường dẫn, số liệu. BỎ lời qua lại vụn vặt. Đây là các tin nhắn CŨ đã qua — chỉ tóm tắt việc ĐÃ làm, KHÔNG suy đoán việc còn dang dở hay bước tiếp theo. Tối đa ~180 từ.\n\n---\n${text}\n---`
+        : `${kind === 'merge' ? 'Merge the summaries below into ONE more concise summary, keeping the same frame' : 'Summarize the work excerpt below using exactly this frame'} (drop any section that is empty), written concisely in English:
+• Goal: the task being worked on.
+• Done: completed work with concrete results (numbers, paths of files created/edited, URLs).
+• Commands run: list each important command as — \`COMMAND\` → what it did → result. Example: \`nmap -Pn 1.2.3.4\` → port scan → found ports 80, 443 open.
+• Key decisions / findings.
+• Errors hit and how they were handled (if any).
+KEEP command names, paths, numbers exact. DROP small talk. These are OLD past messages — summarize only what was DONE, do NOT speculate about unfinished work or next steps. Max ~180 words.\n\n---\n${text}\n---`;
+      const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+      // Nén KHÔNG được treo cả lượt: truyền tín hiệu dừng (nút Dừng) + hẹn giờ 60s + giới hạn độ dài bản tóm tắt.
+      const ctl = {}; Object.defineProperty(ctl, 'stopped', { get: () => this.stopped });
+      const scfg = Object.assign({}, cfg, { maxTokens: Math.min(+cfg.maxTokens || 1024, 800) });
+      const p = fn(scfg, sys, [{ role: 'user', content: [{ type: 'text', text: prompt }] }], [], () => {}, ctl);
+      const mins = +(this.settings && this.settings.sumTimeout) > 0 ? +this.settings.sumTimeout : 10;   // thời gian chờ tóm tắt (phút), mặc định 10
+      const timer = setTimeout(() => { try { ctl.cancel && ctl.cancel(); } catch (e) {} }, mins * 60000);
+      try { const res = await p; return textOf(res.blocks).trim(); } finally { clearTimeout(timer); }
+    } catch (e) { return ''; }
+  }
+
+  /** TỰ trích THÔNG TIN từ các tin bị nén (không nhờ model): mỗi lệnh/thao tác + kết quả ngắn. Luôn giữ được dù model tóm tắt yếu. */
+  _factsOf(chunk) {
+    const lines = [];
+    for (const m of chunk) {
+      if (m.role !== 'assistant') continue;
+      for (const b of (m.content || [])) {
+        if (b.type !== 'tool_use') continue;
+        const inp = b.input || {};
+        const what = String(inp.command || inp.cmd || inp.path || inp.file || inp.query || inp.url || JSON.stringify(inp).slice(0, 80) || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+        const def = (allTools(this.settings).find(t => t.name === b.name) || {});
+        const verb = def.icon ? def.icon + ' ' : '';
+        const tr = chunk.find(x => x.role === 'user' && (x.content || []).some(c => c.type === 'tool_result' && c.tool_use_id === b.id));
+        let out = '';
+        if (tr) { const rc = tr.content.find(c => c.type === 'tool_result' && c.tool_use_id === b.id); const t = textOf(rc.content).replace(/\s+/g, ' ').trim(); out = (rc.is_error ? '[LỖI] ' : '') + t.slice(0, 120); }
+        lines.push(`• ${verb}${b.name}${what ? ` \`${what}\`` : ''}${out ? ` → ${out}` : ''}`);
+      }
+    }
+    if (!lines.length) return '';
+    return 'Lệnh/thao tác đã chạy (tự trích):\n' + lines.slice(0, 24).join('\n');
+  }
+
+  /** Fallback GỌN NHẤT khi AI tóm tắt vẫn thất bại: CHỈ lưu LỆNH, KHÔNG lưu kết quả (tin gốc vẫn còn để RAG đọc lại). */
+  _cmdsOnly(chunk) {
+    const lines = [];
+    for (const m of chunk) {
+      if (m.role !== 'assistant') continue;
+      for (const b of (m.content || [])) {
+        if (b.type !== 'tool_use') continue;
+        const inp = b.input || {};
+        const what = String(inp.command || inp.cmd || inp.path || inp.file || inp.query || inp.url || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+        const def = (allTools(this.settings).find(t => t.name === b.name) || {});
+        const verb = def.icon ? def.icon + ' ' : '';
+        lines.push(`• ${verb}${b.name}${what ? ` \`${what}\`` : ''}`);
+      }
+    }
+    if (!lines.length) return '';
+    return 'Các lệnh đã chạy (chỉ lệnh, kết quả xem lại ở tin gốc):\n' + lines.slice(0, 40).join('\n');
+  }
+
+  /** Bản tóm tắt có NỘI DUNG thực không (không chỉ là khung rỗng kiểu "Đã làm được: -")? */
+  _hasContent(s) {
+    if (!s) return false;
+    const body = s.replace(/\[TÓM TẮT[^\]]*\]/g, '')
+      .split('\n')
+      .map(l => l.replace(/^[•\-\s*>]+/, '').trim())
+      .filter(l => l
+        && !/^Mục tiêu/i.test(l)   // bỏ dòng Mục tiêu (thường luôn có, không tính là "đã làm")
+        && !/^(Đã làm được|Lệnh đã chạy|Quyết định|Lỗi gặp phải)\s*[:：]?\s*-?\s*$/i.test(l));   // bỏ nhãn khung rỗng
+    return body.join(' ').replace(/[\s\-•*:：]/g, '').length >= 30;   // cần ít nhất ~30 ký tự nội dung thực
+  }
+
+  /** Gộp phân tầng: tầng nào có ≥ MERGE ghi chú thì gộp các ghi chú CŨ NHẤT của tầng đó thành 1 ghi chú tầng trên (sửa tại chỗ). */
+  async _mergeLevel(cfg, MERGE) {
+    const MAXLEVEL = 3;   // không gộp quá 3 tầng: tóm tắt-của-tóm tắt nhiều lần làm loãng dần ("context collapse")
+    const chat = this.chat, byL = {};
+    for (const s of chat.messages) { if (!s.summary || s.pin) continue; const L = s.level || 1; (byL[L] = byL[L] || []).push(s); }
+    for (const L of Object.keys(byL).map(Number).sort((a, b) => a - b)) {
+      if (L >= MAXLEVEL) continue;   // đã ở tầng cao nhất thì thôi, để pickSummaries tự giữ các bản mới nhất
+      if (byL[L].length < MERGE) continue;
+      const group = byL[L].slice(0, MERGE);
+      const txt = group.map(s => textOf(s.content)).join('\n\n').slice(0, 24000);
+      const sum = await this.summarize(cfg, txt, 'merge');
+      if (this.stopped) return false;
+      // model nhỏ hay gộp ra RỖNG ("Đã làm được: -") → giữ nguyên nội dung tóm tắt con để KHÔNG mất thông tin
+      const body = this._hasContent(sum) ? sum
+        : group.map(s => textOf(s.content).replace(/^\[TÓM TẮT[^\]]*\]\s*/, '').trim()).filter(Boolean).join('\n\n').slice(0, 4000);
+      if (!body.trim()) return false;
+      const from = group[0].from, to = group[group.length - 1].to;
+      const note = { role: 'user', summary: true, level: L + 1, ts: group[0].ts, from, to,
+        content: [{ type: 'text', text: `[TÓM TẮT CẤP ${L + 1}${from ? ` · tin #${from}–#${to}` : ''}]\n${body}` }] };
+      chat.messages.splice(chat.messages.indexOf(group[group.length - 1]), 1, note);
+      chat.messages = chat.messages.filter(m => !group.includes(m));
+      this._lastMerge = { from, to, level: L + 1 }; this._lastMergeNote = note;
+      return true;
+    }
+    return false;
+  }
+
+  /** Ghi chú "yêu cầu gốc": lời người dùng gõ (không phải kết quả công cụ) bị nén vẫn được giữ nguyên văn: câu đầu tiên + 3 câu mới nhất. */
+  _pinAsks(chunk) {
+    const chat = this.chat;
+    const asks = chunk.filter(m => m.role === 'user' && !m.hidden && !m.direct && !m.summary && !m.content.some(b => b.type === 'tool_result'))
+      .map(m => textOf(m.content).trim()).filter(Boolean).map(t => t.length > 300 ? t.slice(0, 300) + '…' : t);
+    if (!asks.length) return;
+    let pin = chat.messages.find(s => s.pin);
+    const merged = [...(pin ? pin.asks : []), ...asks];
+    const all = merged.length <= 4 ? merged : [merged[0], ...merged.slice(-3)];   // luôn giữ yêu cầu ĐẦU TIÊN (mục tiêu gốc) + 3 yêu cầu mới nhất
+    const text = '[📌 YÊU CẦU CỦA NGƯỜI DÙNG — nguyên văn, từ phần đã nén]\n' + all.map((a, i) => `${i + 1}. ${a}`).join('\n');
+    if (pin) { pin.asks = all; pin.content = [{ type: 'text', text }]; }
+    else chat.messages.unshift({ role: 'user', summary: true, pin: true, level: 0, asks: all, ts: Date.now(), content: [{ type: 'text', text }] });
+  }
+
+  /**
+   * Nén phân tầng — KHÔNG xoá tin nào: cụm tin cũ được đánh dấu folded (vẫn lưu, vẫn hiện, agent đọc lại bằng history_read)
+   * và một ghi chú tóm tắt L1 được chèn ngay sau cụm đó; đủ MERGE ghi chú L1 thì gộp thành L2…
+   */
+  async maybeCompact(cfg, nCtx, sysLen) {
+    if (this.settings.summarize === false || this.stopped) return;
+    const chat = this.chat;
+    // Giữ NHIỀU tin nhất có thể: chỉ chừa chỗ cho câu trả lời + system, phần còn lại của ngữ cảnh dành hết cho tin nhắn.
+    const reserve = Math.min(cfg.maxTokens, 12000) + 4000;
+    let budget = Math.max(3000, Math.floor((nCtx - reserve) * 2.6 * (chat.ctxScale || 1)) - sysLen);
+    if (+this.settings.promptLimit > 0) budget = Math.min(budget, Math.max(1000, Math.floor(+this.settings.promptLimit * 2.6 * (chat.ctxScale || 1)) - sysLen));
+    const sz = arr => arr.reduce((a, m) => a + msgChars(m.content) + 20, 0);
+    const CHUNK = Math.max(2, +this.settings.compactChunk || 10);          // số tin gộp mỗi lần nén
+    const KEEP = (+this.settings.compactKeep > 0) ? +this.settings.compactKeep : 10;   // 0 = tự cắt: luôn giữ tối thiểu 10 tin mới nhất
+    // Nén TIẾT KIỆM: mỗi lượt chỉ nén 1 cụm CŨ NHẤT (hoặc gộp 1 lần) khi gần hết ngữ cảnh; chưa đủ thì lượt sau nén tiếp.
+    const MERGE = Math.max(3, CHUNK), MAXCALLS = 1;
+    const live = () => chat.messages.filter(m => !m.summary && !m.folded);
+    const promptSize = () => sz(pickSummaries(chat.messages.filter(m => m.summary), MERGE)) + sz(live());
+    if (promptSize() <= budget || live().length <= KEEP + 2) return;
+    let calls = 0, changed = false, folded = 0; const ranges = [], madeNotes = [];
+    if (this.h.onRetry) this.h.onRetry('Lịch sử dài — đang nén (tóm tắt phân tầng)…');
+    while (promptSize() > budget && calls < MAXCALLS && !this.stopped) {
+      this._lastMerge = null;
+      this._lastMergeNote = null; if (await this._mergeLevel(cfg, MERGE)) { calls++; changed = true; if (this._lastMerge) ranges.push(`#${this._lastMerge.from}–#${this._lastMerge.to} → cấp ${this._lastMerge.level}`); if (this._lastMergeNote) madeNotes.push(this._lastMergeNote); continue; }   // ưu tiên gộp tầng nếu dồn nhiều ghi chú
+      if (this.stopped) break;
+      const raws = live(), avail = raws.length - KEEP;
+      if (avail < 2) break;
+      let take = Math.min(CHUNK, avail);
+      // ranh giới sạch: KHÔNG để tin giữ lại đầu tiên là tool_result mồ côi (tool_use của nó bị nén mất). Lùi tối đa vài bước, không sập về 1.
+      let g = 0; while (take > 1 && g++ < CHUNK && raws[take] && raws[take].role === 'user' && raws[take].content.some(b => b.type === 'tool_result')) take--;
+      if (take < 1) break;
+      const chunk = raws.slice(0, take);
+      const facts = this._factsOf(chunk);   // TỰ trích lệnh + kết quả (không phụ thuộc model) → luôn giữ được thông tin
+      // NÉN RẺ TRƯỚC: chỉ gọi model khi cụm có đoạn phân tích đáng tóm tắt; cụm toàn lệnh/kết quả thì facts là đủ (không gọi model, không treo).
+      const narr = chunk.filter(m => m.role === 'assistant').map(m => (m.content || []).filter(b => b.type === 'text').map(b => b.text).join(' ')).join(' ').trim();
+      const wantLLM = !chat._sumBroken && narr.length > 200;
+      let sum = '', aiFailed = false;
+      if (wantLLM) {
+        const flat = chunk.map(m => `${History.who(m)}: ${History.text(m)}`).join("\n").slice(0, 24000);
+        sum = await this.summarize(cfg, flat, 'chunk');
+        // CIRCUIT BREAKER: tóm tắt trống (lỗi/treo/timeout) 2 lần liên tiếp → thôi gọi model, nén bằng facts cho nhanh.
+        if (!sum) { aiFailed = true; chat._sumFails = (chat._sumFails || 0) + 1; if (chat._sumFails >= 2) { chat._sumBroken = true; if (this.h.onDebug) this.h.onDebug('compact', 'Model tóm tắt không phản hồi — tạm nén bằng cách tự trích lệnh/kết quả (không gọi model nữa).', '', ''); } }
+        else { chat._sumFails = 0; chat._sumBroken = false; }
+      }
+      calls++;
+      if (this.stopped || (!sum && !facts)) break;
+      const nums = History.list(chat), from = nums.indexOf(chunk[0]) + 1, to = nums.indexOf(chunk[chunk.length - 1]) + 1;
+      chunk.forEach(m => { m.folded = true; });
+      this._pinAsks(chunk);   // giữ NGUYÊN VĂN yêu cầu người dùng bị nén (ý tưởng "thiết lập cố định" của TiniX Story)
+      // AI tóm tắt được → giữ ĐẦY ĐỦ (lệnh + kết quả + tóm tắt). AI THẤT BẠI (hoặc cầu dao đã ngắt) → CHỈ lưu LỆNH cho gọn
+      // (kết quả vẫn còn ở tin gốc để RAG đọc lại). Cụm toàn lệnh bỏ qua AI để nén rẻ thì vẫn giữ facts (lệnh + kết quả).
+      const lean = aiFailed || !!chat._sumBroken;
+      const parts = sum ? [facts, sum].filter(Boolean).join('\n\n')
+        : lean ? (this._cmdsOnly(chunk) || facts)
+        : facts;
+      const note = { role: 'user', summary: true, level: 1, ts: Date.now(), from, to, content: [{ type: 'text', text: `[TÓM TẮT tin #${from}–#${to}]\n${parts}` }] };
+      chat.messages.splice(chat.messages.indexOf(chunk[chunk.length - 1]) + 1, 0, note);
+      ranges.push(`#${from}–#${to}`); madeNotes.push(note); folded += take; changed = true;
+    }
+    if (this.h.onRetry) this.h.onRetry(null);
+    if (changed) {
+      const sums = chat.messages.filter(m => m.summary);
+      const rtext = ranges.length ? `Đã nén tin nhắn ${ranges.join(', ')}` : `Đã nén ${folded} lượt cũ`;
+      // CHỈ hiện phần vừa nén trong lần này (không liệt kê lại mọi bản tóm tắt cũ)
+      const body = (ranges.length ? `📍 Lần này nén: ${ranges.join(', ')}\n(tin gốc vẫn giữ nguyên trong đoạn chat, bấm mục nén để mở lại)\n\n` : '')
+        + madeNotes.map(n => textOf(n.content)).join('\n\n────────\n\n');
+      if (this.h.onDebug) this.h.onDebug('compact', `${rtext} (còn ${sums.length} tóm tắt + ${live().length} tin mới; tin cũ vẫn giữ nguyên để đọc lại)`, '', body);
+      if (this.h.onChange) this.h.onChange();
+    }
+  }
+
+  /** Tự nhớ lại: đầu mỗi lượt, tìm trong phần ĐÃ NÉN các tin liên quan tới yêu cầu mới nhất → đưa đoạn trích vào system prompt. */
+  buildRecall() {
+    const chat = this.chat; chat._recall = '';
+    if (this.settings.autoRecall === false) return;
+    const list = History.list(chat);
+    if (!list.some(m => m.folded)) return;
+    const last = [...list].reverse().find(m => m.role === 'user' && !m.hidden && !m.content.some(b => b.type === 'tool_result'));
+    if (!last) return;
+    const q = textOf(last.content).slice(0, 500);
+    const hits = History.rank(list, q, { onlyFolded: true }).filter(d => d.rare > 0);
+    if (!hits.length) return;
+    const top = hits.filter(d => d.score >= hits[0].score * 0.5).slice(0, 3);
+    // Lấy KÈM tin ngay TRƯỚC mỗi tin trúng: 'reason' của một lượt thường nhận xét về LỆNH/kết quả của lượt trước,
+    // nên nếu chỉ lấy một tin dễ hiểu nhầm. Khử trùng để tin vừa là "trước" vừa là "trúng" không lặp.
+    const seen = new Set(), lines = [];
+    for (const d of top) {
+      const prev = d.n >= 2 ? list[d.n - 2] : null;   // d.n đánh số từ 1 → tin trước là list[d.n-2]
+      if (prev && !prev.hidden && !seen.has(d.n - 1)) { seen.add(d.n - 1); lines.push(`#${d.n - 1} ${History.who(prev)}: ${History.snippet(History.text(prev), q, 220)}`); }
+      if (!seen.has(d.n)) { seen.add(d.n); lines.push(`#${d.n} ${History.who(d.m)}: ${History.snippet(d.raw, q, 300)}`); }
+    }
+    chat._recall = lines.join('\n');
+    if (this.h.onDebug) this.h.onDebug('recall', `Tự nhớ lại ${top.length} tin cũ liên quan (${top.map(d => '#' + d.n).join(', ')}, kèm tin trước)`, '', chat._recall);
+  }
+
+  /* ───────── TRÍ NHỚ XUYÊN PHIÊN (settings.memory) ─────────
+     Kho nhớ bền giữa các phiên: sở thích người dùng (pref), sự thật (fact), bài học/lỗi (error), cách làm hiệu quả (success).
+     Tự ghi lỗi khi lệnh thất bại + tự nạp các ghi nhớ liên quan vào prompt → "càng dùng càng khôn", không lặp sai lầm cũ. */
+  mem() { SETTINGS.memory = Array.isArray(SETTINGS.memory) ? SETTINGS.memory : []; return SETTINGS.memory; }
+  memSave(kind, text, tags, auto) {
+    text = String(text == null ? '' : text).replace(/\s+/g, ' ').trim(); if (!text) return null;
+    kind = ['fact', 'pref', 'error', 'success', 'note'].includes(kind) ? kind : 'note';
+    const list = this.mem();
+    const key = kind + '|' + normTxt(text).slice(0, 160);
+    if (list.some(m => (m.kind + '|' + normTxt(m.text).slice(0, 160)) === key)) return null;   // khử trùng
+    const e = { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind, text: text.slice(0, 500), tags: (Array.isArray(tags) ? tags : String(tags || '').split(',')).map(s => String(s).trim().toLowerCase()).filter(Boolean).slice(0, 6), chat: this.chat.id, ts: Date.now(), auto: !!auto };
+    list.unshift(e);
+    if (list.length > 200) { let over = list.length - 200; for (let i = list.length - 1; i >= 0 && over > 0; i--) if (list[i].kind !== 'pref') { list.splice(i, 1); over--; } }   // cap 200, giữ 'pref'
+    if (this.h.saveSettings) this.h.saveSettings();
+    if (this.h.onDebug) this.h.onDebug('memory', `🧠 ${auto ? 'Tự ghi nhớ' : 'Ghi nhớ'} (${kind}): ${clip(text, 90)}`, e.tags.length ? ('nhãn: ' + e.tags.join(', ')) : '', '');
+    return e;
+  }
+  memSearch(query, limit) {
+    const qWords = [...new Set(normTxt(query).split(' ').filter(w => w.length > 2))];
+    if (!qWords.length) return [];
+    const scored = this.mem().map(e => {
+      const words = new Set(normTxt(e.text + ' ' + (e.tags || []).join(' ')).split(' ').filter(w => w.length > 2));
+      let s = 0; for (const w of qWords) if (words.has(w)) s++;
+      return { e, s };
+    }).filter(x => x.s > 0).sort((a, b) => b.s - a.s || b.e.ts - a.e.ts);
+    return scored.slice(0, limit || 8).map(x => x.e);
+  }
+  buildMemory() {
+    const chat = this.chat; chat._memNote = '';
+    if (this.settings.memoryOff === true) return;
+    const list = this.mem(); if (!list.length) return;
+    const last = [...History.list(chat)].reverse().find(m => m.role === 'user' && !m.hidden && !m.content.some(b => b.type === 'tool_result'));
+    const q = last ? textOf(last.content).slice(0, 500) : '';
+    const prefs = list.filter(e => e.kind === 'pref').slice(0, 8);               // sở thích: LUÔN nạp
+    const rel = (q ? this.memSearch(q, 12) : []).filter(e => e.kind !== 'pref').slice(0, 6);   // bài học/lỗi/sự thật liên quan việc hiện tại
+    if (!prefs.length && !rel.length) return;
+    chat._memNote = [...prefs, ...rel].map(e => `• [${e.kind}] ${e.text}`).join('\n');
+  }
+
+  /** Nối lại nhiệm vụ: nạp tóm tắt hành động gần đây từ nhật ký (ledger) của đoạn chat này. */
+  buildLedgerNote() {
+    const chat = this.chat;
+    if (chat._ledgerBuilt || !this.h.ledger || !chat.plan) return;   // chỉ khi đang nối lại một kế hoạch
+    chat._ledgerBuilt = true;
+    try {
+      const es = this.h.ledger(chat.id, 15);
+      if (es && es.length) chat._ledger = es.map(e => `- ${e.tool}(${e.args || ''}) → ${e.ok ? 'ok' : 'LỖI'}${e.out ? ': ' + e.out : ''}`).join('\n');
+    } catch (e) {}
+  }
+
+  /** Cơ chế chống kẹt đang chọn: 'off' | 'heuristic' (cũ) | 'llm' (mới) | 'both' (cả hai). Phiên có thể TẮT riêng (chat.asOff). */
+  _asMode() { if (this.chat && this.chat.asOff === true) return 'off'; if (SETTINGS.antiStuckMode === 'off' || SETTINGS.antiStuck === false) return 'off'; return 'llm'; }   // chỉ còn "hỏi model" (đã bỏ cơ chế cũ chủ động); không bao giờ tự dừng
+  /** Prompt lượt này có TỤT SÂU so với đỉnh trong phiên không? Ngưỡng % chỉnh trong Cài đặt (mặc định 60%). */
+  _ctxDropped() { const d = Math.min(0.95, Math.max(0.2, (+SETTINGS.ctxDropPct || 60) / 100)); return (this._promptPeak || 0) > 30000 && this._promptLast && this._promptLast < this._promptPeak * (1 - d); }
+
+  /**
+   * CHỐNG KẸT CHỦ ĐỘNG — chạy sau mỗi lượt có gọi công cụ. Kết hợp:
+   *  (1) phát hiện không-tiến-triển theo ĐỘ MỚI + chuỗi ĐỌC-không-hành-động + lặp MỤC TIÊU (bắt cả khi lệnh khác nhau)
+   *  (3) tự-phản-tư định kỳ    (4) critic/giám sát phụ ở tier 2    (5) can thiệp LEO THANG (nhắc → đổi cách → dừng hỏi)
+   * Can thiệp qua chat._stuckNote (chèn vào system prompt lượt sau, ẩn với người dùng). Trả về/throw lỗi looped ở tier 3.
+   */
+  async antiStuck(calls, results, assistantText) {
+    if (SETTINGS.antiStuck === false) return;
+    const chat = this.chat, S = this._stuck;
+    const vi = (this.settings.promptLang || 'vi') === 'vi';   // ghi chú chèn vào prompt phải KHỚP ngôn ngữ prompt (không rò VI↔EN)
+    // "Mục tiêu" của lượt = text model + 'reason' (field BẮT BUỘC trên mọi tool). Tín hiệu CHÍNH: lặp mục tiêu trong cửa sổ.
+    const goal = normTxt((assistantText || '') + ' ' + calls.map(c => (c.input || {}).reason || '').join(' ')).slice(0, 240);
+    const goalRepeat = goal ? S.goals.filter(g => jaccardWords(g, goal) >= 0.6).length : 0;   // mấy mục tiêu gần đây GIỐNG mục tiêu này
+    if (goal) S.goals = [...S.goals, goal].slice(-6);
+    const planDone = calls.some(c => c.name === 'plan_step' && (c.input || {}).done);
+    const decisive = calls.some(isDecisiveCall);
+    S.readStreak = decisive ? 0 : S.readStreak + 1;
+    // độ mới: băm kết quả; TẤT CẢ đã thấy trước → đọc lại thứ đã có
+    const hs = results.map(r => hashStr(normTxt(textOf(r.content)).slice(0, 3000)));
+    const allSeen = hs.length > 0 && hs.every(h => S.hashes.includes(h));
+    S.dupStreak = allSeen ? S.dupStreak + 1 : 0;
+    S.hashes = [...S.hashes, ...hs].slice(-40);
+    S.sinceReflect = (decisive || planDone) ? 0 : S.sinceReflect + 1;
+
+    const progressed = planDone || goalRepeat === 0;   // đổi mục tiêu hoặc đánh dấu bước xong = tiến bộ thật
+    // COOLDOWN sau mỗi can thiệp: cho model vài lượt để sửa, giữ nguyên ghi chú, không xét lại (tránh spam critic). Nếu nó tiến bộ thật thì thoát sớm.
+    if (S.skip > 0) { S.skip--; if (progressed) { S.skip = 0; S.tier = 0; chat._stuckNote = ''; } return; }
+
+    // KẸT dựa trên LẶP, không phải trên việc "đọc nhiều": lặp mục tiêu (≥3/6 lượt gần nhất), HOẶC đọc lại y hệt thứ đã có (≥3),
+    // HOẶC rất nhiều bước không-hành-động KÈM mục tiêu lặp (đọc nhiều mà mục tiêu đa dạng, vd nghiên cứu, thì KHÔNG tính là kẹt).
+    const stuck = goalRepeat >= 3 || S.dupStreak >= 3 || (S.readStreak >= 8 && goalRepeat >= 1);
+    // GHI LỊCH SỬ phát hiện trùng/lặp vào Kiểm tra (im lặng, không toast): ghi rõ PHƯƠNG PHÁP nào kích hoạt + số liệu.
+    if (stuck && this.h.onDebug) {
+      const why = goalRepeat >= 3 ? `lặp MỤC TIÊU — ${goalRepeat}/6 lượt gần nhau giống nhau (so khớp Jaccard ≥ 0.6)`
+        : S.dupStreak >= 3 ? `đọc lại KẾT QUẢ Y HỆT — ${S.dupStreak} lượt liền (băm nội dung trùng thứ đã thấy)`
+        : `nhiều bước KHÔNG hành động (${S.readStreak}) kèm mục tiêu lặp (${goalRepeat})`;
+      this.h.onDebug('stuck-detect', `🔁 Phát hiện trùng/lặp: ${why}`, `goalRepeat=${goalRepeat} · dupStreak=${S.dupStreak} · readStreak=${S.readStreak} · sắp vào tier ${S.tier + 1}`, 'Mục tiêu lượt này: ' + (goal || '(trống)'));
+    }
+    const notes = [];
+    if (!stuck) {
+      if (progressed) S.tier = 0;
+      if (S.sinceReflect >= 7 && goalRepeat >= 1) { notes.push(vi ? `Tự rà nhanh rồi tiếp: (1) mục tiêu hiện tại là gì? (2) mấy bước qua bạn đã biết/làm thêm được gì? (3) bước THẬT SỰ tiếp theo đưa nhiệm vụ tiến lên là gì — và làm nó ngay.` : `Quick self-check, then continue: (1) what is the current goal? (2) what have you learned/accomplished in the last few steps? (3) what is the REAL next step that moves the task forward — and do it now.`); S.sinceReflect = 0; }
+      chat._stuckNote = notes.join(' ');
+      return;
+    }
+    // ĐANG NGHI KẸT
+    S.tier++;
+    if (S.tier >= 2) {
+      // (4) CRITIC làm TRỌNG TÀI: nếu nó bảo đang TIẾN thì đây là báo động giả → bỏ qua, cho chạy tiếp.
+      const v = await this.runCritic().catch(() => '');
+      if (v && /\btien\b/i.test(v) && !/\bquay\b/i.test(v)) { S.tier = 0; S.skip = 4; chat._stuckNote = ''; return; }
+      // KHÔNG BAO GIỜ tự dừng — chỉ ép đổi hướng mạnh hơn.
+      notes.push(vi ? `BỊ KẸT (lần ${S.tier}).${v ? ' Giám sát: ' + v : ''} Cách hiện tại không đưa nhiệm vụ tiến lên — hãy ĐỔI HẲN hướng. Gọi plan_write viết lại kế hoạch với bước ĐẦU TIÊN đưa nhiệm vụ tiến thêm một bước thật, rồi thực thi.` : `STUCK (attempt ${S.tier}).${v ? ' Supervisor: ' + v : ''} The current approach is not advancing the task — CHANGE direction entirely. Call plan_write to rewrite the plan with a FIRST step that truly moves the task forward one step, then execute it.`);
+    } else {
+      notes.push(vi ? `Bạn đang LẶP LẠI cùng một việc nhiều lượt mà chưa tiến tới kết quả. Đừng lặp lại kiểu bước đó nữa. Dựa trên những gì ĐÃ biết, hãy làm MỘT bước thật sự đưa nhiệm vụ tiến lên (tạo ra kết quả, thực hiện thay đổi, hoặc chạy phép thử quyết định). Nếu còn thiếu đúng một dữ kiện, lấy nó bằng một bước rồi dùng ngay. Nếu cách hiện tại không hiệu quả, ĐỔI cách.` : `You are REPEATING the same action across several turns without reaching a result. Stop repeating that kind of step. Based on what you ALREADY know, take ONE real step that moves the task forward (produce a result, make a change, or run a decisive test). If you are missing exactly one fact, get it in one step and use it immediately. If the current approach isn't working, CHANGE it.`);
+    }
+    S.skip = 2;   // cooldown: cho model 2 lượt để sửa trước khi xét lại
+    if (this.h.onRetry) this.h.onRetry(`Phát hiện agent kẹt/lặp (lần ${S.tier}) — đang ép đổi hướng & hành động…`);
+    chat._stuckNote = notes.join(' ');
+    if (chat._stuckNote && this.h.onDebug) this.h.onDebug('stuck', `⚠ Gỡ kẹt${S.tier ? ' (tier ' + S.tier + ')' : ''}`, '', chat._stuckNote);
+  }
+
+  /** (4) Critic/giám sát phụ: một lời gọi model NHẸ chỉ xem các hành động gần đây → "TIEN" hay "QUAY: <quyết định bị né>". */
+  async runCritic() {
+    const chat = this.chat;
+    const lines = [];
+    for (const m of chat.messages.slice(-16)) {
+      if (m.role === 'assistant') {
+        const t = (m.content || []).filter(b => b.type === 'text').map(b => b.text).join(' ').replace(/\s+/g, ' ').slice(0, 140);
+        const tc = (m.content || []).filter(b => b.type === 'tool_use').map(b => b.name + '(' + clip(JSON.stringify(b.input || {}), 70) + ')');
+        if (t || tc.length) lines.push('• ' + (t ? t + ' ' : '') + tc.join(', '));
+      } else if (m.role === 'user') {
+        const rs = (m.content || []).filter(b => b.type === 'tool_result').map(b => clip(textOf(b.content), 110));
+        if (rs.length) lines.push('  → ' + rs.join(' | '));
+      }
+    }
+    if (!lines.length) return '';
+    const vi = (this.settings.promptLang || 'vi') === 'vi';
+    const sys = vi
+      ? 'Bạn là người giám sát một AI agent. CHỈ nhìn các hành động gần đây, đánh giá NGẮN GỌN: mỗi bước có đưa nhiệm vụ TIẾN thêm (thu được điều mới, tiến gần kết quả) không, hay đang QUAY vòng — lặp lại cùng một việc mà không tạo ra tiến triển mới? Lưu ý: đọc/tra cứu/phân tích để thu thập thông tin MỚI vẫn là tiến bộ; chỉ tính là quay khi lặp lại thứ đã biết hoặc đã thử. Nếu đang quay, nêu đúng việc nó đang NÉ. Trả lời 1–2 câu tiếng Việt, mở đầu bằng TIEN hoặc QUAY.'
+      : 'You are supervising an AI agent. Look ONLY at the recent actions and judge BRIEFLY: is each step moving the task FORWARD (gaining something new, getting closer to a result), or going in CIRCLES — repeating the same thing without new progress? Note: reading/looking up/analyzing to gather NEW information still counts as progress; only count it as circling when it repeats what is already known or tried. If circling, name exactly what it is AVOIDING. Answer in 1–2 English sentences, starting with the word TIEN (progressing) or QUAY (circling).';
+    const cfg = apiCfg(this.settings);
+    const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+    const r = await fn(Object.assign({}, cfg, { maxTokens: 140, stripImages: true }), sys, [{ role: 'user', content: [{ type: 'text', text: (vi ? 'Các bước gần đây:\n' : 'Recent steps:\n') + lines.join('\n') }] }], [], () => {}, {});
+    return (r.blocks || []).filter(b => b.type === 'text').map(b => b.text).join(' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+  }
+
+  /** Tóm tắt các bước gần đây (dùng chung cho critic & self-check). */
+  _recentSteps() {
+    const lines = [];
+    for (const m of this.chat.messages.slice(-16)) {
+      if (m.role === 'assistant') {
+        const t = (m.content || []).filter(b => b.type === 'text').map(b => b.text).join(' ').replace(/\s+/g, ' ').slice(0, 140);
+        const tc = (m.content || []).filter(b => b.type === 'tool_use').map(b => b.name + '(' + clip(JSON.stringify(b.input || {}), 70) + ')');
+        if (t || tc.length) lines.push('• ' + (t ? t + ' ' : '') + tc.join(', '));
+      } else if (m.role === 'user') {
+        const rs = (m.content || []).filter(b => b.type === 'tool_result').map(b => clip(textOf(b.content), 110));
+        if (rs.length) lines.push('  → ' + rs.join(' | '));
+      }
+    }
+    return lines;
+  }
+
+  /** CƠ CHẾ MỚI — hỏi model TỰ KIỂM TRA, trả JSON {giai_thich, ket_qua}. */
+  async stuckCheckLLM() {
+    try {
+      const lines = this._recentSteps();
+      if (!lines.length) return null;
+      const vi = (this.settings.promptLang || 'vi') === 'vi';
+      const sys = vi
+        ? 'Bạn đang TỰ KIỂM TRA chính mình. Nhìn các bước GẦN ĐÂY của BẠN và trả lời: bạn có đang LẶP LẠI những thông tin/thao tác đã biết, HOẶC đang đi SAI hướng để tới mục tiêu không? CHỈ trả về JSON đúng dạng: {"giai_thich":"ngắn gọn vì sao", "ket_qua": true hoặc false}. ket_qua=true nghĩa là ĐANG lặp/sai hướng; false nghĩa là vẫn đang tiến bình thường (đọc/tra cứu thu thập thông tin MỚI vẫn là tiến bộ).'
+        : 'You are SELF-CHECKING. Look at YOUR RECENT steps and answer: are you REPEATING information/actions you already know, OR going the WRONG way toward the goal? Return ONLY JSON in exactly this shape: {"giai_thich":"short why", "ket_qua": true or false}. ket_qua=true means you ARE looping/off-track; false means still progressing normally (reading/looking up NEW information still counts as progress).';
+      const cfg = apiCfg(this.settings);
+      const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+      const r = await fn(Object.assign({}, cfg, { maxTokens: 200, stripImages: true }), sys, [{ role: 'user', content: [{ type: 'text', text: (vi ? 'Các bước gần đây của tôi:\n' : 'My recent steps:\n') + lines.join('\n') }] }], [], () => {}, {});
+      const txt = (r.blocks || []).filter(b => b.type === 'text').map(b => b.text).join(' ');
+      const mt = txt.match(/\{[\s\S]*\}/); if (!mt) return null;
+      let j; try { j = JSON.parse(mt[0]); } catch (e) { return null; }
+      const stuck = j.ket_qua === true || /^\s*true\s*$/i.test(String(j.ket_qua));
+      return { stuck, why: String(j.giai_thich || '').replace(/\s+/g, ' ').trim().slice(0, 300) };
+    } catch (e) { return null; }
+  }
+
+  /**
+   * CƠ CHẾ CHỐNG KẸT MỚI — khi NGHI kẹt (tín hiệu rẻ), hỏi model tự kiểm tra (ẩn, bỏ sau khi dùng).
+   *  - ket_qua=false: không làm gì, nghỉ vài lượt (không kiểm tra liên tục/sâu).
+   *  - ket_qua=true: chèn MỘT tin như người dùng gửi, nhắc nó đang lặp/sai hướng → xem lại & chỉnh hướng.
+   */
+  async antiStuckLLM(calls, results, assistantText) {
+    const chat = this.chat, S = this._stuckL;   // state RIÊNG để khi chạy 'cả hai' không đụng bộ đếm của cơ chế cũ
+    const goal = normTxt((assistantText || '') + ' ' + calls.map(c => (c.input || {}).reason || '').join(' ')).slice(0, 240);
+    const goalRepeat = goal ? S.goals.filter(g => jaccardWords(g, goal) >= 0.6).length : 0;
+    if (goal) S.goals = [...S.goals, goal].slice(-6);
+    const decisive = calls.some(isDecisiveCall);
+    S.readStreak = decisive ? 0 : S.readStreak + 1;
+    const hs = results.map(r => hashStr(normTxt(textOf(r.content)).slice(0, 3000)));
+    const allSeen = hs.length > 0 && hs.every(h => S.hashes.includes(h));
+    S.dupStreak = allSeen ? S.dupStreak + 1 : 0;
+    S.hashes = [...S.hashes, ...hs].slice(-40);
+    S.sinceCheck = (S.sinceCheck || 0) + 1;   // đếm lượt cho KIỂM TRA ĐỊNH KỲ
+    if (S.skip > 0) { S.skip--; return; }
+    const every = Math.max(5, Math.round(+this.settings.stuckCheckEvery || 20));   // chu kỳ kiểm tra định kỳ (Cài đặt)
+    const suspect = goalRepeat >= 3 || S.readStreak >= 6 || S.dupStreak >= 3;   // DẤU HIỆU kẹt → hỏi model NGAY
+    const periodic = S.sinceCheck >= every;                                     // HOẶC đã tới kỳ kiểm tra định kỳ
+    if (!suspect && !periodic) return;
+    if (this.h.onRetry) this.h.onRetry(suspect ? 'Nghi kẹt — đang hỏi model tự kiểm tra…' : 'Kiểm tra định kỳ — hỏi model…');
+    const v = await this.stuckCheckLLM().catch(() => null);
+    if (this.h.onRetry) this.h.onRetry(null);
+    S.sinceCheck = 0;   // RESET bộ đếm định kỳ sau MỖI lần kiểm tra (kể cả khi do phát hiện kẹt) — đúng yêu cầu
+    if (!v || !v.stuck) { S.skip = Math.min(every, 8); S.hits = 0; if (v && this.h.onDebug) this.h.onDebug('stuck-detect', suspect ? '🔎 Hỏi model tự kiểm tra → KHÔNG kẹt' : '🔎 Kiểm tra định kỳ → KHÔNG kẹt', 'Model trả về: KHÔNG kẹt (ket_qua=false) — vẫn đang tiến, bỏ qua', 'Giải thích của model: ' + (v.why || '(model không nêu lý do)')); return; }
+    // ĐANG kẹt/sai hướng → chèn MỘT tin như người dùng gửi (model coi là góp ý của người dùng). KHÔNG BAO GIỜ tự dừng.
+    S.hits = (S.hits || 0) + 1;   // leo thang: kẹt thật càng nhiều lần, nhắc càng mạnh (vẫn không dừng)
+    const viL = (this.settings.promptLang || 'vi') === 'vi';
+    const esc = S.hits >= 3 ? (viL
+      ? ` Đây là lần kẹt thứ ${S.hits} — cách tiếp cận hiện tại RÕ RÀNG không hiệu quả. BỎ HẲN nó: dùng CÔNG CỤ KHÁC hoặc hướng KHÁC; nếu cần thông tin/quyết định chỉ người dùng có, hãy HỎI người dùng (ask_user) thay vì thử lại kiểu cũ.`
+      : ` This is stuck #${S.hits} — the current approach is CLEARLY not working. DROP it entirely: use a DIFFERENT tool or a DIFFERENT direction; if you need info/a decision only the user has, ASK the user (ask_user) instead of retrying the same way.`) : '';
+    chat.messages.push({ role: 'user', auto: true, ts: Date.now(), content: [{ type: 'text', text: (viL
+      ? `⚠ Có vẻ bạn đang LẶP LẠI thông tin/thao tác đã biết, hoặc đi SAI hướng tới mục tiêu. ${v.why || ''} Hãy XEM LẠI và CHỈNH hướng đi — làm một bước thật sự đưa nhiệm vụ tiến lên, đừng lặp lại thứ đã có.${esc}`
+      : `⚠ It looks like you are REPEATING information/actions you already know, or going the WRONG way toward the goal. ${v.why || ''} Please REVIEW and ADJUST course — take one real step that moves the task forward, don't repeat what you already have.${esc}`).replace(/\s+/g, ' ').trim() }] });
+    S.skip = Math.min(every, 8);   // nghỉ vài lượt tránh hỏi liên tục (định kỳ sẽ tự tới sau ~N lượt)
+    if (this.h.onChange) this.h.onChange();
+    if (this.h.onDebug) this.h.onDebug('stuck', '⚠ Hỏi model tự kiểm tra → CÓ KẸT/sai hướng', 'Model trả về: CÓ kẹt (ket_qua=true) — đã chèn nhắc như người dùng để chỉnh hướng', 'Giải thích của model: ' + (v.why || '(model không nêu lý do)'));
+  }
+
+  async start() {
+    const chat = this.chat, cfg = apiCfg(this.settings);
+    cfg.stripImages = modelBlind(chat);   // model không xem được ảnh (công tắc noVision, hoặc từng báo lỗi) → bỏ ảnh ngay từ đầu (khỏi 500 & khỏi bịa)
+    if (cfg.wire === 'none') throw new Error('Chưa có mô hình nào. Vào Cài đặt › Mô hình AI › “Thêm mô hình”.');
+    if (cfg.wire === 'anthropic' && !cfg.key) throw new Error('Chưa có API key. Vào Cài đặt › Mô hình để nhập key Anthropic.');
+    if (cfg.wire === 'openai' && !cfg.base) throw new Error('Chưa có Base URL cho provider tuỳ chỉnh (Cài đặt › Mô hình).');
+    if (cfg.wire === 'openai' && !cfg.key && !['ollama', 'custom'].includes(cfg.provider)) throw new Error(`Chưa có API key cho ${PROVIDERS[cfg.provider].label}.`);
+    // không giới hạn: chạy tới khi mô hình tự xong hoặc người dùng bấm Dừng
+    const maxSteps = this._maxSteps || (this.settings.unlimitedSteps ? Infinity : (+this.settings.maxSteps || 60));   // sub-agent có thể đặt giới hạn bước riêng (nhỏ hơn)
+    let nCtx = await contextTokens(cfg, this.settings);
+    chat.ctxScale = chat.ctxScale || 1;          // hệ số học được khi máy chủ báo tràn (ký tự/token thực tế)
+    // tự kiểm tra "đã xong thật chưa" trước khi dừng — số lần tối đa theo cài đặt
+    let didWork = false, verifyCount = 0;
+    const maxVerify = SETTINGS.verifyAlways === false ? 0 : Math.max(1, Math.min(+SETTINGS.verifyRounds || 1, 5));
+    this.callSigs = new Map();     // đếm số lần gọi TRÙNG một lệnh (phát hiện model lặp lệnh qua nhiều lượt)
+    this._stuck = { readStreak: 0, dupStreak: 0, hashes: [], goals: [], tier: 0, sinceReflect: 0, skip: 0 };   // trạng thái chống kẹt (cũ)
+    this._stuckL = { readStreak: 0, dupStreak: 0, hashes: [], goals: [], skip: 0 };   // trạng thái cơ chế mới (hỏi model) — riêng
+    chat._stuckNote = '';
+    this.buildRecall();                     // RAG: tự kéo các tin cũ (đã nén) liên quan tới yêu cầu mới
+    this.buildMemory();                     // Trí nhớ xuyên phiên: nạp sở thích + bài học/lỗi liên quan việc hiện tại
+    this.buildLedgerNote();                 // nối lại: nạp tóm tắt hành động cũ từ ledger (nếu đang tiếp tục một kế hoạch)
+    for (let step = 0; step < maxSteps; step++) {
+      if (this.stopped) return;
+      await this.maybeCompact(cfg, nCtx, systemPrompt(chat, this.settings).length);   // nén (tóm tắt) lịch sử cũ nếu quá dài
+      if (this.stopped) return;
+      const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+      let res, overflowTries = 0, transientTries = 0;
+      for (;;) {
+        // ngân sách ký tự ≈ (ngữ cảnh − phần trả lời − system/tools) × ~2.6 ký tự/token × hệ số học được
+        const sys = systemPrompt(chat, this.settings);
+        const reserve = Math.min(cfg.maxTokens, Math.floor(nCtx / 4)) + 7000;
+        // trừ luôn độ dài system prompt (nó cũng chiếm ngữ cảnh) để model ngữ cảnh nhỏ vẫn vừa
+        let fullBudget = Math.max(3000, Math.floor((nCtx - reserve) * 2.6 * chat.ctxScale) - sys.length);
+        // Giới hạn token prompt do người dùng đặt (nếu có): ép prompt không vượt mức này
+        const hasLimit = +SETTINGS.promptLimit > 0;
+        if (hasLimit) fullBudget = Math.min(fullBudget, Math.max(1000, Math.floor(+SETTINGS.promptLimit * 2.6 * chat.ctxScale) - sys.length));
+        // Mặc định KHÔNG cắt gọt trước: gửi đủ lịch sử, chỉ cắt khi máy chủ báo tràn rồi gửi lại (giống proxy/SI-OS).
+        // Bật "Cắt gọt trước khi gửi" hoặc đặt giới hạn token → cắt/giữ dưới mức ngay từ lần đầu.
+        const budget = (SETTINGS.preTrim === true || hasLimit || overflowTries > 0) ? fullBudget : Infinity;
+        const ctx = buildContext(chat.messages, budget, { keep: (+SETTINGS.compactKeep > 0) ? +SETTINGS.compactKeep : 10, cap: Math.max(3, +SETTINGS.compactChunk || 10) });
+        if (!this.verifying) {   // theo dõi cỡ prompt → phát hiện tụt sâu (mất ngữ cảnh); BÁO độc lập, kể cả khi không tạo kế hoạch
+          const _pc = sys.length + ctx.reduce((a, m) => a + JSON.stringify(m).length, 0);
+          this._promptPeak = Math.max(this._promptPeak || 0, _pc); this._promptLast = _pc;
+          if (this._ctxDropped() && !this._dropNotified && this._asMode() !== 'off') {
+            this._dropNotified = true;
+            const pct = Math.round(100 - _pc / this._promptPeak * 100);
+            if (this.h.notify) this.h.notify(`⚠ Ngữ cảnh prompt vừa tụt ~${pct}% — có thể mất lịch sử (app vẫn giữ lượt hiện tại & đã nén phần cũ).`);
+            if (this.h.onDebug) this.h.onDebug('ctxdrop', `⚠ Ngữ cảnh tụt sâu ~${pct}%`, `prompt ~${Math.round(_pc / 2.6 / 1000)}k token (đỉnh ~${Math.round(this._promptPeak / 2.6 / 1000)}k)`, '');
+          } else if (_pc > this._promptPeak * 0.7) { this._dropNotified = false; }   // hồi phục → cho phép báo lại ở đợt sau
+        }
+        // ghi prompt để xem trong Kiểm tra — CHỈ ở lần thử đầu của bước này; thử lại (mất mạng/tràn ngữ cảnh) KHÔNG ghi trùng,
+        // tránh Kiểm tra đầy prompt giống nhau khi kết nối chập chờn (chat chỉ đang "thử lại", chưa có nội dung).
+        if (!this.verifying && this.h.onPrompt && overflowTries === 0 && transientTries === 0) try { this.h.onPrompt(sys, ctx, cfg); } catch (e) {}
+        let throttle = 0;
+        try {
+          res = await fn(cfg, sys, ctx, allTools(this.settings), blocks => {
+            if (this.verifying) return;   // lượt tự-kiểm-tra chạy ngầm, không hiện stream để tránh nhấp nháy
+            const t = Date.now(); if (t - throttle < 50) return; throttle = t; this.h.onStream(blocks);
+          }, this.ctl);
+          if (this.h.onRetry) this.h.onRetry(null);
+          break;
+        } catch (e) {
+          this.h.onStream(null);
+          if (e.aborted && e.partial && e.partial.length) {   // giữ phần đã viết khi người dùng bấm dừng
+            chat.messages.push({ role: 'assistant', content: e.partial.map(b => ({ type: 'text', text: b.text + ' …' })), model: cfg.model, ts: Date.now(), stopped: true });
+            this.h.onChange();
+          }
+          if (e.aborted || this.stopped) throw e;
+          const ov = contextOverflow(e);
+          if (ov && overflowTries < 4) {        // tràn ngữ cảnh → học giới hạn thật, lược thêm lịch sử rồi gửi lại
+            overflowTries++;
+            if (ov.ctx) { nCtx = ov.ctx; ctxCache[cfg.base] = ov.ctx; }
+            const sent = ctx.reduce((a, m) => a + JSON.stringify(m).length, 0);
+            chat.ctxScale = ov.prompt && ov.ctx ? Math.min(chat.ctxScale * 0.9, chat.ctxScale * (ov.ctx * 0.75) / ov.prompt * (budget / Math.max(sent, 1))) : chat.ctxScale * 0.6;
+            chat.ctxScale = Math.max(0.05, chat.ctxScale);
+            if (this.h.onRetry) this.h.onRetry(`Lịch sử vượt ngữ cảnh ${ov.ctx || nCtx} token — đang nén bớt rồi gửi lại…`);
+            // NÉN (tóm tắt) phần cũ theo ngữ cảnh thật vừa học được → giữ TRÍ NHỚ (summary + ghi chú "BỘ NHỚ" để model biết history_search), thay vì cắt trụi rồi quên.
+            try { await this.maybeCompact(cfg, nCtx, systemPrompt(chat, this.settings).length); } catch (e) {}
+            continue;
+          }
+          if (imageUnsupported(e) && !cfg.stripImages) {   // model không xem được ảnh → tự BỎ ảnh (thay bằng ghi chú) rồi gửi lại; nhớ cho cả phiên
+            cfg.stripImages = true; chat._noImg = true; if (this.h.onChange) this.h.onChange();
+            if (this.h.onRetry) this.h.onRetry('Model không xem được ảnh — tự bỏ ảnh rồi gửi lại…');
+            continue;
+          }
+          if (transientError(e) && transientTries < 4) {   // 429 / 5xx / mất mạng → chờ rồi thử lại
+            transientTries++;
+            const wait = Math.min(30, 2 ** transientTries) * 1000;
+            if (this.h.onRetry) this.h.onRetry(`${e.status === 429 ? 'Bị giới hạn tốc độ' : e.status ? 'Máy chủ lỗi ' + e.status : 'Mất kết nối'} — thử lại sau ${wait / 1000}s (${transientTries}/4)…`);
+            await new Promise(r => setTimeout(r, wait));
+            if (this.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
+            continue;
+          }
+          if (ov) throw Object.assign(new Error(`Hội thoại vượt ngữ cảnh của máy chủ (${ov.ctx || nCtx} token) kể cả sau khi lược. Hãy bắt đầu đoạn chat mới hoặc tăng ngữ cảnh máy chủ.`), { status: 400 });
+          throw e;
+        }
+      }
+      this.h.onStream(null);
+      const blocks = res.blocks.length ? res.blocks : [{ type: 'text', text: '(không có phản hồi)' }];
+      const calls = blocks.filter(b => b.type === 'tool_use');
+      const amVerifying = this.verifying; this.verifying = false;
+      // lượt tự-kiểm-tra mà model xác nhận đã xong (không gọi công cụ) → ẩn tin này để đoạn chat gọn như cũ
+      const hideMsg = amVerifying && !calls.length;
+      chat.messages.push({ role: 'assistant', content: blocks, model: cfg.model, ts: Date.now(), ...(hideMsg ? { hidden: true } : {}) });
+      chat.usage = chat.usage || {}; for (const [k, v] of Object.entries(res.usage || {})) if (typeof v === 'number') chat.usage[k] = (chat.usage[k] || 0) + v;
+      this.h.onChange();
+      if (!calls.length) {
+        // trước khi dừng: nếu đã làm việc thật, hỏi lại chính mình "đã xong thật chưa" (tối đa maxVerify lần); chưa thì làm tiếp
+        if (didWork && verifyCount < maxVerify && !this.stopped) {
+          verifyCount++; this.verifying = true;
+          const plan = chat.plan && chat.plan.steps ? chat.plan.steps.filter(s => !s.done).length : 0;
+          const viV = (this.settings.promptLang || 'vi') === 'vi';
+          chat.messages.push({ role: 'user', hidden: true, ts: Date.now(), content: [{ type: 'text', text: viV
+            ? `[Tự kiểm tra] (1) Nhiệm vụ đã THỰC SỰ hoàn thành đầy đủ chưa?${plan ? ` (Kế hoạch còn ${plan} bước chưa đánh dấu xong.)` : ''} (2) Kết quả có ĐÚNG không — soát lại số liệu, đường dẫn, và CHẠY THỬ code nếu có. Nếu CHƯA xong hoặc phát hiện sai, hãy SỬA/LÀM TIẾP ngay (gọi công cụ) cho tới khi đúng và xong — đừng dừng giữa chừng. Nếu đã xong và đã kiểm đúng, trả lời xác nhận ngắn gọn, không gọi công cụ.`
+            : `[Tự kiểm tra] (1) Is the task TRULY fully complete?${plan ? ` (Plan has ${plan} step(s) not marked done.)` : ''} (2) Is the result CORRECT — re-check numbers, paths, and RUN the code if any. If NOT done or you find a mistake, FIX/CONTINUE now (call tools) until it is correct and done — don't stop midway. If done and verified correct, reply with a short confirmation, no tool call.` }] });
+          this.h.onChange();
+          continue;
+        }
+        return;
+      }
+      didWork = true;
+      // phát hiện model lặp lại Y HỆT một lệnh qua nhiều lượt (vd cứ đọc đi đọc lại cùng file thay vì tiến tới)
+      for (const c of calls) {
+        const { reason, ...rest } = c.input || {};         // 'reason' chỉ để hiển thị, không tính vào chữ ký lặp
+        const sig = c.name + ':' + JSON.stringify(rest);
+        const n = (this.callSigs.get(sig) || 0) + 1; this.callSigs.set(sig, n); c._repeat = n;
+        // KHÔNG tự dừng dù lặp nhiều lần — chỉ đếm để nhắc model (xem [LẶP LẠI] gắn vào kết quả bên dưới).
+      }
+      // Chạy tool theo ĐÚNG THỨ TỰ model gọi (giữ phụ thuộc đọc-sau-ghi), nhưng gom các tool CHỈ-ĐỌC an toàn
+      // LIÊN TIẾP (đọc file/web/trí nhớ/lịch sử) thành một batch chạy SONG SONG cho nhanh. Tool ghi/duyệt/trình duyệt
+      // vẫn tuần tự để tránh tranh chấp & hộp duyệt chồng nhau.
+      const results = new Array(calls.length);
+      for (let i = 0; i < calls.length;) {
+        if (PARALLEL_SAFE.has(calls[i].name)) {
+          let j = i; const batch = [];
+          while (j < calls.length && PARALLEL_SAFE.has(calls[j].name)) { batch.push(j); j++; }
+          if (batch.length > 1) await Promise.all(batch.map(async k => { results[k] = await this.runTool(calls[k]); }));
+          else results[batch[0]] = await this.runTool(calls[batch[0]]);
+          i = j;
+        } else { results[i] = await this.runTool(calls[i]); i++; }
+      }
+      chat.messages.push({ role: 'user', content: results, ts: Date.now() });   // lưu kết quả TRƯỚC để cơ chế mới chèn tin nhắc đúng thứ tự
+      // TỰ GHI NHỚ LỖI (xuyên phiên): lệnh thực thi/ghi file thất bại → lưu bài học để phiên sau không lặp (khử trùng trong memSave).
+      if (this.settings.memoryOff !== true) for (let k = 0; k < calls.length; k++) {
+        const r = results[k], c = calls[k];
+        if (r && r.is_error && /^(bash|android_shell|write_file|edit_file|run_js|save_self_patch|browser_eval)$/.test(c.name)) {
+          const what = c.name + (c.input && c.input.command ? (': ' + clip(String(c.input.command), 120)) : (c.input && c.input.path ? (' ' + c.input.path) : ''));
+          this.memSave('error', `Lỗi khi ${what} → ${clip(textOf(r.content), 160)}`, [c.name], true);
+        }
+      }
+      // CHỐNG KẸT: chọn cơ chế trong Cài đặt — 'heuristic' (cũ: phát hiện + leo thang) hoặc 'llm' (mới: hỏi model tự kiểm tra).
+      const aText = blocks.filter(b => b.type === 'text').map(b => b.text).join(' ');
+      try {
+        const m = this._asMode();
+        if (m === 'heuristic' || m === 'both') await this.antiStuck(calls, results, aText);
+        if (m === 'llm' || m === 'both') await this.antiStuckLLM(calls, results, aText);
+      } catch (e) {
+        if (e && e.looped) {
+          // Học từ sai lầm: ghi nhớ xuyên phiên về tình huống kẹt để lần sau tránh lặp cách tiếp cận này.
+          if (this.settings.memoryOff !== true) try { this.memSave('error', 'Bị kẹt/lặp khi: ' + clip(aText || (calls[0] && calls[0].name) || '', 140) + ' — cách tiếp cận này không tiến tới kết quả, cần đổi hướng.', ['stuck', calls[0] && calls[0].name].filter(Boolean), true); } catch (_) {}
+          throw e;
+        }
+      }
+      this.h.onChange();
+      if (this.stopped) return;
+    }
+    throw new Error(`Đã chạy ${maxSteps} bước liên tục — dừng lại để bạn kiểm tra. Nhắn "tiếp tục" để chạy tiếp, hoặc bật “Không giới hạn số bước” trong Cài đặt › Nâng cao.`);
+  }
+
+  manageTool(kind, input) {
+    const s = this.settings; s.customTools = Array.isArray(s.customTools) ? s.customTools : [];
+    if (kind === 'remove_tool') {
+      const n = String(input.name || '').trim().toLowerCase();
+      const before = s.customTools.length;
+      s.customTools = s.customTools.filter(t => t.name !== n);
+      if (s.customTools.length === before) return { text: `Không có công cụ tự tạo tên "${n}".`, isError: true };
+      if (this.h.saveSettings) this.h.saveSettings();
+      return { text: `Đã xoá công cụ "${n}".` };
+    }
+    const name = String(input.name || '').trim().toLowerCase();
+    if (!TOOL_NAME_RE.test(name)) return { text: 'Tên công cụ không hợp lệ: chữ thường/số/gạch dưới, 2–40 ký tự, bắt đầu bằng chữ.', isError: true };
+    if (BUILTIN_NAMES.has(name)) return { text: `"${name}" trùng công cụ có sẵn — chọn tên khác.`, isError: true };
+    const script = String(input.script || '').trim();
+    if (!script) return { text: 'Thiếu script cho công cụ.', isError: true };
+    const params = (Array.isArray(input.params) ? input.params : [])
+      .filter(p => p && p.name && /^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(String(p.name)))
+      .map(p => ({ name: String(p.name), type: ['string', 'number', 'boolean'].includes(p.type) ? p.type : 'string', required: !!p.required, description: String(p.description || '') }));
+    const ct = { name, description: String(input.description || name).slice(0, 300), params, script, timeout: Math.min(600, +input.timeout || 120) };
+    s.customTools = s.customTools.filter(t => t.name !== name); s.customTools.push(ct);
+    if (this.h.saveSettings) this.h.saveSettings();
+    const ex = params.length ? ` Tham số: ${params.map(p => p.name + (p.required ? '*' : '')).join(', ')}.` : '';
+    return { text: `Đã tạo công cụ "${name}".${ex} Từ giờ gọi trực tiếp ${name}{…}.` };
+  }
+
+  /** Tạo/sửa công cụ tự tạo rồi TỰ KIỂM THỬ: kiểm tra cú pháp script, và nhắc model chạy thử thật. */
+  async defineAndTest(call, input) {
+    this.h.onToolStart(call.id);
+    const done = (text, isError) => {
+      this.chat.views = this.chat.views || {};
+      this.chat.views[call.id] = { isError: !!isError, text: clip(text, 400) };
+      this.h.onToolEnd(call.id, {});
+      return { type: 'tool_result', tool_use_id: call.id, content: text, is_error: !!isError };
+    };
+    let saved;
+    try { saved = this.manageTool('define_tool', input); }
+    catch (e) { return done('Lỗi: ' + (e && e.message || e), true); }
+    if (saved.isError) return done(saved.text, true);     // tên/script không hợp lệ → dừng ngay
+    const name = String(input.name || '').trim().toLowerCase();
+    const ct = (this.settings.customTools || []).find(t => t.name === name);
+    // 1) kiểm tra cú pháp script (không chạy thật, chỉ sh -n)
+    let syntax = '';
+    try {
+      const chk = await Linux.run('printf %s "$1" > "$HOME/.octo_tooltest.sh" && sh -n "$HOME/.octo_tooltest.sh"',
+        [ct ? ct.script : ''], { owner: this.chat.id, timeoutSec: 25 });
+      if (chk.exitCode) {
+        // công cụ hỏng cú pháp → KHÔNG giữ lại, buộc model sửa rồi tạo lại
+        this.settings.customTools = (this.settings.customTools || []).filter(t => t.name !== name);
+        if (this.h.saveSettings) this.h.saveSettings();
+        return done(`⚠ KIỂM THỬ CÚ PHÁP THẤT BẠI (chưa lưu công cụ "${name}"):\n${(chk.stderr || 'script có lỗi cú pháp').trim()}\nHãy sửa script rồi gọi define_tool lại.`, true);
+      }
+      syntax = '✓ Cú pháp script hợp lệ.';
+    } catch (e) {
+      syntax = '(Chưa kiểm tra được cú pháp — Linux có thể chưa cài. Hãy chạy thử công cụ để chắc chắn.)';
+    }
+    // 2) buộc model chạy thử thật (lỗi lúc chạy — vd mạng/thiếu lệnh — chỉ lộ khi chạy)
+    const ex = ct && ct.params && ct.params.length
+      ? ` Gọi ${name} với tham số mẫu, ví dụ: ${name}{${ct.params.map(p => `"${p.name}":"…"`).join(', ')}}.`
+      : ` Gọi ${name}{} một lần.`;
+    return done(`${saved.text}\n${syntax}\n\nBẮT BUỘC: hãy CHẠY THỬ công cụ NGAY bây giờ để kiểm tra nó thật sự hoạt động.${ex} Nếu kết quả báo lỗi hoặc sai, hãy sửa (define_tool lại) rồi thử lại cho tới khi chạy đúng mới coi là xong.`, false);
+  }
+
+  /** Công cụ "tức thì" (lưu settings/chat, không chạy tiến trình): luôn báo bắt đầu→xong và bắt lỗi để không bị treo. */
+  instant(call, produce) {
+    this.h.onToolStart(call.id);
+    let r;
+    try { r = produce() || { text: 'Xong.' }; }
+    catch (e) { r = { text: 'Lỗi: ' + (e && e.message || e), isError: true }; }
+    this.chat.views = this.chat.views || {};
+    this.chat.views[call.id] = { isError: !!r.isError, text: clip(r.text, 400) };
+    this.h.onToolEnd(call.id, {});
+    return { type: 'tool_result', tool_use_id: call.id, content: r.text, is_error: !!r.isError };
+  }
+
+  /** Kết quả công cụ quá dài → lưu ra file artifacts, chỉ gửi model phần đầu + đường dẫn (đỡ nhồi/nén ngữ cảnh). */
+  async offloadBig(call, res) {
+    const BIG = 8000;
+    if (this.settings.offloadBig === false || /^history_/.test(call.name)) return res;   // đọc lại tin cũ: giữ nguyên trong ngữ cảnh
+    if (!res || res.is_error || typeof res.content !== 'string' || res.content.length <= BIG) return res;
+    try {
+      const path = `${Linux.home || '/root'}/.octopus/artifacts/${call.name}-${Date.now().toString(36)}.txt`;
+      const w = await Linux.run('mkdir -p -- "$(dirname -- "$1")" && base64 -d > "$1"', [path], { owner: this.chat.id, timeoutSec: 30, stdin: b64encode(res.content) });
+      if (w.exitCode) return res;   // không lưu được → giữ nguyên (buildContext sẽ tự cắt)
+      if (this.h.onDebug) this.h.onDebug('offload', `Đã lưu kết quả ${res.content.length} ký tự ra file`, path, res.content.slice(0, 6000));
+      res.content = `${res.content.slice(0, 2000)}\n…\n[Kết quả dài ${res.content.length} ký tự đã được lưu ra file: ${path}\nDùng read_file "${path}" để đọc đầy đủ phần còn lại nếu cần.]`;
+    } catch (e) {}
+    return res;
+  }
+
+  async runTool(call) {
+    const started = Date.now();
+    let res;
+    try { res = await this._runTool(call); }
+    catch (e) {
+      try { this.h.onToolEnd(call.id, {}); } catch (_) {}
+      res = { type: 'tool_result', tool_use_id: call.id, content: 'Lỗi: ' + (e && e.message || e), is_error: true };
+    }
+    res = await this.offloadBig(call, res);
+    // cảnh báo sớm khi bắt đầu lặp cùng một lệnh (3–5 lần) — nhắc model dùng kết quả đã có, đừng lặp
+    if (call._repeat >= 3 && res && typeof res.content === 'string' && !res.content.includes('[LẶP LẠI]'))
+      res.content += `\n\n[LẶP LẠI] Bạn đã chạy lệnh này y hệt ${call._repeat} lần và kết quả không đổi. DỪNG lặp lại — hãy sang bước khác: dùng kết quả đã có để GHI/SỬA dữ liệu hoặc xác nhận đã hoàn thành.`;
+    try {
+      if (this.h.audit) this.h.audit({
+        t: new Date().toISOString(), chat: this.chat.id, tool: call.name,
+        args: clip(JSON.stringify(call.input || {}).replace(/\s+/g, ' '), 400),
+        ok: !res.is_error, ms: Date.now() - started,
+        out: clip(String(res && res.content || '').replace(/\s+/g, ' '), 400),
+      });
+    } catch (e) {}
+    return res;
+  }
+
+  async _runTool(call) {
+    const chat = this.chat, tool = TOOL[call.name] || allTools(this.settings).find(t => t.name === call.name);
+    const fail = text => ({ type: 'tool_result', tool_use_id: call.id, content: text, is_error: true });
+    if (this.stopped) return fail('Người dùng đã dừng.');
+    if (!tool) return fail(`Không có công cụ "${call.name}".`);
+    // Canh ở LỚP THỰC THI: điều khiển điện thoại phải do người dùng bật trong Cài đặt (không chỉ ẩn tool)
+    if (SCREEN_A11Y_TOOLS.has(tool.name) && !this.settings.a11yControl) return fail('Điều khiển điện thoại bằng Trợ năng đang TẮT. Người dùng cần bật trong Cài đặt → Điều khiển điện thoại.');
+    if (SCREEN_CAP_TOOLS.has(tool.name) && !(this.settings.screenCap && this.settings.a11yControl)) return fail('Chụp màn hình đang TẮT (là tính năng phụ trợ của Điều khiển bằng Trợ năng). Người dùng cần bật cả hai trong Cài đặt → Điều khiển điện thoại.');
+    chat.allow = chat.allow || {};
+    const input = call.input || {};
+    // xoá công cụ (cần lưu settings)
+    if (tool.name === 'remove_tool')
+      return this.instant(call, () => this.manageTool(tool.name, input));
+    // tự tạo/sửa công cụ → lưu rồi TỰ KIỂM THỬ (cú pháp) trước khi báo xong
+    if (tool.name === 'define_tool')
+      return this.defineAndTest(call, input);
+    // bộ nhớ hội thoại: tìm / đọc lại tin cũ
+    if (tool.name === 'history_search' || tool.name === 'history_read')
+      return this.instant(call, () => {
+        const others = () => { try { return (this.h.chatList ? this.h.chatList() : []).filter(x => x.id !== chat.id).slice(0, 40); } catch (e) { return []; } };
+        const load = id => { try { return this.h.loadChat ? this.h.loadChat(id) : null; } catch (e) { return null; } };
+        if (tool.name === 'history_search') {
+          const q = String(input.query || '').trim(); if (!q) return { text: 'Cần query (từ khoá).', isError: true };
+          const chats = [{ id: chat.id, title: chat.title, chat }];
+          if (input.scope === 'all') for (const x of others()) { const c = load(x.id); if (c && c.messages) chats.push({ id: x.id, title: x.title, chat: c }); }
+          return History.search(chats, q, input.limit);
+        }
+        let c = chat;
+        if (input.chat && input.chat !== chat.id) { c = load(String(input.chat)); if (!c) return { text: `Không tìm thấy đoạn chat ${input.chat}.`, isError: true }; }
+        return History.read(c, input.from, input.count);
+      });
+    // trí nhớ xuyên phiên: ghi / tìm / quên
+    if (tool.name === 'memory_save' || tool.name === 'memory_search' || tool.name === 'memory_forget')
+      return this.instant(call, () => {
+        if (tool.name === 'memory_save') {
+          const e = this.memSave(input.kind, input.text, input.tags, false);
+          return { text: e ? `Đã ghi nhớ (${e.kind}): ${clip(e.text, 120)}` : 'Bỏ qua: nội dung trống hoặc đã có ghi nhớ tương tự.' };
+        }
+        if (tool.name === 'memory_search') {
+          const r = this.memSearch(String(input.query || ''), +input.limit || 8);
+          return { text: r.length ? r.map(e => `${e.id} [${e.kind}] ${e.text}${e.tags && e.tags.length ? ' (' + e.tags.join(', ') + ')' : ''}`).join('\n') : 'Không có ghi nhớ nào khớp.' };
+        }
+        const list = this.mem(); const id = String(input.id || '').trim(); let n = 0;
+        if (id) { const i = list.findIndex(e => e.id === id); if (i >= 0) { list.splice(i, 1); n = 1; } }
+        else if (input.query) { const q = normTxt(String(input.query)); for (let i = list.length - 1; i >= 0; i--) if (normTxt(list[i].text).includes(q)) { list.splice(i, 1); n++; } }
+        if (n && this.h.saveSettings) this.h.saveSettings();
+        return { text: n ? `Đã quên ${n} ghi nhớ.` : 'Không tìm thấy ghi nhớ để quên.' };
+      });
+    // TỰ SỬA MÃ NGUỒN APP (bản sao ghi được trong filesDir/ui)
+    if (tool.name === 'app_src_list' || tool.name === 'app_src_read' || tool.name === 'app_src_edit' || tool.name === 'app_src_write' || tool.name === 'app_src_delete' || tool.name === 'app_reload' || tool.name === 'app_reset_source')
+      return this.instant(call, () => {
+        // Canh ở LỚP THỰC THI: quyền tự-sửa phải do người dùng bật, không chỉ ẩn tool khỏi danh mục
+        if (!this.settings.selfEdit) return { text: 'Quyền tự sửa mã nguồn app đang TẮT. Người dùng cần bật trong Cài đặt → "Tự sửa mã nguồn" trước. Không thể thao tác.', isError: true };
+        try {
+          if (tool.name === 'app_src_list') { const l = Host.uiList(); return { text: 'Tệp mã nguồn app:\n' + (l.length ? l.join('\n') : '(trống)') }; }
+          if (tool.name === 'app_src_read') { const c = Host.uiRead(String(input.path || '')); return { text: c.split('\n').map((ln, k) => (k + 1) + '\t' + ln).join('\n'), view: { kind: 'code', path: input.path, body: c.slice(0, 6000) } }; }
+          if (tool.name === 'app_src_edit') {
+            const p = String(input.path || ''); const c = Host.uiRead(p);
+            const oldS = String(input.old || ''), newS = String(input.new == null ? '' : input.new);
+            if (!oldS) return { text: 'Thiếu "old".', isError: true };
+            if (input.all) { if (!c.includes(oldS)) return { text: 'Không tìm thấy đoạn cần thay trong ' + p, isError: true }; Host.uiWrite(p, c.split(oldS).join(newS)); return { text: `Đã thay mọi chỗ trong ${p}. Nhớ gọi app_reload để áp dụng.` }; }
+            const idx = c.indexOf(oldS); if (idx < 0) return { text: 'Không tìm thấy đoạn cần thay trong ' + p, isError: true };
+            if (c.indexOf(oldS, idx + 1) >= 0) return { text: 'Đoạn "old" xuất hiện NHIỀU lần — thêm ngữ cảnh cho duy nhất, hoặc dùng all=true.', isError: true };
+            Host.uiWrite(p, c.slice(0, idx) + newS + c.slice(idx + oldS.length));
+            return { text: `Đã sửa ${p}. Nhớ gọi app_reload để áp dụng.` };
+          }
+          if (tool.name === 'app_src_write') { Host.uiWrite(String(input.path || ''), String(input.content == null ? '' : input.content)); return { text: `Đã ghi ${input.path}. Nhớ gọi app_reload để áp dụng.` }; }
+          if (tool.name === 'app_src_delete') { Host.uiDelete(String(input.path || '')); return { text: `Đã xoá ${input.path}. Nhớ gọi app_reload.` }; }
+          if (tool.name === 'app_reset_source') { Host.uiReset(); return { text: 'Đang khôi phục mã nguồn gốc và nạp lại app…' }; }
+          Host.uiReload(); return { text: 'Đang nạp lại app để áp dụng thay đổi…' };   // app_reload
+        } catch (e) { return { text: 'Lỗi thao tác mã nguồn: ' + (e && e.message || e), isError: true }; }
+      });
+    // KỸ NĂNG: lưu / nạp / xoá gói hướng dẫn dùng lại
+    if (tool.name === 'save_skill' || tool.name === 'use_skill' || tool.name === 'remove_skill')
+      return this.instant(call, () => {
+        const s = this.settings; s.skills = Array.isArray(s.skills) ? s.skills : [];
+        const nm = String(input.name || '').trim();
+        if (tool.name === 'use_skill') {
+          const sk = s.skills.find(x => x.name.toLowerCase() === nm.toLowerCase());
+          return sk ? { text: `KỸ NĂNG "${sk.name}"${sk.when ? (' — ' + sk.when) : ''}:\n${sk.instructions}` } : { text: `Không có kỹ năng "${nm}". Danh mục: ${s.skills.map(x => x.name).join(', ') || '(trống)'}`, isError: true };
+        }
+        if (tool.name === 'remove_skill') {
+          const before = s.skills.length; s.skills = s.skills.filter(x => x.name.toLowerCase() !== nm.toLowerCase());
+          if (this.h.saveSettings) this.h.saveSettings();
+          return { text: before > s.skills.length ? `Đã xoá kỹ năng "${nm}".` : `Không có kỹ năng "${nm}".`, isError: before === s.skills.length };
+        }
+        if (!nm) return { text: 'Thiếu tên kỹ năng.', isError: true };
+        const instr = String(input.instructions || '').trim();
+        if (!instr) return { text: 'Thiếu instructions (hướng dẫn) cho kỹ năng.', isError: true };
+        s.skills = s.skills.filter(x => x.name.toLowerCase() !== nm.toLowerCase());
+        s.skills.push({ id: 'sk' + Date.now().toString(36), name: nm.slice(0, 40), when: String(input.when || '').slice(0, 200), instructions: instr.slice(0, 4000) });
+        if (this.h.saveSettings) this.h.saveSettings();
+        return { text: `Đã lưu kỹ năng "${nm}". Lần sau gặp việc hợp, gọi use_skill("${nm}") để nạp hướng dẫn.` };
+      });
+    // AGENT CON: giao một việc phụ cho một AgentRun riêng (ngữ cảnh riêng, dùng chung Linux), trả kết quả gọn.
+    if (tool.name === 'spawn_agent') {
+      if ((this._depth || 0) >= 2) return this.instant(call, () => ({ text: 'Đang ở trong agent con sâu — không tạo thêm (tránh lồng vô hạn). Hãy tự làm việc này.', isError: true }));
+      const task = String(input.task || '').trim();
+      if (!task) return this.instant(call, () => ({ text: 'Thiếu "task" cho agent con.', isError: true }));
+      this.h.onToolStart(call.id);
+      if (this.h.onRetry) this.h.onRetry('🤖 Agent con đang làm việc phụ…');
+      let out = '';
+      try {
+        const sub = { id: 'sub-' + Date.now().toString(36), title: '(sub) ' + clip(task, 30), cwd: chat.cwd, allow: Object.assign({}, chat.allow), plan: null,
+          messages: [{ role: 'user', ts: Date.now(), content: [{ type: 'text', text: task + (input.context ? '\n\n--- Ngữ cảnh ---\n' + String(input.context) : '') }] }] };
+        const childHooks = Object.assign({}, this.h, { onStream: () => {}, onChange: () => {}, onPrompt: () => {}, onDebug: () => {} });   // không stream/ghi vào UI & Kiểm tra của agent cha
+        const child = new AgentRun(sub, this.settings, childHooks);
+        child._depth = (this._depth || 0) + 1;
+        child._maxSteps = Math.min(Math.max(3, +input.max_steps || +this.settings.subAgentSteps || 50), 200);   // mặc định theo Cài đặt (50), model có thể đặt riêng qua max_steps
+        this._children = this._children || []; this._children.push(child);
+        await child.start();
+        const last = [...sub.messages].reverse().find(m => m.role === 'assistant' && (m.content || []).some(b => b.type === 'text'));
+        out = last ? last.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim() : '(agent con không trả về văn bản)';
+      } catch (e) {
+        out = 'Agent con dừng: ' + (e && e.message || e);
+      } finally {
+        SETTINGS = this.settings;   // khôi phục con trỏ SETTINGS về của agent cha (constructor của con đã đổi nó)
+        if (this.h.onRetry) this.h.onRetry(null);
+      }
+      this.chat.views = this.chat.views || {}; this.chat.views[call.id] = { isError: false, text: clip(out, 400) };
+      this.h.onToolEnd(call.id, {});
+      return { type: 'tool_result', tool_use_id: call.id, content: clip(out, 8000), is_error: false };
+    }
+    // kế hoạch (lưu vào đoạn chat)
+    if (tool.name === 'plan_write' || tool.name === 'plan_step') {
+      // CẢNH BÁO RE-PLAN: đã có kế hoạch mà agent lập kế hoạch MỚI ngay khi ngữ cảnh vừa tụt sâu (dấu hiệu mất lịch sử → tưởng chat mới) → hỏi người dùng.
+      if (tool.name === 'plan_write' && chat.plan && chat.plan.steps && chat.plan.steps.length && this._asMode() !== 'off') {
+        if (this._ctxDropped() && this.h.ask) {   // CẢ HAI dấu hiệu (đã có kế hoạch + ngữ cảnh tụt sâu) → hộp xác nhận CHẶN
+          this.h.onToolStart(call.id);
+          let ans = null;
+          try { ans = await this.h.ask({ question: '⚠ Agent đang LẬP KẾ HOẠCH MỚI dù đã có kế hoạch đang làm, mà ngữ cảnh vừa tụt mạnh (có thể do mất lịch sử nên tưởng là đoạn chat mới). Tạo mới sẽ THAY kế hoạch cũ.\n\nHủy = DỪNG phiên ngay, giữ nguyên kế hoạch cũ. Tiếp tục = cho tạo kế hoạch mới.', type: 'choice', options: ['Hủy & dừng phiên', 'Tiếp tục — tạo kế hoạch mới'] }, call.id); } catch (e) {}
+          this.h.onToolEnd(call.id, {});
+          if (ans == null || /h[uủ]y|d[uừ]ng|gi[uữ]/i.test(String(ans))) {
+            const r = { text: 'Người dùng đã HỦY và DỪNG phiên (nghi mất ngữ cảnh). Giữ nguyên kế hoạch cũ.' };
+            chat.views = chat.views || {}; chat.views[call.id] = { isError: false, text: clip(r.text, 400) };
+            this.stop();   // DỪNG HẲN phiên ngay lập tức
+            return { type: 'tool_result', tool_use_id: call.id, content: r.text, is_error: false };
+          }
+        } else {   // chỉ re-plan (KHÔNG tụt sâu) → chỉ BÁO, vẫn cho tạo
+          if (this.h.notify) this.h.notify('⚠ Agent tạo kế hoạch MỚI (đã có kế hoạch đang làm) — kế hoạch cũ sẽ bị thay.');
+          if (this.h.onDebug) this.h.onDebug('replan', '⚠ Agent lập kế hoạch mới (đã có kế hoạch cũ)', 'Không kèm tụt ngữ cảnh', 'Kế hoạch cũ bị thay bằng kế hoạch mới.');
+        }
+      }
+      return this.instant(call, () => {
+        if (tool.name === 'plan_write') {
+          const steps = (Array.isArray(input.steps) ? input.steps : []).map(x => ({ text: String(x).slice(0, 300), done: false }));
+          if (!steps.length) return { text: 'Cần ít nhất một bước.', isError: true };
+          chat.plan = { title: String(input.title || '').slice(0, 200), steps, t: Date.now() }; if (this.h.onChange) this.h.onChange();
+          return { text: `Đã lập kế hoạch ${steps.length} bước. Làm lần lượt và plan_step để cập nhật.` };
+        }
+        const p = chat.plan; let i = Math.floor(+input.index) - 1; if (i < 0) i = 0;   // index đánh số từ 1 (0 cũng coi là bước 1)
+        if (!p || !p.steps[i]) return { text: 'Không có bước đó. plan_write trước.', isError: true };
+        const done = input.done !== false;
+        p.steps[i].done = done;
+        // kế hoạch làm TUẦN TỰ: đánh dấu bước N xong thì các bước trước đó cũng coi như xong (model hay quên gọi từng bước)
+        if (done) for (let j = 0; j < i; j++) p.steps[j].done = true;
+        if (input.note != null) p.steps[i].note = String(input.note).slice(0, 200); if (this.h.onChange) this.h.onChange();
+        const left = p.steps.filter(s => !s.done).length;
+        return { text: `Bước ${i + 1} ${done ? 'xong' : 'để lại'} (${p.steps.length - left}/${p.steps.length}). ${left ? 'Tiếp bước ' + (p.steps.findIndex(s => !s.done) + 1) + '.' : 'Xong hết — kiểm tra lại rồi tổng kết.'}` };
+      });
+    }
+    // hỏi người dùng (thông tin, mật khẩu, lựa chọn…) — tự nó là tương tác với người dùng nên không cần "duyệt"
+    if (tool.name === 'ask_user') {
+      if (!this.h.ask) return fail('Giao diện này không hỏi người dùng được.');
+      const spec = {
+        question: String(input.question || '').slice(0, 1000),
+        type: ['text', 'password', 'choice'].includes(input.type) ? input.type : (Array.isArray(input.options) && input.options.length ? 'choice' : 'text'),
+        options: Array.isArray(input.options) ? input.options.slice(0, 8).map(x => String(x).slice(0, 120)) : null,
+        placeholder: String(input.placeholder || '').slice(0, 120),
+      };
+      this.h.onToolStart(call.id);
+      const ans = await this.h.ask(spec, call.id);
+      chat.views = chat.views || {};
+      this.h.onToolEnd(call.id, {});
+      if (ans == null) {
+        chat.views[call.id] = { isError: true, text: 'Bạn chưa trả lời.' };
+        return fail('Người dùng chưa trả lời (bỏ qua hoặc đã dừng). Hãy dừng lại và chờ chỉ dẫn, đừng tự đoán giá trị.');
+      }
+      if (spec.type === 'password') {
+        const token = 'secret:' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+        SECRETS.set(token, ans);
+        chat.views[call.id] = { ask: true, text: clip(spec.question, 200) + '  →  ••••••' };   // chỉ lưu dấu •, không lưu giá trị
+        return { type: 'tool_result', tool_use_id: call.id, content: `Người dùng đã nhập (được giấu vì nhạy cảm — bạn KHÔNG thấy giá trị và nó không được lưu). Để điền, gọi browser_type với text="${token}" để điền vào trang — token tự thay bằng giá trị thật. Mỗi token dùng một lần; đừng hỏi lại hay in token ra.`, is_error: false };
+      }
+      chat.views[call.id] = { ask: true, text: clip(spec.question + '  →  ' + ans, 400) };
+      return { type: 'tool_result', tool_use_id: call.id, content: 'Người dùng trả lời: ' + ans, is_error: false };
+    }
+    const akey = tool.approveKey ? tool.approveKey(input) : tool.name;
+    const needs = tool.needsApproval ? tool.needsApproval(input, this.settings) : (tool.approve && this.settings.permission !== 'auto');
+    if (needs && !chat.allow[akey]) {
+      const ans = await this.h.approve(tool, input, call.id);
+      if (ans === 'always') chat.allow[akey] = true;
+      if (ans !== 'once' && ans !== 'always') {
+        chat.views = chat.views || {}; chat.views[call.id] = { denied: true };
+        return fail(this.stopped ? 'Người dùng đã dừng.' : 'Người dùng đã từ chối thao tác này. Đừng thử lại cách tương tự; hãy hỏi người dùng muốn làm gì.');
+      }
+    }
+    // tự sửa chính mình (sau khi đã duyệt): chạy JS / lưu-xoá bản vá
+    if (tool.name === 'run_js' || tool.name === 'save_self_patch' || tool.name === 'remove_self_patch') {
+      this.h.onToolStart(call.id);
+      let rr;
+      try {
+        if (tool.name === 'run_js') {
+          rr = { text: 'Kết quả: ' + clip(await runSelfJs(String(input.code || '')), 6000) };
+        } else if (tool.name === 'remove_self_patch') {
+          const n = String(input.name || '').trim();
+          const s = this.settings; s.patches = (s.patches || []).filter(p => p.name !== n);
+          if (this.h.saveSettings) this.h.saveSettings();
+          rr = { text: 'Đã xoá bản vá "' + n + '".' };
+        } else {
+          const n = String(input.name || '').trim(), code = String(input.code || '');
+          if (!n) throw new Error('Thiếu tên bản vá');
+          const applied = await runSelfJs(code);          // chạy thử ngay; nếu lỗi sẽ ném ra
+          const s = this.settings; s.patches = (s.patches || []).filter(p => p.name !== n); s.patches.push({ name: n, code });
+          if (this.h.saveSettings) this.h.saveSettings();
+          rr = { text: 'Đã lưu & áp dụng bản vá "' + n + '" (chạy lại mỗi lần mở app). Kết quả chạy thử: ' + clip(applied, 2000) };
+        }
+      } catch (e) { rr = { text: 'Lỗi: ' + (e.message || e), isError: true }; }
+      chat.views = chat.views || {};
+      chat.views[call.id] = { isError: !!rr.isError, text: clip(rr.text, 1000) };
+      this.h.onToolEnd(call.id, rr);
+      return { type: 'tool_result', tool_use_id: call.id, content: rr.text, is_error: !!rr.isError };
+    }
+    this.h.onToolStart(call.id);
+    let r;
+    try { r = await tool.run(chat, call.input || {}); }
+    catch (e) { r = { text: 'Lỗi: ' + (e.message || e), isError: true }; }
+    chat.views = chat.views || {};
+    chat.views[call.id] = Object.assign({ isError: !!r.isError, text: clip(r.text, 6000) }, r.view && r.view.kind !== 'image' ? { view: r.view } : {}, r.image ? { image: true } : {});
+    this.h.onToolEnd(call.id, r);
+    const content = r.image ? [{ type: 'text', text: r.text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: r.image } }] : r.text;
+    return { type: 'tool_result', tool_use_id: call.id, content, is_error: !!r.isError };
+  }
+}
+
+/** Chạy lệnh trực tiếp (người dùng gõ "!lệnh") — không qua mô hình. */
+async function directBash(chat, command) {
+  return TOOL.bash.run(chat, { command, timeout_sec: 600 });
+}
+
+window.Agent = { activeProfile, profileCfg, SECRETS, allTools, customToolDefs, runSelfJs, applySelfPatches, contextOverflow, contextTokens, PROVIDERS, CLAUDE_MODELS, CTX_DEFAULT, TOOLS, TOOL, AgentRun, apiCfg, directBash, Linux, runShell, htmlToText, toOpenAI, buildContext, msgChars };

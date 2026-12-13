@@ -1,0 +1,1939 @@
+/* Giao diện kiểu ứng dụng Claude: đoạn chat, công cụ, xin phép, trình duyệt tích hợp. */
+'use strict';
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Hiển thị đẹp phần ghi chú đính kèm trong bong bóng: biến "[Đã tải lên tệp: path]" / "[Ảnh đã lưu: path]" thành chip icon + tên file
+function fmtUserText(t) {
+  const chip = (ic, p) => `<span class="nchip">${ic}<span>${p.split('/').pop()}</span></span>`;
+  return esc(t)
+    .replace(/\[Đã tải lên tệp: ([^\]]+)\]/g, (m, p) => chip(MI.file, p))
+    .replace(/\[Ảnh đã lưu: ([^\]]+)\]/g, (m, p) => chip(MI.img, p));
+}
+let CODES = [];
+let _codesBase = 0;   // số mục CODES thuộc phần tin đã xong (patchLive cắt về mốc này)
+
+/* ───── biểu tượng ───── */
+const IC = {
+  menu: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h11M4 17h16"/></svg>',
+  newc: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/></svg>',
+  globe: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg>',
+  bolt: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>',
+  plus: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  mic: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  up: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+  stop: '<svg width="14" height="14" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>',
+  copy: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>',
+  retry: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg>',
+  back: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  gear: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  dots: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>',
+  chev: '<svg class="chev-s" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>',
+  octo: '<svg viewBox="0 0 48 48" width="100%" height="100%" fill="currentColor"><path d="M24 5c-8.6 0-14.2 6-14.2 13.7 0 4.6 1.8 7.9 4.4 10.1h19.6c2.6-2.2 4.4-5.5 4.4-10.1C38.2 11 32.6 5 24 5z"/><path d="M14.5 27.6c-1.8 4.3-4.6 6.8-7.8 7.5-1.1.3-.9 1.9.3 1.8 4.6-.3 8.2-3.3 10.3-8.1zM18.4 28.7c-.4 5.3-2.4 9.2-5.3 11.3-.9.7-.2 2 .9 1.5 4-1.9 6.6-6.4 7.1-12.5zM22.6 29c.1 5.2-.4 9.6-1.7 12.5-.4 1 .9 1.7 1.6.8 2-2.9 3-7.5 3-13.3zM26 29c.5 6.1 3.2 10.6 7.1 12.5 1.1.5 1.8-.8.9-1.5-2.9-2.1-4.9-6-5.3-11.3zM30.1 28.8c2.1 4.8 5.7 7.8 10.3 8.1 1.2.1 1.4-1.5.3-1.8-3.2-.7-6-3.2-7.8-7.5z"/><circle cx="19" cy="18" r="2.6" fill="var(--bg)"/><circle cx="29" cy="18" r="2.6" fill="var(--bg)"/></svg>',
+  spark: '<svg class="spark" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l1.6 6.4L20 7l-4.7 4.6L20 17l-6.4-1.4L12 22l-1.6-6.4L4 17l4.7-5.4L4 7l6.4 1.4z"/></svg>',
+  inspect: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2 5 4-12 2 7h6"/></svg>',
+};
+$('#btn-menu').innerHTML = IC.menu; $('#btn-new').innerHTML = IC.newc; $('#btn-browser').innerHTML = IC.globe; $('#btn-auto').innerHTML = IC.bolt; $('#btn-inspect').innerHTML = IC.inspect; $('#btn-more').innerHTML = IC.dots;
+
+/* Bộ icon đơn sắc (đen/trắng) cho các menu — thay emoji màu */
+const _svg = d => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const MI = {
+  cam: _svg('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>'),
+  img: _svg('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="M21 15l-5-5L5 21"/>'),
+  file: _svg('<path d="M21.44 11.05l-9.19 9.19a5 5 0 0 1-7.07-7.07l9.19-9.19a3.5 3.5 0 0 1 4.95 4.95L9.9 18.6a1.5 1.5 0 0 1-2.12-2.12l8.49-8.49"/>'),
+  globe: _svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/>'),
+  page: _svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>'),
+  cmd: _svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 16h4"/>'),
+  term: _svg('<path d="M7 5l11 7-11 7z"/>'),
+  folder: _svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  chart: _svg('<path d="M3 3v18h18"/><path d="M7 15v3M12 10v8M17 6v12"/>'),
+  bolt: _svg('<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/>'),
+  eye: _svg('<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>'),
+  edit: _svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+  copy: _svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>'),
+  cut: _svg('<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/>'),
+  export: _svg('<path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/><path d="M12 3v13M7 8l5-5 5 5"/>'),
+  trash: _svg('<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m2 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/>'),
+  pin: _svg('<path d="M9 4h6l-1 7 3 3v1H7v-1l3-3z"/><path d="M12 15v5"/>'),
+  box: _svg('<path d="M21 8V7l-9-4-9 4v10l9 4 9-4V8z"/><path d="M3 7l9 4 9-4M12 11v10"/>'),
+  music: _svg('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'),
+  video: _svg('<rect x="2" y="5" width="15" height="14" rx="2"/><path d="M17 9l5-3v12l-5-3z"/>'),
+  gear: _svg('<circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 7 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 2.6 15H2a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 4 7a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 9 2.6V2a2 2 0 1 1 4 0v.1A1.6 1.6 0 0 0 17 4a1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1A1.6 1.6 0 0 0 22 11h.1a2 2 0 1 1 0 4H22a1.6 1.6 0 0 0-1.5 1z"/>'),
+  doc: _svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>'),
+};
+$('#btn-plus').innerHTML = IC.plus; $('#btn-mic').innerHTML = IC.mic; $('#set-back').innerHTML = IC.back;
+$('.logo-sm').innerHTML = IC.octo; $('.ic-new').outerHTML = IC.newc; $('.ic-gear').outerHTML = IC.gear;
+
+/* ───── trạng thái ───── */
+const DEFAULTS = { profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 0, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
+const loadJSON = (n, d) => { try { const v = Host.read(n); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
+let settings = Object.assign({}, DEFAULTS, loadJSON('settings.json', {}));
+let index = loadJSON('chats.json', []);          // [{id,title,updated}]
+let chat = null;                                  // đoạn chat đang mở
+const runs = {};                                  // chatId -> {run, live, toolsRunning:Set, approval}
+const open = new Set();                           // tool row đang mở
+const boxOpen = new Set();                         // nhánh (bước / mục nén) đang mở — giữ qua các lần render
+const boxSeen = new Set();                         // nhánh đã gặp (để áp mặc định mở/đóng đúng 1 lần)
+let boxChat = null;                                // nhánh thuộc đoạn chat nào (đổi chat thì xoá)
+const inspAll = new Set();                         // mục Kiểm tra đang mở rộng (xem tất cả)
+const saveSettings = () => Host.write('settings.json', JSON.stringify(settings));
+
+/* ───── Kiểm tra (inspector): prompt gần nhất + sự kiện nén/lưu file — RIÊNG từng đoạn chat ───── */
+function inspOf(c) { return c._insp || (c._insp = { prompts: [], events: [] }); }
+function flattenPrompt(sys, ctx) {
+  const part = c => c.type === 'text' ? c.text
+    : c.type === 'tool_use' ? `→ gọi ${c.name}(${JSON.stringify(c.input || {})})`
+    : c.type === 'tool_result' ? '← kết quả: ' + (Array.isArray(c.content) ? c.content.map(x => x.type === 'image' ? '[ảnh]' : (x.text || '')).join(' ') : (c.content || ''))
+    : c.type === 'image' ? '[ảnh]' : `[${c.type}]`;
+  const msgs = (ctx || []).map(m => `[${m.role}]\n` + (m.content || []).map(part).join('\n')).join('\n\n');
+  return 'SYSTEM:\n' + sys + '\n\n====== HỘI THOẠI GỬI MODEL ======\n' + msgs;
+}
+function pushPrompt(c, sys, ctx, cfg) {
+  const d = inspOf(c);
+  const mc = (window.Agent && Agent.msgChars) ? Agent.msgChars : c2 => JSON.stringify(c2 || '').length;   // đếm ảnh nhẹ (không tính base64)
+  d.prompts.unshift({ t: Date.now(), model: cfg && cfg.model || '', chars: (sys || '').length + (ctx || []).reduce((a, m) => a + mc(m.content) + 20, 0), msgs: (ctx || []).length, text: flattenPrompt(sys, ctx) });
+  if (d.prompts.length > 5) d.prompts.length = 5;
+  if (c === chat && $('#inspectpage').classList.contains('on')) openInspect();
+}
+function pushEvent(c, kind, text, detail, body) {
+  const d = inspOf(c);
+  d.events.unshift({ t: Date.now(), kind, text, detail: detail || '', body: body || '' });
+  if (d.events.length > 60) d.events.length = 60;
+  if (kind !== 'recall' && kind !== 'stuck-detect' && kind !== 'memory') toast(text);   // báo tiến trình ngay (nhớ lại / phát hiện lặp / ghi nhớ thì chỉ ghi vào Kiểm tra, không toast)
+  if (c === chat && $('#inspectpage').classList.contains('on')) openInspect();
+}
+
+/* ───── nhật ký kiểm toán (ghi mọi hành động của agent, append-only) ───── */
+const AUDIT_FILE = 'audit.jsonl';
+function appendAudit(e) { if (settings.auditOff) return; try { Host.append(AUDIT_FILE, JSON.stringify(e) + '\n'); } catch (err) {} }
+function readAudit(maxBytes) {
+  const raw = (Host.tail ? Host.tail(AUDIT_FILE, maxBytes || 300000) : (Host.read(AUDIT_FILE) || '')) || '';
+  const out = [];
+  for (const ln of raw.split('\n')) { const s = ln.trim(); if (!s) continue; try { out.push(JSON.parse(s)); } catch (e) {} }
+  return out;
+}
+
+/* ───── mô hình đã lưu (hồ sơ) ───── */
+const newPid = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+const profiles = () => settings.profiles || (settings.profiles = []);
+const getActive = () => activeProfile(settings);
+const maskKey = k => !k ? '' : k.length <= 8 ? '••••' : k.slice(0, 4) + '…' + k.slice(-4);
+function autoName(p) {
+  const cm = CLAUDE_MODELS.find(m => m.id === p.model);
+  if (p.provider === 'anthropic') return 'Claude ' + (cm ? cm.name : (p.model || PROVIDERS.anthropic.model));
+  const P = PROVIDERS[p.provider] || PROVIDERS.custom;
+  return `${P.label.replace(/ \(.*\)$/, '')} · ${(p.model || P.model || '?').replace(/^.*\//, '')}`;
+}
+const profileName = p => (p.name || '').trim() || autoName(p);
+/** Thêm/sửa hồ sơ (dùng cả trong test). */
+function upsertProfile(p, activate) {
+  const ps = profiles(); p = Object.fromEntries(Object.entries(p || {}).filter(([, v]) => v !== undefined));
+  const i = p.id ? ps.findIndex(x => x.id === p.id) : -1;
+  if (i >= 0) p = ps[i] = Object.assign(ps[i], p);
+  else ps.push(p = Object.assign({ name: '', provider: 'anthropic', model: '', key: '', baseUrl: '', ctx: 0 }, p, { id: p.id || newPid() }));
+  if (activate || !settings.activeProfile || !ps.some(x => x.id === settings.activeProfile)) settings.activeProfile = p.id;
+  saveSettings(); updateComposer();
+  return p;
+}
+function deleteProfile(id) {
+  settings.profiles = profiles().filter(p => p.id !== id);
+  if (settings.activeProfile === id) settings.activeProfile = settings.profiles[0] ? settings.profiles[0].id : null;
+  saveSettings(); updateComposer();
+}
+function setActive(id) { settings.activeProfile = id; saveSettings(); updateComposer(); }
+/** Chuyển cấu hình cũ (mỗi provider một key) sang danh sách hồ sơ. */
+function migrateProfiles() {
+  if (settings.profilesV1) return;
+  const keys = settings.keys || {}, models = settings.models || {}, urls = settings.baseUrls || {}, ctx = settings.ctx || {};
+  const provs = [...new Set([...Object.keys(keys).filter(k => keys[k]), ...Object.keys(urls).filter(k => urls[k])])].filter(k => PROVIDERS[k]);
+  const moved = provs.map(pv => ({ id: newPid(), name: '', provider: pv, model: models[pv] || PROVIDERS[pv].model, key: keys[pv] || '', baseUrl: urls[pv] || '', ctx: +ctx[pv] || 0 }));
+  settings.profiles = [...(settings.profiles || []), ...moved];
+  if (!settings.activeProfile || !settings.profiles.some(p => p.id === settings.activeProfile)) {
+    const act = moved.find(p => p.provider === settings.provider) || settings.profiles[0];
+    settings.activeProfile = act ? act.id : null;
+  }
+  settings.profilesV1 = true;
+  saveSettings();
+}
+migrateProfiles();
+
+function newChat() { return { id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: '', created: Date.now(), updated: Date.now(), messages: [], cwd: null, allow: {}, views: {} }; }
+function saveChat(c) {
+  if (!c.messages.length) return;
+  c.updated = Date.now();
+  // Giữ dữ liệu Kiểm tra theo chat (cắt bớt text prompt cho đỡ nặng file)
+  const insp = c._insp ? { events: c._insp.events, prompts: (c._insp.prompts || []).map(p => p.text && p.text.length > 30000 ? Object.assign({}, p, { text: p.text.slice(0, 30000) + '\n…[đã cắt bớt khi lưu]' }) : p) } : undefined;
+  const lite = Object.assign({}, c, { _error: c._error || null, _ledger: undefined, _ledgerBuilt: undefined, _recall: undefined, _insp: insp, messages: c.messages.map(m => m.role !== 'user' ? m : Object.assign({}, m, {
+    content: m.content.map(b => b.type === 'tool_result' && Array.isArray(b.content) ? Object.assign({}, b, { content: b.content.map(x => x.type === 'image' ? { type: 'text', text: '[ảnh chụp màn hình]' } : x) }) : b) })) });
+  Host.write(`chats/${c.id}.json`, JSON.stringify(lite));
+  const prevPin = (index.find(x => x.id === c.id) || {}).pin;   // giữ trạng thái ghim khi chat được cập nhật
+  index = [{ id: c.id, title: c.title || 'Đoạn chat mới', updated: c.updated, pin: prevPin }, ...index.filter(x => x.id !== c.id)];
+  Host.write('chats.json', JSON.stringify(index));
+}
+function loadChat(id) { const c = loadJSON(`chats/${id}.json`, null); if (c) { c.allow = c.allow || {}; c.views = c.views || {}; } return c; }
+const R = () => chat && runs[chat.id];
+
+/* ───── markdown ───── */
+function md(src) {
+  const blocks = [];
+  src = String(src || '').replace(/```([\w+-]*)[^\n]*\n([\s\S]*?)(```|$)/g, (m, lang, code) => {
+    CODES.push(code);
+    blocks.push(`<div class="cb"><div class="cbh"><span class="grow">${esc(lang || 'code')}</span><button class="mini" data-copy="${CODES.length - 1}">Sao chép</button></div><pre><code>${esc(code.replace(/\n$/, ''))}</code></pre></div>`);
+    return `\u0000${blocks.length - 1}\u0000`;
+  });
+  const inline = s => esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<i>$2</i>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, '$1<a href="$2">$2</a>');
+  const out = []; let list = null, table = null, quote = null;
+  const flush = () => {
+    if (list) { out.push(`<${list.t}>${list.items.map(i => `<li>${i}</li>`).join('')}</${list.t}>`); list = null; }
+    if (table) { out.push('<table>' + table.map((r, i) => '<tr>' + r.map(c => i ? `<td>${inline(c)}</td>` : `<th>${inline(c)}</th>`).join('') + '</tr>').join('') + '</table>'); table = null; }
+    if (quote) { out.push(`<blockquote>${quote.map(inline).join('<br>')}</blockquote>`); quote = null; }
+  };
+  for (const line of src.split('\n')) {
+    let m;
+    if (/^\u0000\d+\u0000$/.test(line.trim())) { flush(); out.push(line.trim()); continue; }
+    if (/^\s*\|.*\|\s*$/.test(line)) { if (/^\s*\|[\s:|-]+\|\s*$/.test(line)) continue; if (list || quote) flush(); (table = table || []).push(line.trim().slice(1, -1).split('|').map(c => c.trim())); continue; }
+    if ((m = line.match(/^\s*>\s?(.*)/))) { if (list || table) flush(); (quote = quote || []).push(m[1]); continue; }
+    if ((m = line.match(/^\s*[-*•]\s+(.*)/))) { if (table || quote) flush(); if (!list || list.t !== 'ul') { flush(); list = { t: 'ul', items: [] }; } list.items.push(inline(m[1])); continue; }
+    if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) { if (table || quote) flush(); if (!list || list.t !== 'ol') { flush(); list = { t: 'ol', items: [] }; } list.items.push(inline(m[1])); continue; }
+    flush();
+    if ((m = line.match(/^(#{1,4})\s+(.*)/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); continue; }
+    if (/^\s*([-*_])\s*\1\s*\1[\s\1]*$/.test(line)) { out.push('<hr>'); continue; }
+    if (!line.trim()) continue;
+    out.push(`<p>${inline(line)}</p>`);
+  }
+  flush();
+  return out.join('').replace(/\u0000(\d+)\u0000/g, (m, i) => blocks[+i]);
+}
+
+/* ───── hiển thị công cụ ───── */
+function toolHead(name, input) {
+  const ct = !TOOL[name] && (settings.customTools || []).find(x => x.name === name);
+  const t = TOOL[name] || (ct ? { icon: '🧩', verb: name, label: i => { try { return (ct.params || []).map(p => i[p.name]).filter(v => v != null).join(' '); } catch (e) { return ''; } } } : { icon: '⚙️', verb: name, label: () => '' });
+  let lab = ''; try { lab = t.label(input || {}) || ''; } catch (e) {}
+  const verb = typeof t.verb === 'function' ? t.verb(input || {}) : t.verb;
+  return { icon: name === 'android_shell' && input && input.root ? '🛡' : t.icon, verb, lab };
+}
+// Tìm base64 ảnh của một tool_result (vd browser_screenshot) trong lịch sử — ảnh không lưu ở chat.views cho nhẹ
+function findToolImage(id) {
+  for (const m of chat.messages) {
+    if (!Array.isArray(m.content)) continue;
+    for (const b of m.content) {
+      if (b.type === 'tool_result' && b.tool_use_id === id && Array.isArray(b.content)) {
+        const im = b.content.find(x => x.type === 'image');
+        if (im && im.source) return im.source.data;
+      }
+    }
+  }
+  return null;
+}
+function toolBody(name, input, v, id) {
+  if (!v) return `<pre class="pv">${esc(JSON.stringify(input || {}, null, 2))}</pre>`;
+  if (v.denied) return `<div class="pv">Bạn đã từ chối.</div>`;
+  const view = v.view || {};
+  // Ảnh chụp màn hình: lấy base64 từ tool_result trong lịch sử → thumbnail nhỏ (bấm phóng to)
+  if (v.image && id) { const data = findToolImage(id); if (data) return `<div class="pv-img"><img class="zoomable" src="data:image/jpeg;base64,${data}"></div>${v.text ? `<div class="pv-cap">${esc(v.text)}</div>` : ''}`; }
+  if (view.kind === 'term') {
+    return `<pre class="term"><span class="d">${esc((view.cwd || '').replace(/^\/root/, '~'))}</span> <span class="c">${view.root ? '#' : '$'} ${esc(view.cmd)}</span>\n${esc(view.out)}${view.err ? `\n<span class="e">${esc(view.err)}</span>` : ''}${view.code ? `\n<span class="d">[exit ${view.code}]</span>` : ''}</pre>`;
+  }
+  if (view.kind === 'diff') return `<pre class="pv diff"><span class="d">${esc(view.path)}</span>\n<span class="del">${esc(view.old).split('\n').map(l => '- ' + l).join('\n')}</span><span class="add">${esc(view.new).split('\n').map(l => '+ ' + l).join('\n')}</span></pre>`;
+  if (view.kind === 'code') return `<pre class="pv">${esc(String(view.body || '').slice(0, 6000))}</pre>`;
+  if (view.kind === 'links') return `<div class="links">${view.items.map(x => `<a href="${esc(x.url)}">${esc(x.title)}<small>${esc(x.url)}</small></a>`).join('')}</div>`;
+  if (view.kind === 'page') return `<div class="links"><a href="${esc(view.url)}">${esc(view.title || view.url)}<small>${esc(view.url)}</small></a></div>`;
+  if (view.kind === 'image' && view.data) return `<div class="pv-img"><img class="zoomable" src="data:image/jpeg;base64,${view.data}" alt="ảnh chụp màn hình"></div>`;
+  return `<pre class="pv">${esc(v.text || '')}</pre>`;
+}
+function toolRow(b, st, mi) {
+  const h = toolHead(b.name, b.input), v = chat.views[b.id];
+  let status = '';
+  if (st.running) status = '<div class="spin"></div>';
+  else if (st.waiting) status = '<span class="errc">?</span>';
+  else if (v && v.denied) status = '<span class="errc">✕</span>';
+  else if (v) status = v.isError ? '<span class="errc">!</span>' : '<span class="okc">✓</span>';
+  else if (st.partial) status = '<div class="spin"></div>';
+  const isOpen = open.has(b.id);
+  const reason = b.input && typeof b.input.reason === 'string' ? b.input.reason.trim() : '';
+  const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
+  return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${h.icon}</span><span class="tl"><b>${esc(h.verb)}</b> <code>${esc(String(h.lab).slice(0, 120))}</code></span><span class="ts">${status}</span>${IC.chev}</button>
+    <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div></span>`;
+}
+
+/* ───── vẽ đoạn chat ───── */
+const greet = () => { const h = new Date().getHours(); return h < 11 ? 'Chào buổi sáng' : h < 14 ? 'Chào buổi trưa' : h < 18 ? 'Chào buổi chiều' : 'Chào buổi tối'; };
+const SUGS = [
+  ['🐍', 'Cài Python rồi viết script liệt kê 10 file lớn nhất trong /sdcard/Download'],
+  ['📰', 'Tìm 5 tin công nghệ nổi bật hôm nay, kèm nguồn'],
+  ['🌦', 'Mở trang thời tiết Hà Nội trong trình duyệt và tóm tắt dự báo'],
+  ['📱', 'Kiểm tra thông tin máy: CPU, RAM, dung lượng trống'],
+];
+function helloHTML() {
+  const cfg = apiCfg(settings), lx = Host.linux();
+  const needKey = cfg.wire === 'none' || (cfg.wire === 'anthropic' ? !cfg.key : (!cfg.base || (!cfg.key && !['ollama', 'custom'].includes(cfg.provider))));
+  const needLx = !lx.installed;
+  return `<div class="hello"><div class="logo">${IC.octo}</div><h1>${greet()}${settings.name ? ', ' + esc(settings.name) : ''}</h1>
+    ${needKey ? `<div class="card"><h4>Kết nối mô hình AI</h4><p>Thêm một mô hình (Claude, OpenAI, Gemini, DeepSeek, máy chủ riêng…) để Octopus suy nghĩ và hành động.</p><button class="btn pri" data-act="add-model">＋ Thêm mô hình</button></div>` : ''}
+    ${needLx ? `<div class="card"><h4>Cài Linux tích hợp</h4><p>Terminal của agent chạy ngay trong app (Alpine Linux, ~10 MB tải về một lần). Không cần Termux.</p>${linuxInstallHTML()}</div>` : ''}
+    <div class="sugs">${SUGS.map(([i, t]) => `<button class="sug" data-sug="${esc(t)}"><span>${i}</span>${esc(t)}</button>`).join('')}</div></div>`;
+}
+
+function render() {
+  const th = $('#thread');
+  try {
+  const r = R();
+  $('#chat-title').textContent = chat && chat.title ? chat.title : 'Octopus';
+  if (!chat || (!chat.messages.length && !r)) { th.innerHTML = helloHTML(); updateComposer(); return; }
+  const stick = nearBottom();
+  CODES = [];
+  if (boxChat !== chat.id) { boxChat = chat.id; boxOpen.clear(); boxSeen.clear(); }
+  const parts = [];
+  if (chat.plan && chat.plan.steps && chat.plan.steps.length) parts.push(planHTML(chat.plan));
+  const msgs = chat.messages.filter(m => !m.hidden);   // tin tự-kiểm-tra: mô hình thấy, người dùng không
+  const numbered = chat.messages.filter(m => !m.summary);   // để lấy lại tin gốc đã nén theo số #
+  // render một dãy tin (user/assistant) — phẳng; dùng cho cả thread và phần tin gốc trong mục nén
+  const renderSeq = (list, tail) => {
+    const out = []; let j = 0;
+    while (j < list.length) {
+      const mm = list[j];
+      if (mm.role === 'user') {
+        const texts = mm.content.filter(b => b.type === 'text');
+        if (mm.direct) out.push(directHTML(mm));
+        else if (texts.length) { const imgs = mm.content.filter(b => b.type === 'image'); if (imgs.length) out.push(`<div class="u-imgs">${imgs.map(b => `<img class="zoomable" src="data:${b.source.media_type};base64,${b.source.data}">`).join('')}</div>`); out.push(`<div class="u"><div class="b" data-ui="${chat.messages.indexOf(mm)}">${fmtUserText(texts.map(b => b.text).join('\n'))}</div></div>`); }
+        j++; continue;
+      }
+      const turn = [];
+      while (j < list.length && (list[j].role === 'assistant' || (list[j].role === 'user' && list[j].content.every(b => b.type === 'tool_result')))) {
+        if (list[j].role === 'assistant') { const mi = chat.messages.indexOf(list[j]); for (const b of list[j].content) turn.push({ b, mi }); }   // kèm chỉ số tin cho TỪNG block (để nhấn-giữ từng dòng)
+        j++;
+      }
+      out.push(turnHTML(turn, tail && j >= list.length));
+    }
+    return out.join('');
+  };
+  let k = 0;
+  while (k < msgs.length) {
+    const m = msgs[k];
+    if (m.summary) {   // nhánh nén: tin gốc THU GỌN bên trong, bấm để mở lại
+      if (!m.pin) {
+        const sumText = m.content.map(b => b.text || '').join('\n').replace(/^\[TÓM TẮT[^\]]*\]\n?/, '');
+        const head = m.from ? `Đã nén tin nhắn #${m.from}–#${m.to}${(m.level || 1) > 1 ? ` · gộp cấp ${m.level}` : ''} — bấm để mở lại tin gốc` : 'Tóm tắt các lượt cũ';
+        const seg = m.from ? numbered.slice(m.from - 1, m.to).filter(x => !x.hidden) : [];
+        const bid = 'note:' + (m.from || 0) + '-' + (m.to || 0) + '-' + (m.level || 1);
+        const innerId = bid + ':orig';
+        const foldedHTML = seg.length ? `<details class="folded-orig"${boxState(innerId, false)}><summary data-box="${esc(innerId)}">📂 ${seg.length} tin gốc (bấm xem)</summary>${renderSeq(seg, false)}</details>` : '';
+        parts.push(`<details class="note compact"${boxState(bid, false)}><summary data-box="${esc(bid)}"><span>🗜</span> ${esc(head)}</summary><div class="note-sum">${esc(sumText)}</div>${foldedHTML}</details>`);
+      }
+      k++; continue;
+    }
+    if (m.folded) { k++; continue; }   // tin đã nén: hiện trong nhánh nén ở trên, không lặp lại
+    const run = [];
+    while (k < msgs.length && !msgs[k].summary && !msgs[k].folded) { run.push(msgs[k]); k++; }
+    parts.push(renderSeq(run, k >= msgs.length));
+  }
+  _codesBase = CODES.length;   // mốc CODES của phần tin ĐÃ XONG, để patchLive cắt về đúng mốc này mỗi nhịp stream
+  if (r) parts.push(`<div id="live">${liveHTML(r)}</div>`);   // phần ĐANG VIẾT gói riêng → stream chỉ cập nhật khối này, không dựng lại cả thread
+  if (chat._error && !r) parts.push(`<div class="card err"><h4>Có lỗi xảy ra</h4><p>${esc(chat._error)}</p><div class="btns"><button class="btn pri" data-act="resume">Thử lại</button><button class="btn ghost" data-act="settings">Cài đặt</button></div></div>`);
+  th.innerHTML = parts.join('');
+  if (stick) scrollBottom();
+  updateComposer();
+  } catch (e) { if (th) th.innerHTML = '<div style="padding:18px;color:#b00020;font:13px/1.5 monospace;white-space:pre-wrap">Lỗi hiển thị (gửi ảnh này cho dev):\n' + esc(String((e && e.stack) || (e && e.message) || e)) + '</div>'; }
+}
+// Trạng thái mở/đóng của một nhánh (mục nén / tin gốc), giữ qua các lần render. defOpen = mặc định mở lần đầu gặp.
+function boxState(id, defOpen) {
+  if (!boxSeen.has(id)) { boxSeen.add(id); if (defOpen) boxOpen.add(id); }
+  return boxOpen.has(id) ? ' open' : '';
+}
+function turnHTML(items, isLast, live) {
+  const r = R(); let html = '', group = [];
+  const flushG = () => { if (group.length) { html += `<div class="tg">${group.join('')}</div>`; group = []; } };
+  for (const it of items) {
+    const b = it.b || it, mi = it.mi;   // it: {b,mi} (từ lịch sử) hoặc block thô (lượt đang chạy)
+    const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
+    if (b.type === 'text' && b.text) { flushG(); html += `<div class="a"${miA}>${md(b.text)}</div>`; }
+    else if (b.type === 'tool_use') group.push(toolRow(b, { running: r && r.toolsRunning.has(b.id), waiting: r && r.approval && r.approval.id === b.id, partial: live }, mi));
+  }
+  flushG();
+  if (isLast && !live && !R()) {
+    html += `<div class="acts"><button data-act="copy" aria-label="Sao chép">${IC.copy}</button><button data-act="retry" aria-label="Thử lại">${IC.retry}</button></div>`;
+  }
+  return html;
+}
+function directHTML(m) {
+  const v = m.view || {};
+  return `<div class="direct"><div class="u"><div class="b">${esc(m.content[0].text.split('\n')[0])}</div></div>
+    <pre class="term"><span class="c">$ ${esc(v.cmd || '')}</span>\n${esc(v.out || '')}${v.err ? `\n<span class="e">${esc(v.err)}</span>` : ''}${v.code ? `\n<span class="d">[exit ${v.code}]</span>` : ''}${v.pending ? '\n<span class="d">đang chạy…</span>' : ''}</pre></div>`;
+}
+function approvalHTML(ap) {
+  const t = TOOL[ap.tool.name], i = ap.input;
+  if (t.name === 'android_shell' && i.root) {
+    return `<div class="card ask root"><h4>⚠️ Cho phép Octopus chạy lệnh với QUYỀN ROOT?</h4><p>Lệnh root có toàn quyền với hệ thống và dữ liệu của mọi app trên máy.</p><div class="cmd"><pre class="term"><span class="c">#</span> ${esc(i.command)}</pre></div>
+    <div class="btns"><button class="btn pri" data-ap="once">Cho phép lần này</button><button class="btn" data-ap="always">Luôn cho phép root trong đoạn chat</button><button class="btn ghost" data-ap="deny">Từ chối</button></div></div>`;
+  }
+  const q = { android_shell: 'chạy lệnh trong shell Android', bash: 'chạy lệnh này', write_file: `ghi file ${esc(i.path)}`, edit_file: `sửa file ${esc(i.path)}`, browser_eval: 'chạy JavaScript trong trang' }[t.name] || t.verb;
+  const preview = t.name === 'bash' ? `<pre class="term"><span class="c">$</span> ${esc(i.command)}</pre>`
+    : t.name === 'android_shell' ? `<pre class="term"><span class="c">$</span> ${esc(i.command)}</pre>`
+    : t.name === 'write_file' ? `<pre class="pv">${esc(String(i.content || '').slice(0, 1500))}</pre>`
+    : t.name === 'edit_file' ? `<pre class="pv diff"><span class="del">${esc(i.old_str).split('\n').map(l => '- ' + l).join('\n')}</span><span class="add">${esc(i.new_str).split('\n').map(l => '+ ' + l).join('\n')}</span></pre>`
+    : `<pre class="pv">${esc(i.script || JSON.stringify(i, null, 2))}</pre>`;
+  return `<div class="card ask"><h4>Cho phép Octopus ${q}?</h4><div class="cmd">${preview}</div>
+    <div class="btns"><button class="btn pri" data-ap="once">Cho phép</button><button class="btn" data-ap="always">Luôn cho phép trong đoạn chat</button><button class="btn ghost" data-ap="deny">Từ chối</button></div></div>`;
+}
+function planHTML(p) {
+  const done = p.steps.filter(s => s.done).length;
+  const open = boxState('plan', true);   // mặc định mở; bấm tiêu đề để thu nhỏ (giữ qua render)
+  const pct = p.steps.length ? Math.round(done / p.steps.length * 100) : 0;
+  const steps = p.steps.map(s => `<div class="pstep ${s.done ? 'done' : ''}"><span class="pb">${s.done ? '✓' : '○'}</span><span class="pt">${esc(s.text)}${s.note ? ` <i>— ${esc(s.note)}</i>` : ''}</span></div>`).join('');
+  return `<div class="plan${open ? '' : ' collapsed'}${done === p.steps.length ? ' alldone' : ''}"><div class="ph" data-box="plan"><span class="picon">🗂</span><b>${esc(p.title || 'Kế hoạch')}</b><span class="pc">${done}/${p.steps.length}</span><span class="pchev">${open ? '▾' : '▸'}</span></div><div class="pbar"><i style="width:${pct}%"></i></div><div class="psteps">${steps}</div></div>`;
+}
+function askHTML(a) {
+  const s = a.spec;
+  if (s.type === 'choice' && s.options && s.options.length) {
+    return `<div class="card ask qa"><div class="ic">💬</div><h4>${esc(s.question)}</h4>
+      <div class="btns col">${s.options.map((o, k) => `<button class="btn ${k === 0 ? 'pri' : ''}" data-ask-opt="${k}">${esc(o)}</button>`).join('')}</div></div>`;
+  }
+  const pw = s.type === 'password';
+  return `<div class="card ask qa"><div class="ic">${pw ? '🔒' : '💬'}</div><h4>${esc(s.question)}</h4>
+    ${pw ? '<p class="hint">Chỉ lưu trên máy bạn, Octopus điền thẳng vào trang — không gửi cho mô hình, không lưu lại.</p>' : ''}
+    <div class="askrow"><input id="ask-in" type="${pw ? 'password' : 'text'}" autocomplete="off" autocapitalize="off" placeholder="${esc(s.placeholder || (pw ? 'Nhập…' : 'Trả lời…'))}">
+      ${pw ? '<button class="ib" id="ask-eye" type="button">Hiện</button>' : ''}</div>
+    <div class="btns"><button class="btn pri" data-ask-send>Gửi</button><button class="btn ghost" data-ask-skip>Bỏ qua</button></div></div>`;
+}
+const sc = $('#scroll');
+const nearBottom = () => sc.scrollHeight - sc.scrollTop - sc.clientHeight < 140;
+const scrollBottom = () => { sc.scrollTop = sc.scrollHeight; };
+let rafPending = false;
+function renderSoon() { if (rafPending) return; rafPending = true; requestAnimationFrame(() => { rafPending = false; render(); syncOverlay(); }); }
+
+// HTML của phần ĐANG VIẾT (live): tách riêng để vừa dùng trong render() vừa dùng để cập nhật nhanh khi stream.
+function liveHTML(r) {
+  if (!r) return '';
+  const out = [];
+  if (r.live && r.live.length) out.push(turnHTML(r.live, false, true));
+  if (r.ask) out.push(askHTML(r.ask));
+  else if (r.approval) out.push(approvalHTML(r.approval));
+  else if (!r.toolsRunning.size && !(r.live && r.live.some(b => b.type === 'text' && b.text))) out.push(`<div class="thinking">${IC.spark}<span>${r.retryMsg ? esc(r.retryMsg) : r.live ? 'Đang viết…' : 'Đang suy nghĩ…'}</span></div>`);
+  return out.join('');
+}
+// Khi stream: CHỈ cập nhật khối #live, giữ nguyên DOM các tin đã xong → cuộn mượt + nhấn-giữ không bị nuốt.
+function patchLive() {
+  const r = R(), el = document.getElementById('live');
+  if (!el || !r) { render(); return; }   // chưa có khối live (nhịp đầu) → dựng đầy đủ một lần
+  const stick = nearBottom();
+  CODES.length = _codesBase;   // cắt CODES về mốc tin đã xong, tránh phình và lệch chỉ số
+  el.innerHTML = liveHTML(r);
+  syncOverlay();
+  if (stick) scrollBottom();
+}
+let patchPending = false;
+function patchLiveSoon() { if (patchPending || rafPending) return; patchPending = true; requestAnimationFrame(() => { patchPending = false; patchLive(); }); }
+
+/* ───── cửa sổ nổi khi điều khiển máy (Octopus chạy nền) ───── */
+window.__stopRun = () => { Object.values(runs).forEach(r => { try { r.run.stop(); } catch (e) {} }); };
+// ── Điều khiển từ BONG BÓNG NỔI (chat/chọn/tạo phiên ngay trên bong bóng) ──
+window.__ovSend = text => { try { send(String(text == null ? '' : text)); } catch (e) {} };
+window.__ovNewSession = () => { try { if (R()) return false; chat = newChat(); render(); renderDrawer(); syncOverlay(); return true; } catch (e) { return false; } };
+window.__ovSwitch = id => { try { if (R()) return false; const c = (chat && chat.id === id) ? chat : loadChat(id); if (!c) return false; chat = c; render(); renderDrawer(); syncOverlay(); return true; } catch (e) { return false; } };
+window.__ovSessions = () => { try { const list = (index || []).slice().sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 10); return JSON.stringify(list.map(x => ({ id: x.id, title: (x.title || '(không tên)').slice(0, 40), active: !!(chat && chat.id === x.id), running: !!runs[x.id] }))); } catch (e) { return '[]'; } };
+function runStatus() {
+  const r = R(); if (!r) return 'Đang làm việc…';
+  let s = '';
+  const live = r.live || [];
+  const tu = [...live].reverse().find(b => b.type === 'tool_use');
+  if (tu) { const t = TOOL[tu.name] || { verb: tu.name }; let lb = ''; try { lb = t.label ? t.label(tu.input || {}) : ''; } catch (e) {} s = (t.verb || tu.name) + (lb ? ' ' + lb : ''); }
+  else { const tx = [...live].reverse().find(b => b.type === 'text' && b.text); if (tx) s = tx.text.replace(/[#*_`>|]/g, '').trim().slice(0, 60); }
+  if (!s) s = r.toolsRunning.size ? 'Đang chạy…' : 'Đang suy nghĩ…';
+  if (chat && chat.plan && chat.plan.steps && chat.plan.steps.length) s += ` (${chat.plan.steps.filter(x => x.done).length}/${chat.plan.steps.length})`;
+  return s.slice(0, 120);
+}
+function overlayResText(c) {   // nội dung kết quả công cụ (chuỗi hoặc mảng khối)
+  if (Array.isArray(c)) return c.map(x => x && (x.text || (x.type === 'image' ? '[ảnh]' : ''))).filter(Boolean).join(' ');
+  return String(c || '');
+}
+function overlayPayload(active) {
+  // Mỗi BƯỚC là MỘT khối: mô tả (lý do) + lệnh đi LIỀN NHAU, để không bao giờ thấy cái có mô tả mà thiếu lệnh (hay ngược lại)
+  const out = [];
+  const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
+  const emit = (blocks) => {
+    for (const b of blocks) {
+      if (b.type === 'text' && b.text && b.text.trim()) { const t = clip(b.text.replace(/[#*_`>|]/g, ''), 170); if (t) out.push(t); }   // mô tả/câu trả lời dạng text (chỉ chữ)
+      else if (b.type === 'tool_use') {
+        const reason = b.input && typeof b.input.reason === 'string' ? clip(b.input.reason, 110) : '';   // MÔ TẢ = lý do của lệnh (chỉ chữ, không icon)
+        const h = toolHead(b.name, b.input);
+        const cmd = (h.icon ? h.icon + ' ' : '') + (h.verb || b.name) + (h.lab ? ' ' + clip(h.lab, 80) : '');   // LỆNH = icon thật + việc + tham số
+        out.push((reason ? reason + '\n' : '') + cmd);   // GỘP: mô tả (chữ) + lệnh trong cùng một khối
+      }
+    }
+  };
+  if (chat && chat.messages) for (const m of chat.messages.slice(-10)) {
+    if (!m || m.hidden || m.summary || m.folded) continue;
+    if (m.role === 'user') {
+      const txt = (m.content || []).filter(b => b.type === 'text').map(b => b.text).join(' ').trim();
+      if (txt) out.push('🧑 ' + clip(txt, 170));   // tin người dùng
+    } else emit(m.content || []);
+  }
+  const r = R(); if (r && r.live && r.live.length) emit(r.live);   // lượt ĐANG chạy để hiện ngay
+  return JSON.stringify({ status: active ? runStatus() : '', running: active, always: !!settings.bubbleAlways, msgs: out.slice(-8) });
+}
+function syncOverlay() {
+  try { Host.call('bubbleAlways', !!settings.bubbleAlways); } catch (e) {}   // để native tự nhớ (hiện bong bóng rảnh kể cả khi JS bị treo lúc chạy nền)
+  try {
+    const active = Object.keys(runs).length > 0;
+    const show = document.hidden && (active || !!settings.bubbleAlways);
+    Host.call('overlay', show, overlayPayload(active));
+    Host.call('progress', (document.hidden && active) ? runStatus() : '', document.hidden && active);   // thông báo tiến độ khi ở ngoài app
+  } catch (e) {}
+}
+try { Host.call('bubbleAlways', !!settings.bubbleAlways); } catch (e) {}   // đẩy cờ ngay khi nạp app
+// KHÔNG tự xin quyền chụp lúc mở app — chỉ xin khi người dùng tự bật công tắc.
+// Native kéo trực tiếp qua đây (không phụ thuộc timer JS vốn bị bóp khi chạy nền) — luôn trả tin MỚI NHẤT
+window.__ovPayload = () => { try { return overlayPayload(Object.keys(runs).length > 0); } catch (e) { return ''; } };
+
+/* ───── chạy agent ───── */
+// Thanh nhắc + bảng điều khiển điện thoại: bật/tắt tính năng, xem trạng thái, cấp lại quyền — một chỗ.
+let _ctlBannerHidden = false;
+function _ctlSvcOn() { try { return !!(Host.a11y && Host.a11y.on()); } catch (e) { return false; } }
+function _ctlCapOk() { try { return !!(Host.capStatus && Host.capStatus()); } catch (e) { return false; } }
+function updateCtlBanner() {
+  const el = document.getElementById('ctl-banner'); if (!el) return;
+  const anyFeature = !!settings.a11yControl || !!settings.screenCap;
+  if (!anyFeature) { el.className = ''; el.style.display = 'none'; el.innerHTML = ''; return; }   // không bật tính năng nào → ẩn hẳn
+  // LUÔN là dải nhỏ trung tính — không đỏ, không chữ "cần bật". Bấm vào mở bảng điều khiển.
+  el.className = 'slim'; el.style.display = 'flex';
+  el.innerHTML = '<button class="cb-strip" id="cb-open">📱 Điều khiển điện thoại ▸</button>';
+  const o = document.getElementById('cb-open'); if (o) o.onclick = openCtlMenu;
+}
+// Bảng điều khiển điện thoại (kiểm tra trạng thái + bật/tắt + cấp lại quyền)
+function openCtlMenu() {
+  const svcOn = _ctlSvcOn(), capOk = _ctlCapOk();
+  const row = (label, sub, on, key) => `<div class="ctl-row"><div class="ctl-l"><b>${label}</b><small>${sub}</small></div><div class="sw ${on ? 'on' : ''}" data-ctl="${key}"></div></div>`;
+  sheet(`<h3>📱 Điều khiển điện thoại</h3>
+    ${row('Điều khiển bằng Trợ năng', settings.a11yControl ? (svcOn ? '✓ Dịch vụ hệ thống đang BẬT' : '⚠ Chưa bật dịch vụ Octopus trong Cài đặt Trợ năng') : 'Đang tắt', settings.a11yControl, 'a11y')}
+    ${settings.a11yControl && !svcOn ? '<button class="btn" data-ctl="a11yopen" style="width:100%;margin:2px 0 8px">⚙ Mở Cài đặt Trợ năng của hệ thống</button>' : ''}
+    ${row('Chụp màn hình (phụ trợ)', settings.screenCap ? (capOk ? '✓ Đã cấp quyền' : '⚠ Chưa cấp (Android xoá mỗi lần đóng app)') : (settings.a11yControl ? 'Đang tắt' : 'Bật Trợ năng trước'), settings.a11yControl && settings.screenCap, 'cap')}
+    ${settings.screenCap && !capOk ? '<button class="btn" data-ctl="capgrant" style="width:100%;margin:2px 0 8px">📸 Cấp quyền chụp ngay</button>' : ''}
+    ${row('Luôn hiện bong bóng nổi', settings.bubbleAlways ? 'Đang bật' : 'Đang tắt', settings.bubbleAlways, 'bubble')}`);
+  const sh = $('#sheet');
+  sh.querySelectorAll('[data-ctl]').forEach(elm => elm.onclick = () => {
+    const k = elm.getAttribute('data-ctl');
+    if (k === 'a11y') { settings.a11yControl = !settings.a11yControl; if (!settings.a11yControl) { settings.screenCap = false; try { Host.capRevoke(); } catch (e) {} } saveSettings(); }   // chỉ bật cờ; bấm “Mở Cài đặt Trợ năng” khi cần
+    else if (k === 'cap') { if (!settings.a11yControl) return toast('Bật “Điều khiển bằng Trợ năng” trước'); settings.screenCap = !settings.screenCap; saveSettings(); if (!settings.screenCap) { try { Host.capRevoke(); } catch (e) {} } }   // chỉ bật cờ; bấm “Cấp quyền chụp” khi cần
+    else if (k === 'bubble') { if (!settings.bubbleAlways && !Host.call('canOverlay')) { Host.call('requestOverlay'); return toast('Bật “Hiển thị trên ứng dụng khác” trước'); } settings.bubbleAlways = !settings.bubbleAlways; saveSettings(); try { syncOverlay(); } catch (e) {} }
+    else if (k === 'a11yopen') { try { Host.a11y.open(); } catch (e) {} return; }
+    else if (k === 'capgrant') { try { Host.capRequest(); } catch (e) {} return; }
+    setTimeout(openCtlMenu, 60); updateCtlBanner();   // vẽ lại bảng cho cập nhật trạng thái
+  });
+}
+try { updateCtlBanner(); } catch (e) {}
+setInterval(() => { try { if (!document.hidden) updateCtlBanner(); } catch (e) {} }, 2500);
+
+let _ovTimer = null;
+function startOverlayTimer() { if (_ovTimer) return; _ovTimer = setInterval(() => { try { syncOverlay(); } catch (e) {} }, 800); }   // cập nhật overlay cả khi app chạy nền (rAF bị dừng, nhưng setInterval vẫn chạy)
+function stopOverlayTimer() { if (_ovTimer) { clearInterval(_ovTimer); _ovTimer = null; } }
+async function runAgent(c) {
+  const st = runs[c.id] = { live: null, toolsRunning: new Set(), approval: null };
+  startOverlayTimer();
+  c._error = null;
+  const refresh = () => { if (chat === c) renderSoon(); renderDrawer(); };
+  st.run = new AgentRun(c, settings, {
+    onStream: b => { st.live = b ? b.map(x => Object.assign({}, x)) : null; if (chat === c) patchLiveSoon(); renderDrawer(); },   // stream: chỉ vá khối #live, không dựng lại cả thread
+    onRetry: msg => { st.retryMsg = msg; refresh(); },
+    onPrompt: (sys, ctx, cfg) => pushPrompt(c, sys, ctx, cfg),
+    onDebug: (kind, text, detail, body) => pushEvent(c, kind, text, detail, body),
+    notify: (a, b) => { if (b === undefined) toast(a); else { try { Host.call('notify', a, b); } catch (e) {} } },   // 1 tham số = toast trong app; 2 tham số = thông báo hệ thống
+    onChange: () => { saveChat(c); refresh(); },
+    saveSettings: () => { saveSettings(); refresh(); },
+    audit: appendAudit,
+    chatList: () => index.slice(0, 60),                       // cho history_search scope="all"
+    loadChat: id => (chat && chat.id === id) ? chat : loadChat(id),
+    ledger: (chatId, n) => { try { return readAudit(120000).filter(e => e.chat === chatId).slice(-(n || 15)); } catch (e) { return []; } },
+    onToolStart: id => { st.toolsRunning.add(id); refresh(); },
+    onToolEnd: id => { st.toolsRunning.delete(id); saveChat(c); refresh(); },
+    approve: (tool, input, id) => new Promise(res => { st.approval = { tool, input, id, res }; refresh(); if (chat === c) setTimeout(scrollBottom, 30); }),
+    ask: (spec, id) => new Promise(res => { st.ask = { spec, id, res }; refresh(); if (chat === c) setTimeout(() => { scrollBottom(); const el = document.getElementById('ask-in'); if (el) el.focus(); }, 40); }),
+    cancelApproval: () => {
+      if (st.approval) { const f = st.approval.res; st.approval = null; f('deny'); }
+      if (st.ask) { const f = st.ask.res; st.ask = null; f(null); }
+    },
+  });
+  refresh();
+  Host.call('keepAwake', true);
+  try { await st.run.start(); }
+  catch (e) { if (!e.aborted) c._error = e.message || String(e); }
+  finally {
+    delete runs[c.id];
+    if (!Object.keys(runs).length) { Host.call('keepAwake', false); stopOverlayTimer(); }
+    saveChat(c); refresh();
+    syncOverlay();
+    // app đang ẩn/màn hình tắt → báo cho người dùng biết lượt đã xong (nhiệm vụ dài)
+    const last = c.messages[c.messages.length - 1];
+    const doneTxt = c._error ? 'Gặp lỗi: ' + c._error : (last && last.role === 'assistant' ? last.content.filter(b => b.type === 'text').map(b => b.text).join(' ').replace(/[#*_`>|]/g, '').slice(0, 140) : 'Đã xong lượt làm việc.');
+    if (document.hidden) { try { Host.call('notify', 'Octopus đã xong', doneTxt || 'Đã xong lượt làm việc.'); } catch (e) {} }
+    // chạy NỀN (phiên khác đang xem, hoặc việc hẹn giờ) chạy xong → báo ngay trong app để biết
+    else if (chat !== c) { toast((c._error ? '⚠ ' : '✓ ') + 'Xong: ' + (c.title || 'việc nền')); if (c.fromSchedule) { try { Host.call('notify', '✓ ' + (c.title || 'Việc hẹn giờ') + ' xong', doneTxt); } catch (e) {} } }
+    if (settings.voice && chat === c && !c._error) {
+      const last = c.messages[c.messages.length - 1];
+      if (last && last.role === 'assistant') Host.call('speak', last.content.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>|]/g, ''));
+    }
+  }
+}
+async function send(text) {
+  text = (text || '').trim(); if (!text && !pendingAtt.length) return;
+  if (!chat) chat = newChat();
+  if (R()) return toast('Octopus đang làm việc — bấm ■ để dừng trước.');
+  const c = chat;
+  // "Chỉnh sửa" một tin cũ: cắt bỏ tin đó và mọi tin sau, rồi gửi lại bản mới như một lượt mới
+  if (editRef) { if (editRef.id === c.id && editRef.idx != null) { c.messages.length = Math.min(editRef.idx, c.messages.length); cleanTruncated(c); } editRef = null; }   // sửa tin: cắt rồi DỌN SẠCH mọi thứ phía sau (kế hoạch/tóm tắt/cache)
+  if (!c.title) c.title = text.replace(/^!/, '$ ').replace(/\s+/g, ' ').slice(0, 48);
+  if (text.startsWith('!')) {         // chạy lệnh trực tiếp trong Linux tích hợp, không qua mô hình
+    const cmd = text.slice(1).trim();
+    const m = { role: 'user', direct: true, content: [{ type: 'text', text: `[Người dùng tự chạy trong terminal] $ ${cmd}` }], view: { cmd, pending: true }, ts: Date.now() };
+    c.messages.push(m); saveChat(c); render(); scrollBottom();
+    try { const r = await directBash(c, cmd); m.view = r.view; m.content[0].text += '\n' + r.text; }
+    catch (e) { m.view = { cmd, err: e.message, code: 1 }; m.content[0].text += '\nLỗi: ' + e.message; }
+    saveChat(c); render(); scrollBottom(); return;
+  }
+  // người dùng gõ thẳng tên một công cụ tự tạo (vd "thoi_tiet Hanoi") → chạy công cụ đó, không qua mô hình
+  const w0 = text.split(/\s+/)[0];
+  const ct = (settings.customTools || []).find(t => t.name === w0);
+  if (ct) {
+    const rest = text.slice(w0.length).trim(), ps = ct.params || [], args = {};
+    if (ps.length === 1) args[ps[0].name] = rest;
+    else { const ws = text.split(/\s+/).slice(1); ps.forEach((p, i) => { args[p.name] = ws[i] || ''; }); }
+    c.messages.push({ role: 'user', content: [{ type: 'text', text }], ts: Date.now() });
+    const m = { role: 'assistant', content: [{ type: 'text', text: '' }], view: { cmd: '🧩 ' + text, pending: true }, ts: Date.now() };
+    c.messages.push(m); saveChat(c); render(); scrollBottom();
+    try { const def = Agent.customToolDefs(settings).find(x => x.name === ct.name); const r = await def.run(c, args); m.content[0].text = r.text || '(không có kết quả)'; m.view = { cmd: '🧩 ' + text, out: r.text || '', code: r.isError ? 1 : 0 }; }
+    catch (e) { m.content[0].text = 'Lỗi: ' + e.message; m.view = { cmd: '🧩 ' + text, err: e.message, code: 1 }; }
+    saveChat(c); render(); scrollBottom(); return;
+  }
+  const atts = pendingAtt; pendingAtt = []; renderAtt();
+  const imgs = atts.filter(a => a.kind === 'image');
+  // Người dùng CHỦ ĐỘNG úp ảnh mới → xoá cờ "không xem được ảnh" đã tự học (có thể do 1 lỗi screenshot cũ làm kẹt cả đoạn chat),
+  // cho model (có thể có thị giác thật) thử lại. Nếu thật sự 500 thì nó tự học lại ngay. Công tắc noVision do người dùng bật thì vẫn giữ.
+  if (imgs.length && c._noImg) c._noImg = false;
+  const ocrText = [];
+  // Model không xem được ảnh (công tắc hồ sơ "noVision", hoặc đã học qua lỗi 500 trong phiên) → TỰ OCR đọc chữ, KHÔNG hỏi → model khỏi bịa.
+  const blindModel = !!((getActive() || {}).noVision) || !!c._noImg;
+  if (imgs.length && blindModel) {
+    toast('Model không xem được ảnh — đang OCR đọc chữ trong ảnh…');
+    for (const a of imgs) { const t = a.path ? await ocrImage(a.path) : ''; ocrText.push(`[Chữ OCR từ ảnh ${a.name}]:\n${t || '(không đọc được chữ)'}`); }
+    // GIỮ ảnh lại để người dùng vẫn thấy ảnh mình gửi trong khung chat; toOpenAI (stripImages) tự bỏ ảnh khỏi payload gửi model, chỉ còn chữ OCR.
+  }
+  // Đường dẫn đính kèm (hiện thành chip trong bong bóng): TỆP và ẢNH đều ghi MỘT LẦN ngay trong tin của người dùng.
+  // Nhờ vậy model luôn biết ảnh nằm ở đâu để gọi view_image lại khi cần, mà KHÔNG phải chèn ghi chú lặp ở mỗi lượt.
+  const notes = [];
+  for (const a of atts) {
+    if (!a.path) continue;
+    notes.push(a.kind === 'file' ? `[Đã tải lên tệp: ${a.path}]` : `[Ảnh đã lưu: ${a.path}]`);
+  }
+  const fullText = [text, ...notes, ...ocrText].filter(Boolean).join('\n') || (imgs.length ? 'Xem ảnh đính kèm.' : '(đính kèm)');
+  const content = [{ type: 'text', text: fullText }];
+  for (const a of imgs) content.push({ type: 'image', source: { type: 'base64', media_type: a.mime, data: a.data } });   // đường dẫn ảnh đã nằm trong text ([Ảnh đã lưu: …]); không nhét vào image block (Anthropic API từ chối trường lạ)
+  c.messages.push({ role: 'user', content, ts: Date.now() });
+  saveChat(c); render(); scrollBottom();
+  runAgent(c);
+}
+// "Thử lại" sau khi GẶP LỖI: CHẠY TIẾP từ đúng chỗ đang dở — KHÔNG cắt bỏ kế hoạch & các bước đã chạy.
+// buildContext tự vá tool_result còn thiếu, nên vòng lặp tiếp tục đúng từ bước lỗi (vd ảnh chụp màn hình bị 500).
+function resume() {
+  const c = chat; if (!c || R()) return;
+  c._error = null; render(); runAgent(c);
+}
+// Nút "tạo lại" trên tin nhắn cuối: bỏ câu trả lời cuối rồi sinh lại từ yêu cầu gần nhất (chỉ dùng khi lượt đã xong, không lỗi).
+function retry() {
+  const c = chat; if (!c || R()) return;
+  let i = c.messages.length - 1;
+  while (i >= 0 && !(c.messages[i].role === 'user' && !c.messages[i].direct && !c.messages[i].hidden && c.messages[i].content.some(b => b.type === 'text'))) i--;
+  if (i < 0) return;
+  c.messages.length = i + 1; c._error = null; render(); runAgent(c);
+}
+
+/* ───── composer ───── */
+const inp = $('#input');
+let pendingAtt = [];   // ảnh/tệp người dùng đính vào tin nhắn kế tiếp
+function autosize() { inp.style.height = 'auto'; inp.style.height = Math.min(inp.scrollHeight, 180) + 'px'; }
+function updateComposer() {
+  const busy = !!R(), b = $('#btn-send');
+  b.classList.toggle('stop', busy);
+  b.innerHTML = busy ? IC.stop : IC.up;
+  const hasAtt = typeof pendingAtt !== 'undefined' && pendingAtt.length;
+  b.disabled = !busy && !inp.value.trim() && !hasAtt;
+  $('#btn-mic').style.display = !busy && !inp.value.trim() && !hasAtt ? 'grid' : 'none';
+  const ap = getActive();
+  const cm = ap && ap.provider === 'anthropic' && CLAUDE_MODELS.find(m => m.id === ap.model);
+  $('#model-name').textContent = !ap ? 'Thêm mô hình' : cm && !(ap.name || '').trim() ? cm.name : profileName(ap).slice(0, 26);
+}
+inp.addEventListener('input', () => { autosize(); updateComposer(); });
+inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); $('#btn-send').click(); } });
+$('#thread').addEventListener('keydown', e => { if (e.target.id === 'ask-in' && e.key === 'Enter') { e.preventDefault(); const b = document.querySelector('[data-ask-send]'); if (b) b.click(); } });
+$('#btn-send').onclick = async () => {
+  const r = R();
+  if (r) {   // đang chạy → hỏi xác nhận để tránh ấn nhầm nút dừng
+    if (!await uiConfirm('Dừng nhiệm vụ đang chạy?', {ok:'Dừng', danger:true})) return;
+    r.run.stop(); toast('Đã dừng');
+    return;
+  }
+  const t = inp.value; inp.value = ''; autosize(); send(t);
+};
+$('#btn-mic').onclick = () => { if (!Host.native) return toast('Chỉ có trong app'); Host.call('listen', 'vi-VN'); };
+window.__speech = t => { if (!t) return; inp.value = (inp.value ? inp.value + ' ' : '') + t; autosize(); updateComposer(); if (settings.voice) $('#btn-send').click(); };
+window.__prefill = t => { closeAll(); inp.value = t; autosize(); updateComposer(); inp.focus(); };
+
+/* ───── nhấn-lâu vào tin nhắn của mình → menu Chỉnh sửa / Sao chép (giống Claude) ───── */
+let editRef = null;   // {id, idx}: đang sửa tin idx của đoạn chat id → khi gửi sẽ cắt từ đó
+function openMsgMenu(mi, isUser) {
+  const msg = chat && chat.messages[mi];
+  if (!msg) return;
+  let text = (msg.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n');
+  if (!text) text = (msg.content || []).filter(b => b.type === 'tool_use').map(b => { const i = b.input || {}; return [i.reason, i.command || i.content || i.script || i.query || ''].filter(Boolean).join('\n'); }).join('\n\n');   // tin công cụ: chép lý do + lệnh
+  const editBtn = isUser ? `<button class="opt" data-s="edit"><span class="oi">${MI.edit}</span><span class="ot"><b>Chỉnh sửa</b></span></button>` : '';
+  sheet(`<h3>${isUser ? 'Tin nhắn của bạn' : 'Tin của Octopus'}</h3>
+    ${editBtn}
+    <button class="opt" data-s="copy"><span class="oi">${MI.copy}</span><span class="ot"><b>Sao chép</b></span></button>
+    <button class="opt" data-s="fork"><span class="oi">${MI.export}</span><span class="ot"><b>Tạo phiên mới từ đây</b></span></button>`, s => {
+    if (s === 'copy') copy(text);
+    if (s === 'fork') forkFrom(mi);
+    if (s === 'edit') {
+      if (R()) return toast('Đang chạy — bấm ■ để dừng trước.');
+      editRef = { id: chat.id, idx: mi };
+      inp.value = text; autosize(); updateComposer(); inp.focus();
+      toast('Sửa tin rồi gửi lại — các tin phía sau sẽ được bỏ');
+    }
+  });
+}
+// Fork: tạo đoạn chat MỚI gồm hội thoại TỚI tin đã chọn (gồm cả tin đó). Các tin phía sau KHÔNG có mặt → agent không thể xem lại/chế.
+/* Dựng lại kế hoạch ĐÚNG với một đoạn lịch sử đã cắt (fork/sửa): phát lại các lệnh
+   plan_write/plan_step CÒN trong phạm vi. Không còn plan_write → không có kế hoạch.
+   Nhờ vậy phiên mới không mang kế hoạch "tương lai" (bước/tiến độ chưa xảy ra) gây loạn mô hình. */
+function rebuildPlan(messages) {
+  let plan = null;
+  for (const m of (messages || [])) {
+    if (!m || m.role !== 'assistant') continue;
+    for (const b of (m.content || [])) {
+      if (!b || b.type !== 'tool_use') continue;
+      const inp = b.input || {};
+      if (b.name === 'plan_write') {
+        const steps = (Array.isArray(inp.steps) ? inp.steps : []).map(x => ({ text: String(x).slice(0, 300), done: false }));
+        if (steps.length) plan = { title: String(inp.title || '').slice(0, 200), steps, t: Date.now() };
+      } else if (b.name === 'plan_step' && plan && plan.steps) {
+        let i = Math.floor(+inp.index) - 1; if (i < 0) i = 0;
+        if (plan.steps[i]) { const done = inp.done !== false; plan.steps[i].done = done; if (done) for (let j = 0; j < i; j++) plan.steps[j].done = true; }
+      }
+    }
+  }
+  return plan;
+}
+/* Dọn SẠCH mọi dấu vết của phần đã cắt sau khi fork/sửa, để phiên chỉ còn đúng lịch sử tới điểm cắt
+   và không có trạng thái "tương lai" nào làm mô hình loạn:
+   - bỏ các tin TÓM TẮT tổng hợp và MỞ NÉN mọi tin còn lại → lịch sử literal sạch (nội dung gốc vẫn còn đủ);
+   - dựng lại kế hoạch đúng; views chỉ giữ cho tool còn lại;
+   - xoá mọi cache/ghi chú phái sinh (kiểm tra, ledger, nhớ-lại, ghi chú kẹt, bộ đếm nén, cờ mù ảnh, lỗi). */
+function cleanTruncated(chat) {
+  chat.messages = (chat.messages || []).filter(m => !m.summary);
+  chat.messages.forEach(m => { if (m.folded) m.folded = false; });
+  const p = rebuildPlan(chat.messages); if (p) chat.plan = p; else delete chat.plan;
+  const ids = new Set();
+  chat.messages.forEach(m => (m.content || []).forEach(b => { if (b.type === 'tool_use') ids.add(b.id); if (b.type === 'tool_result') ids.add(b.tool_use_id); }));
+  if (chat.views) { const v = {}; for (const k in chat.views) if (ids.has(k)) v[k] = chat.views[k]; chat.views = v; }
+  ['_insp', '_ledger', '_ledgerBuilt', '_recall', '_stuckNote', '_sumBroken', '_sumFails', '_noImg', '_error'].forEach(k => { delete chat[k]; });
+}
+function forkFrom(mi) {
+  if (R()) return toast('Đang chạy — bấm ■ để dừng trước.');
+  const src = chat; if (!src) return;
+  let cut = Math.min(mi + 1, src.messages.length);
+  // nếu tin chọn là assistant gọi công cụ, kéo thêm để GỒM kết quả công cụ của nó (khỏi tool_use mồ côi)
+  while (cut < src.messages.length && src.messages[cut].role === 'user' && (src.messages[cut].content || []).every(b => b.type === 'tool_result')) cut++;
+  const nc = newChat();
+  nc.messages = JSON.parse(JSON.stringify(src.messages.slice(0, cut)));   // bản sao độc lập, tới đúng tin đã chọn (+ kết quả công cụ của nó)
+  nc.cwd = src.cwd || null;
+  nc.allow = Object.assign({}, src.allow || {});
+  nc.views = Object.assign({}, src.views || {});
+  cleanTruncated(nc);   // dọn sạch: kế hoạch/views/tóm tắt/cache — chỉ còn đúng lịch sử tới điểm fork
+  nc.title = (src.title || 'Nhánh').slice(0, 40) + ' (nhánh)';
+  chat = nc; saveChat(nc); render(); scrollBottom();
+  toast('Đã tạo phiên mới từ đây — hội thoại sau điểm này không có trong phiên mới');
+}
+(function () {
+  const th = $('#thread'); let lpT = null;
+  const cancel = () => { clearTimeout(lpT); lpT = null; };
+  const pick = t => { const u = t.closest('.u .b[data-ui]'); if (u) return { mi: +u.dataset.ui, user: true }; const a = t.closest('[data-mi]'); if (a && +a.dataset.mi >= 0) return { mi: +a.dataset.mi, user: false }; return null; };
+  th.addEventListener('touchstart', e => {
+    const p = pick(e.target); if (!p) return;
+    cancel(); lpT = setTimeout(() => { cancel(); openMsgMenu(p.mi, p.user); }, 480);
+  }, { passive: true });
+  th.addEventListener('touchmove', cancel, { passive: true });
+  th.addEventListener('touchend', cancel);
+  th.addEventListener('touchcancel', cancel);
+  th.addEventListener('scroll', cancel, { passive: true });
+  th.addEventListener('contextmenu', e => { const p = pick(e.target); if (p) { e.preventDefault(); openMsgMenu(p.mi, p.user); } });
+})();
+
+/* ───── sự kiện trong đoạn chat ───── */
+$('#thread').addEventListener('click', e => {
+  const t = e.target;
+  const box = t.closest('[data-box]');
+  if (box) { e.preventDefault(); const id = box.dataset.box; boxOpen.has(id) ? boxOpen.delete(id) : boxOpen.add(id); render(); return; }
+  const row = t.closest('.trh');
+  if (row) { const tr = row.parentElement, id = tr.dataset.tid; open.has(id) ? open.delete(id) : open.add(id); render(); return; }
+  const ap = t.closest('[data-ap]');
+  if (ap) { const r = R(); if (r && r.approval) { const f = r.approval.res; r.approval = null; f(ap.dataset.ap); render(); } return; }
+  const eye = t.closest('#ask-eye'); if (eye) { const el = $('#ask-in'); if (el) { el.type = el.type === 'password' ? 'text' : 'password'; eye.textContent = el.type === 'password' ? 'Hiện' : 'Ẩn'; } return; }
+  const aOpt = t.closest('[data-ask-opt]'); if (aOpt) { const r = R(); if (r && r.ask) { const f = r.ask.res; const v = r.ask.spec.options[+aOpt.dataset.askOpt]; r.ask = null; f(v); render(); } return; }
+  if (t.closest('[data-ask-send]')) { const r = R(); if (r && r.ask) { const el = $('#ask-in'); const v = el ? el.value : ''; if (!v.trim() && r.ask.spec.type !== 'text') return; const f = r.ask.res; r.ask = null; f(v); render(); } return; }
+  if (t.closest('[data-ask-skip]')) { const r = R(); if (r && r.ask) { const f = r.ask.res; r.ask = null; f(null); render(); } return; }
+  const sug = t.closest('[data-sug]'); if (sug) { send(sug.dataset.sug); return; }
+  if (t.closest('[data-lx]')) { startLinuxInstall(); return; }
+  const cp = t.closest('[data-copy]'); if (cp) { copy(CODES[+cp.dataset.copy] || ''); return; }
+  const act = t.closest('[data-act]');
+  if (act) {
+    const a = act.dataset.act;
+    if (a === 'retry') { uiConfirm('Tạo lại câu trả lời? Việc này sẽ bỏ câu trả lời hiện tại và sinh lại từ yêu cầu gần nhất.', { ok: 'Tạo lại', cancel: 'Huỷ', danger: true }).then(ok => { if (ok) retry(); }); }
+    if (a === 'resume') resume();
+    if (a === 'settings') openSettings();
+    if (a === 'add-model') editProfile(null);
+    if (a === 'linux-install') startLinuxInstall();
+    if (a === 'copy') copy(lastTurnText());
+  }
+});
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[href]'); if (!a) return;
+  const h = a.getAttribute('href'); if (!/^https?:/.test(h)) return;
+  e.preventDefault(); if (Host.native) { setBrowserHidden(false); Host.call('browserOpen', h); } else window.open(h);
+});
+function lastTurnText() {
+  const out = [];
+  for (let i = chat.messages.length - 1; i >= 0; i--) {
+    const m = chat.messages[i];
+    if (m.hidden) continue;   // bỏ qua tin tự-kiểm-tra ẩn
+    if (m.role === 'assistant') out.unshift(...m.content.filter(b => b.type === 'text').map(b => b.text));
+    else if (!m.content.every(b => b.type === 'tool_result')) break;
+  }
+  return out.join('\n\n');
+}
+function copy(t) { if (Host.native) Host.call('copy', t); else navigator.clipboard && navigator.clipboard.writeText(t); toast('Đã sao chép'); }
+function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), 2200); }
+// Hộp xác nhận TRONG APP (thay popup hệ thống) — trả về Promise<boolean>
+function uiConfirm(message, opts) {
+  opts = opts || {};
+  return new Promise(resolve => {
+    const prev = document.querySelector('.cfm-mask'); if (prev) { if (prev.__cancel) prev.__cancel(); else prev.remove(); }
+    const mask = document.createElement('div'); mask.className = 'cfm-mask';
+    mask.innerHTML = `<div class="cfm" role="dialog" aria-modal="true"><div class="cfm-msg">${esc(message)}</div><div class="cfm-btns"><button class="cfm-btn" id="cfm-cancel">${esc(opts.cancel || 'Huỷ')}</button><button class="cfm-btn ${opts.danger ? 'danger' : 'pri'}" id="cfm-ok">${esc(opts.ok || 'OK')}</button></div></div>`;
+    document.body.appendChild(mask);
+    const done = v => { mask.__cancel = null; mask.classList.remove('on'); setTimeout(() => mask.remove(), 160); resolve(v); };
+    mask.__cancel = () => { mask.__cancel = null; mask.remove(); resolve(false); };   // bị hộp khác đè → resolve (không treo await)
+    mask.querySelector('#cfm-ok').onclick = () => done(true);
+    mask.querySelector('#cfm-cancel').onclick = () => done(false);
+    mask.onclick = e => { if (e.target === mask) done(false); };
+    requestAnimationFrame(() => mask.classList.add('on'));
+  });
+}
+
+// Hộp NHẬP đẹp trong app (thay prompt() mặc định xấu "Trang web tại file://"). Trả về chuỗi (OK) hoặc null (Huỷ).
+function uiPrompt(message, def, opts) {
+  opts = opts || {};
+  return new Promise(resolve => {
+    const prev = document.querySelector('.cfm-mask'); if (prev) { if (prev.__cancel) prev.__cancel(); else prev.remove(); }
+    const mask = document.createElement('div'); mask.className = 'cfm-mask';
+    mask.innerHTML = `<div class="cfm" role="dialog" aria-modal="true"><div class="cfm-msg">${esc(message)}</div><input class="cfm-input" id="cfm-in" value="${esc(def == null ? '' : def)}" placeholder="${esc(opts.placeholder || '')}"><div class="cfm-btns"><button class="cfm-btn" id="cfm-cancel">${esc(opts.cancel || 'Huỷ')}</button><button class="cfm-btn pri" id="cfm-ok">${esc(opts.ok || 'OK')}</button></div></div>`;
+    document.body.appendChild(mask);
+    const inp = mask.querySelector('#cfm-in');
+    const done = v => { mask.__cancel = null; mask.classList.remove('on'); setTimeout(() => mask.remove(), 160); resolve(v); };
+    mask.__cancel = () => { mask.__cancel = null; mask.remove(); resolve(null); };   // bị hộp khác đè → resolve null (không treo await)
+    mask.querySelector('#cfm-ok').onclick = () => done(inp.value);
+    mask.querySelector('#cfm-cancel').onclick = () => done(null);
+    mask.onclick = e => { if (e.target === mask) done(null); };
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); done(inp.value); } });
+    requestAnimationFrame(() => { mask.classList.add('on'); try { inp.focus(); inp.select(); } catch (e) {} });
+  });
+}
+
+/* ───── ngăn kéo ───── */
+let drawerMore = { pin: false, recent: false };   // đã bấm "Xem thêm" chưa (riêng phần ghim / phần gần đây)
+function renderDrawer() {
+  const q = ($('#dr-q').value || '').toLowerCase().trim();
+  const now = new Date(); const day = d => Math.floor((new Date(now.toDateString()) - new Date(new Date(d).toDateString())) / 864e5);
+  const pinned = [], rest = [];
+  for (const x of index) {
+    if (q && !(x.title || '').toLowerCase().includes(q)) continue;
+    (x.pin ? pinned : rest).push(x);
+  }
+  const byNew = (a, b) => (b.updated || 0) - (a.updated || 0);   // mới nhất lên trước
+  pinned.sort(byNew); rest.sort(byNew);
+  const N = 10;
+  const pinShow = drawerMore.pin ? pinned : pinned.slice(0, N);
+  const restShow = drawerMore.recent ? rest : rest.slice(0, N);
+  const groups = {};   // chỉ gom nhóm theo thời gian trên 10 phiên đang hiện
+  for (const x of restShow) {
+    const d = day(x.updated), g = d <= 0 ? 'Hôm nay' : d === 1 ? 'Hôm qua' : d < 7 ? '7 ngày qua' : d < 30 ? '30 ngày qua' : 'Cũ hơn';
+    (groups[g] = groups[g] || []).push(x);
+  }
+  const pinMark = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" style="vertical-align:-1px;margin-right:4px"><path d="M9 4h6l-1 7 3 3v1H7v-1l3-3z"/><path d="M12 15v5"/></svg>';
+  const row = x => `<div class="dr-i${chat && chat.id === x.id ? ' on' : ''}" data-open="${x.id}">${runs[x.id] ? '<i class="run"></i>' : ''}<span>${x.pin ? pinMark : ''}${esc(x.title)}</span><button class="dots" data-menu="${x.id}">${IC.dots}</button></div>`;
+  const chevD = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+  const chevU = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>';
+  // >N thì có nút: chưa bung → "Xem tất cả" + số còn lại; đã bung → "Thu gọn".
+  const toggleBtn = (k, total) => total <= N ? '' : (drawerMore[k]
+    ? `<button class="dr-more" data-more="${k}"><span>Thu gọn</span>${chevU}</button>`
+    : `<button class="dr-more" data-more="${k}"><span>Xem tất cả</span><b class="dr-more-n">${total - N}</b>${chevD}</button>`);
+  const pinHtml = pinShow.length ? `<div class="dr-g">📌 Đã ghim</div>` + pinShow.map(row).join('') + toggleBtn('pin', pinned.length) : '';
+  const restHtml = Object.entries(groups).map(([g, items]) => `<div class="dr-g">${g}</div>` + items.map(row).join('')).join('') + toggleBtn('recent', rest.length);
+  $('#dr-list').innerHTML = (pinHtml + restHtml)
+    || `<div class="dr-g" style="font-weight:400">${q ? 'Không tìm thấy' : 'Chưa có đoạn chat nào'}</div>`;
+  const lx = Host.linux();
+  $('#tx-status').innerHTML = `<i class="dot ${lx.installed ? 'ok' : 'bad'}"></i>Terminal`;
+}
+function openDrawer() { drawerMore = { pin: false, recent: false }; renderDrawer(); $('#drawer').classList.add('on'); $('#drawer-mask').classList.add('on'); }
+function closeDrawer() { $('#drawer').classList.remove('on'); $('#drawer-mask').classList.remove('on'); }
+/* nút ⚡ cạnh icon web: bật = tự chạy MỌI lệnh, không hỏi lại (toàn bộ đoạn chat) */
+function syncAutoBtn() { $('#btn-auto').classList.toggle('on', settings.permission === 'auto'); }
+$('#btn-auto').onclick = () => {
+  settings.permission = settings.permission === 'auto' ? 'ask' : 'auto';
+  saveSettings(); syncAutoBtn();
+  const s = $('#s-perm'); if (s) s.classList.toggle('on', settings.permission !== 'auto');
+  toast(settings.permission === 'auto' ? '⚡ Tự chạy mọi lệnh — không hỏi lại. Bấm lại để tắt.' : 'Đã bật hỏi trước khi chạy.');
+};
+syncAutoBtn();
+$('#btn-menu').onclick = openDrawer;
+$('#drawer-mask').onclick = closeDrawer;
+$('#dr-q').oninput = () => { drawerMore = { pin: false, recent: false }; renderDrawer(); };
+$('#dr-new').onclick = $('#btn-new').onclick = () => { chat = newChat(); closeDrawer(); render(); inp.focus(); };
+$('#dr-settings').onclick = () => { closeDrawer(); openSettings(); };
+$('#tx-status').onclick = () => { closeDrawer(); openTerminal(); };
+$('#dr-list').onclick = e => {
+  const more = e.target.closest('[data-more]');
+  if (more) { const k = more.dataset.more; drawerMore[k] = !drawerMore[k]; renderDrawer(); return; }
+  const mb = e.target.closest('[data-menu]');
+  if (mb) {
+    e.stopPropagation(); const id = mb.dataset.menu, x = index.find(i => i.id === id);
+    const r = mb.closest('.dr-i'); if (r) r.classList.add('menuing');   // tô nền phiên đang mở menu
+    sheet(`<h3>${esc(x.title)}</h3>
+      <button class="opt" data-s="pin"><span class="oi">${MI.pin}</span><span class="ot"><b>${x.pin ? 'Bỏ ghim' : 'Ghim lên đầu'}</b></span></button>
+      <button class="opt" data-s="rename"><span class="oi">${MI.edit}</span><span class="ot"><b>Đổi tên</b></span></button>
+      <button class="opt danger" data-s="del"><span class="oi">${MI.trash}</span><span class="ot"><b>Xoá đoạn chat</b></span></button>`, async s => {
+      if (s === 'pin') { x.pin = !x.pin; Host.write('chats.json', JSON.stringify(index)); renderDrawer(); toast(x.pin ? 'Đã ghim lên đầu' : 'Đã bỏ ghim'); }
+      if (s === 'rename') { const n = await uiPrompt('Đổi tên đoạn chat', x.title); if (n != null && n.trim()) { const c = chat && chat.id === id ? chat : loadChat(id); if (c) { c.title = n.trim(); saveChat(c); } render(); renderDrawer(); } }
+      if (s === 'del') { uiConfirm('Xoá đoạn chat này? Không thể hoàn tác.', { ok: 'Xoá', cancel: 'Huỷ', danger: true }).then(ok => { if (!ok) return; if (runs[id]) runs[id].run.stop(); Host.del(`chats/${id}.json`); index = index.filter(i => i.id !== id); Host.write('chats.json', JSON.stringify(index)); if (chat && chat.id === id) chat = newChat(); render(); renderDrawer(); }); }
+    });
+    return;
+  }
+  const it = e.target.closest('[data-open]');
+  if (it) { const id = it.dataset.open; chat = (runs[id] && runs[id].run.chat) || loadChat(id) || newChat(); open.clear(); closeDrawer(); render(); scrollBottom(); }
+};
+
+/* ───── sheet ───── */
+let sheetCb = null;
+function sheet(html, cb) { sheetCb = cb; $('#sheet').innerHTML = '<div class="grab"></div>' + html; $('#sheet').classList.add('on'); $('#sheet-mask').classList.add('on'); }
+function closeSheet() { $('#sheet').classList.remove('on'); $('#sheet-mask').classList.remove('on'); sheetCb = null; document.querySelectorAll('.dr-i.menuing').forEach(el => el.classList.remove('menuing')); }
+$('#sheet-mask').onclick = closeSheet;
+$('#sheet').onclick = e => { const o = e.target.closest('[data-s]'); if (!o) return; const cb = sheetCb; closeSheet(); cb && cb(o.dataset.s); };
+/* ───── Lightbox: bấm ảnh để xem toàn màn hình, bấm ảnh lần nữa để phóng to ───── */
+function openLightbox(src) { const lb = $('#lightbox'); $('#lb-img').src = src; lb.classList.add('on'); lb.classList.remove('zoom'); }
+function closeLightbox() { const lb = $('#lightbox'); lb.classList.remove('on', 'zoom'); $('#lb-img').src = ''; }
+$('#lightbox').addEventListener('click', e => { if (e.target.id === 'lb-img') $('#lightbox').classList.toggle('zoom'); else closeLightbox(); });
+document.addEventListener('click', e => { const im = e.target.closest('img.zoomable'); if (im && im.src) { e.stopPropagation(); openLightbox(im.src); } }, true);
+
+function closeAll() { closeSheet(); closeDrawer(); if (typeof closeDropdown === 'function') closeDropdown(); $('#settings').classList.remove('on'); $('#termpage').classList.remove('on'); $('#auditpage').classList.remove('on'); $('#inspectpage').classList.remove('on'); $('#filespage').classList.remove('on'); }
+
+/* ───── dropdown nhỏ neo theo nút (kiểu menu ⋯ của Claude) ───── */
+let ddClose = null;
+function closeDropdown() { if (ddClose) { ddClose(); ddClose = null; } }
+function dropdown(anchor, items) {
+  closeDropdown();
+  const mask = document.createElement('div'); mask.className = 'dd-mask';
+  const menu = document.createElement('div'); menu.className = 'dd-menu';
+  menu.innerHTML = items.map((it, i) => `<button class="dd-i${it.danger ? ' danger' : ''}" data-i="${i}"><span class="dd-ic">${it.icon || ''}</span><span class="dd-t"><b>${esc(it.label)}</b>${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</span>${it.checked ? '<span class="dd-ck">✓</span>' : ''}</button>`).join('');
+  document.body.appendChild(mask); document.body.appendChild(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.top = (r.bottom + 6) + 'px';
+  menu.style.right = Math.max(6, window.innerWidth - r.right) + 'px';
+  const close = () => { menu.remove(); mask.remove(); };
+  ddClose = close;
+  mask.onclick = close;
+  menu.onclick = e => { const b = e.target.closest('[data-i]'); if (!b) return; const it = items[+b.dataset.i]; close(); ddClose = null; it.onClick && it.onClick(); };
+  requestAnimationFrame(() => menu.classList.add('on'));
+}
+
+/* ───── menu ⋯ trên cùng: Tệp / Trình duyệt / Kiểm tra / Tự chạy (Đoạn chat mới nằm ngoài) ───── */
+$('#btn-more').onclick = () => {
+  const auto = settings.permission === 'auto';
+  const asGlobalOn = (settings.antiStuckMode || 'llm') !== 'off' && settings.antiStuck !== false;
+  const asOn = asGlobalOn && !(chat && chat.asOff);   // hiệu lực cho phiên hiện tại
+  dropdown($('#btn-more'), [
+    { icon: MI.folder, label: 'Tệp', sub: 'Duyệt /root, /sdcard', onClick: openFiles },
+    { icon: MI.chart, label: 'Kiểm tra', sub: 'Prompt & nén/lưu', onClick: () => $('#btn-inspect').click() },
+    { icon: MI.bolt, label: 'Tự chạy mọi lệnh', sub: auto ? 'Đang BẬT — không hỏi lại' : 'Đang tắt — hỏi trước', checked: auto, onClick: () => $('#btn-auto').click() },
+    { icon: MI.gear, label: 'Chống kẹt (phiên này)', sub: !asGlobalOn ? 'Đang tắt trong Cài đặt' : asOn ? 'Đang bật' : 'Đã tắt cho phiên này', checked: asOn, onClick: () => { if (!chat) return; chat.asOff = asOn; saveChat(chat); toast(asOn ? 'Chống kẹt: TẮT cho phiên này' : (asGlobalOn ? 'Chống kẹt: BẬT cho phiên này' : 'Đang tắt trong Cài đặt — bật ở Cài đặt trước')); } },
+  ]);
+};
+
+/* ───── Trình quản lý tệp (chạy trong Linux tích hợp — thấy đúng /root/ext, /root/ff… mà agent dùng) ───── */
+const files = { cwd: '/root', clip: null, vt: '' };
+const shq = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
+const fsHuman = n => { n = +n || 0; if (n < 1024) return n + ' B'; if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'; if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB'; return (n / 1073741824).toFixed(2) + ' GB'; };
+const fsBase = p => p.replace(/\/+$/, '').split('/').pop() || '/';
+const fsJoin = (d, n) => (d === '/' ? '' : d) + '/' + n;
+const fsParent = p => { p = p.replace(/\/+$/, ''); const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); };
+function fsIcon(name) { const e = (name.split('.').pop() || '').toLowerCase(); if (['png','jpg','jpeg','gif','webp','bmp','svg'].includes(e)) return MI.img; if (['zip','apk','gz','tar','xz','7z','rar','jar'].includes(e)) return MI.box; if (['mp3','wav','ogg','m4a','flac'].includes(e)) return MI.music; if (['mp4','mkv','webm','avi','mov'].includes(e)) return MI.video; if (['so','bin','dex','o'].includes(e)) return MI.gear; return MI.doc; }
+async function fsExec(script, cwd) { try { return await Host.exec(script, [], { cwd: cwd || files.cwd, timeoutSec: 40 }); } catch (e) { return { stdout: '', stderr: e.message, exitCode: 1 }; } }
+const b64utf8 = s => btoa(unescape(encodeURIComponent(String(s == null ? '' : s))));
+// Xuất dữ liệu trong bộ nhớ (trí nhớ, prompt, log chống kẹt/nhớ-lại/nén…) ra FILE để duyệt trong Tệp.
+async function exportOctoData() {
+  const dir = (Host.linux().home || '/root') + '/.octopus/data';
+  const writeF = (name, content) => fsExec(`mkdir -p ${shq(dir)} && printf %s ${shq(b64utf8(content))} | base64 -d > ${shq(dir + '/' + name)}`, '/');
+  await writeF('memory.json', JSON.stringify(settings.memory || [], null, 2));          // Trí nhớ lâu dài
+  await writeF('schedules.json', JSON.stringify(settings.schedules || [], null, 2));     // Việc hẹn giờ
+  await writeF('skills.json', JSON.stringify(settings.skills || [], null, 2));           // Kỹ năng
+  const d = chat && chat._insp;
+  await writeF('prompts.txt', d && d.prompts && d.prompts.length ? d.prompts.map(p => `# ${p.title || 'prompt'} — ${new Date(p.t || Date.now()).toLocaleString('vi-VN')}\n${p.text || ''}`).join('\n\n======================\n\n') : '(phiên hiện tại chưa có prompt nào)');   // Prompt các lần gọi
+  await writeF('events.json', JSON.stringify((d && d.events) || [], null, 2));           // Chống kẹt + Tự nhớ lại + nén + offload + ghi nhớ
+  return dir;
+}
+// OCR một ảnh bằng tesseract (tự cài lần đầu). Trả chữ đọc được (có thể rỗng).
+// LƯU Ý: cài 'eng' riêng (BẮT BUỘC), 'vie' tùy chọn — nhiều repo Alpine KHÔNG có gói vie, nếu gộp chung thì cả lệnh apk fail → tesseract không cài được.
+async function ocrImage(path) {
+  try {
+    const has = await Host.exec('command -v tesseract >/dev/null 2>&1 && echo 1 || echo 0', [], { timeoutSec: 20 });
+    if ((has.stdout || '').trim() !== '1') {
+      toast('Đang cài OCR lần đầu (tesseract)…');
+      await Host.exec('apk add --no-cache tesseract-ocr tesseract-ocr-data-eng 2>&1 | tail -3', [], { timeoutSec: 420 });
+      await Host.exec('apk add --no-cache tesseract-ocr-data-vie >/dev/null 2>&1; true', [], { timeoutSec: 300 });   // tiếng Việt: có thì tốt, không có cũng bỏ qua
+    }
+    // Chọn ngôn ngữ theo traineddata THỰC SỰ có; và tự tìm TESSDATA_PREFIX để tránh lỗi "không thấy traineddata".
+    const r = await Host.exec(
+      'L=$(tesseract --list-langs 2>&1 | grep -qx vie && echo vie+eng || echo eng); ' +
+      'TD=$(find / -name eng.traineddata 2>/dev/null | head -1); ' +
+      `TESSDATA_PREFIX="\${TD%/*}" tesseract ${shq(path)} stdout -l "$L" 2>/dev/null`,
+      [], { timeoutSec: 180 });
+    return (r.stdout || '').trim();
+  } catch (e) { return ''; }
+}
+// Đọc file nhị phân → base64, theo mảnh 150000 byte (bội số của 3 → ghép base64 hợp lệ; mỗi mảnh < giới hạn output 256KB của exec)
+async function fsReadB64(path, sz) {
+  const CH = 150000, n = Math.max(1, Math.ceil((sz || 1) / CH)); let out = '';
+  for (let i = 0; i < n; i++) {
+    const r = await fsExec(`dd if=${shq(path)} bs=${CH} skip=${i} count=1 2>/dev/null | base64 | tr -d '\\n'`, '/');
+    if (r.exitCode) break;
+    const part = (r.stdout || '').trim(); out += part;
+    if (part.length < 4) break;
+  }
+  return out;
+}
+function openFiles() { closeAll(); if (!Host.linux().installed) return toast('Chưa cài Linux tích hợp — vào Cài đặt › Linux tích hợp.'); $('#filespage').classList.add('on'); filesList(); }
+function fsCrumbs() {
+  const parts = files.cwd.split('/').filter(Boolean); let acc = '';
+  const segs = [`<button class="fcrumb" data-fsgo="/">/</button>`];
+  for (const p of parts) { acc += '/' + p; segs.push(`<button class="fcrumb" data-fsgo="${esc(acc)}">${esc(p)}</button>`); }
+  return segs.join('<span class="fsep">›</span>');
+}
+const FS_LIST = 'for e in * .*; do [ "$e" = "." ] && continue; [ "$e" = ".." ] && continue; { [ -e "$e" ] || [ -L "$e" ]; } || continue; if [ -d "$e" ]; then printf "d\\t0\\t%s\\n" "$e"; else s=$(wc -c < "$e" 2>/dev/null || echo 0); printf "f\\t%s\\t%s\\n" "$s" "$e"; fi; done';
+async function filesList() {
+  $('#f-path').innerHTML = fsCrumbs();
+  const clip = $('#f-clip'); clip.style.display = files.clip ? 'flex' : 'none';
+  if (files.clip) clip.innerHTML = `<span>${files.clip.op === 'cut' ? '✂ Di chuyển' : '⧉ Sao chép'}: ${esc(fsBase(files.clip.path))}</span><button class="mini" data-fsclip="paste">Dán vào đây</button><button class="mini" data-fsclip="cancel">Huỷ</button>`;
+  const lst = $('#f-list'); lst.innerHTML = '<div class="f-load">Đang đọc…</div>';
+  const r = await fsExec(FS_LIST);
+  const rows = (r.stdout || '').split('\n').filter(Boolean).map(l => { const i = l.indexOf('\t'), j = l.indexOf('\t', i + 1); return { type: l.slice(0, i), size: +l.slice(i + 1, j), name: l.slice(j + 1) }; });
+  rows.sort((a, b) => a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'd' ? -1 : 1));
+  const up = files.cwd !== '/' ? `<div class="f-i" data-fsup="1"><span class="fi-ic">↩</span><span class="fi-n">..</span></div>` : '';
+  const body = rows.map(e => `<div class="f-i" data-fsname="${esc(e.name)}" data-fstype="${e.type}"><span class="fi-ic">${e.type === 'd' ? MI.folder : fsIcon(e.name)}</span><span class="fi-n">${esc(e.name)}</span><span class="fi-s">${e.type === 'd' ? '' : fsHuman(e.size)}</span><button class="fi-m" data-fsmenu="${esc(e.name)}" data-fstype="${e.type}">${IC.dots}</button></div>`).join('');
+  lst.innerHTML = up + (body || (up ? '' : '<div class="f-load">Thư mục trống</div>'));
+  if (r.exitCode && (r.stderr || '').trim()) lst.innerHTML += `<div class="f-load err">${esc(r.stderr.slice(0, 300))}</div>`;
+}
+async function fsView(path, name) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  const szR = await fsExec(`wc -c < ${shq(path)}`, '/'); const sz = +(szR.stdout || '0').trim() || 0;
+  if (['png','jpg','jpeg','gif','webp','bmp','svg'].includes(ext)) {
+    if (sz > 6 * 1048576) return sheet(`<h3>${esc(name)}</h3><div class="f-view">Ảnh quá lớn (${fsHuman(sz)}). Hãy “Xuất ra máy” để mở.</div>`);
+    sheet(`<h3>${esc(name)}</h3><div class="f-view" id="f-imgwrap">Đang tải ảnh…</div>`);
+    const b64 = await fsReadB64(path, sz);
+    const mime = ext === 'jpg' ? 'jpeg' : ext === 'svg' ? 'svg+xml' : ext;
+    const wrap = document.querySelector('#f-imgwrap');
+    if (wrap) wrap.innerHTML = b64 ? `<img class="zoomable" src="data:image/${mime};base64,${b64}" style="max-width:100%;border-radius:10px">` : 'Không đọc được ảnh.';
+    return;
+  }
+  const r = await fsExec(`head -c 300000 ${shq(path)}`, '/'); const txt = r.stdout || '';
+  if (/\x00/.test(txt)) return sheet(`<h3>${esc(name)}</h3><div class="f-view">Tệp nhị phân · ${fsHuman(sz)}<br><br>Không xem được dạng chữ. Dùng “Xuất ra máy” để mở bằng app khác.</div>`);
+  files.vt = txt;
+  const more = sz > 300000 ? `\n\n…[đã cắt — tổng ${fsHuman(sz)}]` : '';
+  sheet(`<h3>${esc(name)}</h3><pre class="f-view mono">${esc(txt)}${esc(more)}</pre><div class="f-vbtn"><button class="btn" data-fsvcopy="1">Sao chép nội dung</button></div>`);
+}
+function fsEntryMenu(name, type) {
+  const path = fsJoin(files.cwd, name);
+  sheet(`<h3>${esc(name)}</h3>
+    ${type !== 'd' ? `<button class="opt" data-s="open"><span class="oi">${MI.eye}</span><span class="ot"><b>Mở / Xem</b></span></button>` : ''}
+    <button class="opt" data-s="rename"><span class="oi">${MI.edit}</span><span class="ot"><b>Đổi tên</b></span></button>
+    <button class="opt" data-s="copy"><span class="oi">${MI.copy}</span><span class="ot"><b>Sao chép</b></span></button>
+    <button class="opt" data-s="cut"><span class="oi">${MI.cut}</span><span class="ot"><b>Di chuyển</b></span></button>
+    <button class="opt" data-s="export"><span class="oi">${MI.export}</span><span class="ot"><b>Xuất ra máy</b><small>/sdcard/Download</small></span></button>
+    <button class="opt danger" data-s="del"><span class="oi">${MI.trash}</span><span class="ot"><b>Xoá</b></span></button>`, async s => {
+    if (s === 'open') fsView(path, name);
+    if (s === 'rename') { const n = await uiPrompt('Đổi tên', name); if (n != null && n.trim() && n.trim() !== name) { const r = await fsExec(`mv -- ${shq(name)} ${shq(n.trim())}`); if (r.exitCode) toast('Lỗi: ' + (r.stderr || '').slice(0, 80)); filesList(); } }
+    if (s === 'copy') { files.clip = { op: 'copy', path }; filesList(); toast('Đã chọn — mở thư mục đích rồi bấm “Dán vào đây”'); }
+    if (s === 'cut') { files.clip = { op: 'cut', path }; filesList(); toast('Đã chọn — mở thư mục đích rồi bấm “Dán vào đây”'); }
+    if (s === 'export') { const r = await fsExec(`mkdir -p /sdcard/Download && cp -r -- ${shq(path)} /sdcard/Download/`, '/'); toast(r.exitCode ? ('Lỗi (cần quyền bộ nhớ?): ' + (r.stderr || '').slice(0, 80)) : 'Đã xuất ra /sdcard/Download'); }
+    if (s === 'del') { if (await uiConfirm(`Xoá “${name}”? Không thể hoàn tác.`, { ok: 'Xoá', cancel: 'Huỷ', danger: true })) { const r = await fsExec(`rm -rf -- ${shq(path)}`, '/'); if (r.exitCode) toast('Lỗi: ' + (r.stderr || '').slice(0, 80)); else toast('Đã xoá'); filesList(); } }
+  });
+}
+async function fsPaste() {
+  const c = files.clip; if (!c) return;
+  const dest = fsJoin(files.cwd, fsBase(c.path));
+  const r = await fsExec(`${c.op === 'cut' ? 'mv' : 'cp -r'} -- ${shq(c.path)} ${shq(dest)}`, '/');
+  if (r.exitCode) toast('Lỗi: ' + (r.stderr || '').slice(0, 100)); else { files.clip = null; toast(c.op === 'cut' ? 'Đã di chuyển' : 'Đã sao chép'); }
+  filesList();
+}
+$('#f-back').innerHTML = IC.back;
+$('#f-back').onclick = () => $('#filespage').classList.remove('on');
+$('#f-home').onclick = () => { files.cwd = '/root'; filesList(); };
+$('#f-sd').onclick = () => { files.cwd = '/sdcard'; filesList(); };
+$('#f-mkdir').onclick = async () => { const n = await uiPrompt('Tên thư mục mới', '', { placeholder: 'thư-mục-mới' }); if (n != null && n.trim()) { const r = await fsExec(`mkdir -p -- ${shq(n.trim())}`); if (r.exitCode) toast('Lỗi: ' + (r.stderr || '').slice(0, 80)); filesList(); } };
+$('#f-list').addEventListener('click', e => {
+  if (e.target.closest('[data-fsup]')) { files.cwd = fsParent(files.cwd); return filesList(); }
+  const mb = e.target.closest('[data-fsmenu]'); if (mb) { e.stopPropagation(); return fsEntryMenu(mb.dataset.fsmenu, mb.dataset.fstype); }
+  const row = e.target.closest('[data-fsname]'); if (row) { const n = row.dataset.fsname; if (row.dataset.fstype === 'd') { files.cwd = fsJoin(files.cwd, n); filesList(); } else fsView(fsJoin(files.cwd, n), n); }
+});
+$('#f-path').addEventListener('click', e => { const g = e.target.closest('[data-fsgo]'); if (g) { files.cwd = g.dataset.fsgo; filesList(); } });
+$('#f-sc').addEventListener('click', async e => {
+  const g = e.target.closest('[data-fsgo2]');
+  if (g) { const p = g.dataset.fsgo2; await fsExec(`mkdir -p ${shq(p)}`, '/'); files.cwd = p; return filesList(); }
+  if (e.target.closest('#f-export')) {
+    toast('Đang xuất dữ liệu…');
+    try { const dir = await exportOctoData(); files.cwd = dir; filesList(); toast('Đã xuất ra ' + dir); }
+    catch (err) { toast('Lỗi xuất: ' + String(err && err.message || err).slice(0, 80)); }
+  }
+});
+$('#f-clip').addEventListener('click', e => { const b = e.target.closest('[data-fsclip]'); if (!b) return; if (b.dataset.fsclip === 'cancel') { files.clip = null; filesList(); } else fsPaste(); });
+$('#sheet').addEventListener('click', e => { if (e.target.closest('[data-fsvcopy]')) copy(files.vt || ''); });
+
+/* ───── xem nhật ký kiểm toán ───── */
+const toolMeta = n => TOOL[n] || (settings.customTools || []).find(t => t.name === n) && { icon: '🧩' } || { icon: '⚙️' };
+function openAudit() {
+  const items = readAudit().reverse();   // mới nhất lên đầu
+  $('#audit-body').innerHTML = items.length
+    ? items.map(e => {
+        const d = new Date(e.t), tm = isNaN(d) ? '' : d.toLocaleString('vi-VN', { hour12: false });
+        return `<div class="aud ${e.ok ? '' : 'err'}"><div class="ah"><span class="ai">${(toolMeta(e.tool) || {}).icon || '⚙️'}</span><b>${esc(e.tool || '?')}</b><span class="at">${esc(tm)}</span><span class="ab">${e.ok ? '✓' : '✕'}</span></div>${e.args && e.args !== '{}' ? `<div class="aa">${esc(e.args)}</div>` : ''}${e.out ? `<div class="ao">${esc(e.out)}</div>` : ''}</div>`;
+      }).join('')
+    : '<div class="aud"><div class="ao">Chưa có hành động nào được ghi. Mọi lệnh/hành động của agent (bash, trình duyệt, android, tạo công cụ, tự sửa…) sẽ hiện ở đây.</div></div>';
+  $('#auditpage').classList.add('on');
+}
+$('#a-back').onclick = () => $('#auditpage').classList.remove('on');
+$('#a-clear').onclick = async () => { if (await uiConfirm('Xoá toàn bộ nhật ký kiểm toán?', {ok:'Xoá', danger:true})) { Host.del(AUDIT_FILE); openAudit(); toast('Đã xoá nhật ký'); } };
+$('#a-copy').onclick = () => { const raw = (Host.tail ? Host.tail(AUDIT_FILE, 500000) : (Host.read(AUDIT_FILE) || '')) || ''; copy(raw); };
+
+function openInspect() {
+  const tmf = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleString('vi-VN', { hour12: false }); };
+  const cfg = (Agent.apiCfg && Agent.apiCfg(settings)) || {};
+  const D = inspOf(chat);
+  const lim = +settings.promptLimit || 0;
+  const limTxt = lim > 0 ? `${Math.round(lim / 1000)}k token (~${Math.round(lim * 2.6 / 1000)}k ký tự)` : `theo ngữ cảnh model`;
+  const status = `<div class="insp-stat">Model: <b>${esc(cfg.model || '?')}</b> · Ngữ cảnh máy chủ: <b>${esc(String((chat && chat.ctxServer) || cfg.ctx || 'auto'))}</b> · Tin nhắn: <b>${chat ? chat.messages.filter(m => !m.summary).length : 0}</b> (đã nén <b>${chat ? chat.messages.filter(m => m.folded).length : 0}</b>, vẫn lưu đủ)<br>Nén khi prompt vượt: <b>${limTxt}</b> · <span class="insp-note">1 token ≈ 2,6 ký tự</span><br>Cắt trước khi gửi: <b>${settings.preTrim ? 'BẬT' : 'tắt'}</b> · Tóm tắt khi nén: <b>${settings.summarize !== false ? 'BẬT' : 'tắt'}</b> · Lưu kết quả lớn: <b>${settings.offloadBig !== false ? 'BẬT' : 'tắt'}</b><br><i>Dữ liệu riêng của đoạn chat này.</i></div>`;
+  const icon = k => k === 'compact' ? '🗜' : (k === 'recall' || k === 'memory') ? '🧠' : (k === 'stuck' || k === 'stuck-detect') ? '🔁' : k === 'replan' ? '🧭' : k === 'ctxdrop' ? '📉' : '💾';
+  const bodyLabel = k => k === 'compact' ? 'Xem bản tóm tắt' : k === 'recall' ? 'Xem đoạn trích đã nạp' : (k === 'stuck' || k === 'stuck-detect') ? 'Xem chi tiết' : 'Xem nội dung';
+  const card = e => `<div class="aud"><div class="ah"><span class="ai">${icon(e.kind)}</span><b>${esc(e.text)}</b><span class="at">${esc(tmf(e.t))}</span></div>${e.detail ? `<div class="ao">${esc(e.detail)}</div>` : ''}${e.body ? `<details class="insp-pr"><summary>${bodyLabel(e.kind)}</summary><pre>${esc(e.body)}</pre></details>` : ''}</div>`;
+  const section = (list, empty, key) => {
+    if (!list.length) return `<div class="aud"><div class="ao">${empty}</div></div>`;
+    const all = inspAll.has(key), shown = all ? list : list.slice(0, 5);   // mặc định 5 cái mới nhất
+    let h = shown.map(card).join('');
+    if (list.length > 5) h += `<button class="insp-more" data-inspall="${key}">${all ? 'Thu gọn' : `Xem tất cả (${list.length})`}</button>`;
+    return h;
+  };
+  const compacts = D.events.filter(e => e.kind === 'compact');
+  const offloads = D.events.filter(e => e.kind === 'offload');
+  const recalls = D.events.filter(e => e.kind === 'recall');
+  const stucks = D.events.filter(e => e.kind === 'stuck' || e.kind === 'stuck-detect' || e.kind === 'replan' || e.kind === 'ctxdrop');
+  const mems = D.events.filter(e => e.kind === 'memory');
+  const prAll = inspAll.has('prompt'), prList = prAll ? D.prompts : D.prompts.slice(0, 5);
+  const pr = D.prompts.length
+    ? prList.map((p, i) => `<details class="insp-pr"${i === 0 ? ' open' : ''}><summary>#${D.prompts.length - i} · ${esc(tmf(p.t))} · ${p.msgs} tin · ~${Math.round(p.chars / 2.6 / 1000)}k token (~${Math.round(p.chars / 1000)}k ký tự)</summary><pre>${esc(p.text)}</pre></details>`).join('')
+      + (D.prompts.length > 5 ? `<button class="insp-more" data-inspall="prompt">${prAll ? 'Thu gọn' : `Xem tất cả (${D.prompts.length})`}</button>` : '')
+    : '<div class="aud"><div class="ao">Chưa có lần gọi model nào trong đoạn chat này.</div></div>';
+  $('#inspect-body').innerHTML = status
+    + '<div class="insp-h">🗜 Nén lịch sử (tóm tắt)</div>' + section(compacts, 'Chưa có lần nén nào. Chỉ nén khi prompt gần chạm giới hạn ngữ cảnh — đặt "Giới hạn token prompt" ở Cài đặt để nén sớm hơn.', 'compact')
+    + '<div class="insp-h">🔁 Chống kẹt (phát hiện lặp)</div>' + section(stucks, 'Chưa phát hiện lần kẹt/lặp nào. Hệ thống chống kẹt chủ động liên tục so sánh mục tiêu mỗi lượt và băm kết quả để xem có lặp lại hay đọc lại thứ đã biết không; khi nghi kẹt sẽ ghi lại ở đây.', 'stuck')
+    + `<div class="insp-h">🧠 Trí nhớ lâu dài <span class="insp-note">(tổng ${(settings.memory || []).length} ghi nhớ xuyên phiên)</span></div>` + section(mems, 'Chưa ghi/dùng ghi nhớ lâu dài nào trong phiên này. Agent tự ghi lỗi khi lệnh thất bại và có thể gọi memory_save để nhớ sở thích/sự thật/bài học — xem & xoá trong Cài đặt › Trí nhớ.', 'memory')
+    + '<div class="insp-h">🧠 Tự nhớ lại tin cũ</div>' + section(recalls, 'Chưa lần nào. Khi đã có tin bị nén, mỗi lượt mới agent tự tìm các tin cũ liên quan tới yêu cầu của bạn; ngoài ra agent còn tự gọi history_search / history_read khi thiếu thông tin.', 'recall')
+    + '<div class="insp-h">💾 Lưu kết quả lớn ra file</div>' + section(offloads, 'Chưa có kết quả lớn nào được lưu ra file.', 'offload')
+    + '<div class="insp-h">Prompt các lần gọi gần nhất</div>' + pr;
+  $('#inspectpage').classList.add('on');
+}
+$('#inspect-body').addEventListener('click', e => { const b = e.target.closest('[data-inspall]'); if (!b) return; const k = b.dataset.inspall; inspAll.has(k) ? inspAll.delete(k) : inspAll.add(k); openInspect(); });
+$('#btn-inspect').onclick = () => { inspAll.clear(); openInspect(); };
+$('#ins-back').onclick = () => $('#inspectpage').classList.remove('on');
+$('#ins-return').onclick = () => $('#inspectpage').classList.remove('on');
+
+const pAvatar = p => `<span class="pav pv-${esc(p.provider)}">${esc((PROVIDERS[p.provider] || PROVIDERS.custom).label[0])}</span>`;
+const pSub = p => `${esc((PROVIDERS[p.provider] || PROVIDERS.custom).label.replace(/ \(.*\)$/, ''))} · ${esc(p.model || (PROVIDERS[p.provider] || {}).model || '?')}`;
+$('#btn-model').onclick = () => {
+  const ps = profiles(), ap = getActive();
+  if (!ps.length) return editProfile(null);
+  sheet(`<h3>Mô hình đã lưu</h3>${ps.map(p => `<button class="opt" data-s="p:${esc(p.id)}">${pAvatar(p)}<span class="ot"><b>${esc(profileName(p))}</b><small>${pSub(p)}</small></span>${ap && p.id === ap.id ? '<span class="ck">✓</span>' : ''}</button>`).join('')}
+    ${ap && ap.provider === 'anthropic' ? `<div class="sheet-sub">Phiên bản Claude cho “${esc(profileName(ap))}”</div>${CLAUDE_MODELS.map(m => `<button class="opt" data-s="${m.id}"><span class="ot"><b>${m.name}</b><small>${m.desc}</small></span>${m.id === ap.model ? '<span class="ck">✓</span>' : ''}</button>`).join('')}` : ''}
+    <button class="opt" data-s="__add"><span class="oi" style="font-size:19px;font-weight:600">＋</span><span class="ot"><b>Thêm mô hình</b></span></button>
+    <button class="opt" data-s="__manage"><span class="oi">${MI.gear}</span><span class="ot"><b>Quản lý mô hình</b><small>Sửa, xoá, đổi key</small></span></button>`, s => {
+    if (s === '__add') return editProfile(null);
+    if (s === '__manage') return openSettings('models');
+    if (s.startsWith('p:')) { setActive(s.slice(2)); return toast('Đang dùng: ' + profileName(getActive())); }
+    if (ap) { ap.model = s; saveSettings(); updateComposer(); }
+  });
+};
+
+/* ───── thêm / sửa mô hình ───── */
+function editProfile(id) {
+  const old = id ? profiles().find(p => p.id === id) : null;
+  const p = Object.assign({ provider: 'anthropic', model: '', key: '', baseUrl: '', ctx: 0, name: '' }, old || {});
+  const opts = Object.entries(PROVIDERS).map(([k, v]) => `<option value="${k}" ${k === p.provider ? 'selected' : ''}>${esc(v.label)}</option>`).join('');
+  sheet(`<h3>${old ? 'Sửa mô hình' : 'Thêm mô hình'}</h3>
+    <div class="pf">
+      <label>Provider<select id="pf-prov">${opts}</select></label>
+      <label>Mô hình<div class="pf-row"><input id="pf-model" list="pf-models" value="${esc(p.model)}" autocomplete="off"><button class="btn sm" id="pf-fetch" type="button">Lấy danh sách</button></div><datalist id="pf-models"></datalist></label>
+      <label>API key<div class="pf-row"><input id="pf-key" type="password" autocomplete="off" placeholder=""><button class="btn sm" id="pf-eye" type="button">Hiện</button></div><small id="pf-keyhint"></small></label>
+      <label>Base URL<input id="pf-url" value="${esc(p.baseUrl)}" autocomplete="off" autocapitalize="off"></label>
+      <label>Tên hiển thị<input id="pf-name" value="${esc(p.name)}" placeholder=""></label>
+      <label>Ngữ cảnh tối đa (token)<input id="pf-ctx" type="number" min="0" step="1024" value="${+p.ctx || ''}"><small>Để trống: nếu đã đặt “Giới hạn token prompt” thì theo giới hạn đó; nếu giới hạn = 0 thì theo model (bấm “Lấy danh sách” tự điền theo máy chủ báo). Máy chủ báo sai thì nhập thẳng — vd abliteration.ai: 262144.</small></label>
+      <label style="margin-top:4px"><span style="display:flex;align-items:center;justify-content:space-between;gap:10px">Khi bí, cho lên web hỏi Claude/Gemini<input type="checkbox" id="pf-webask" ${p.webAsk ? 'checked' : ''}></span><small>Bật = thêm một dòng vào prompt cho phép model này, khi gặp khó, tự mở web hỏi Claude hoặc Gemini (kèm up ảnh/file). Mặc định TẮT.</small></label>
+      <label style="margin-top:4px"><span style="display:flex;align-items:center;justify-content:space-between;gap:10px">Model không xem được ảnh (luôn OCR)<input type="checkbox" id="pf-novision" ${p.noVision ? 'checked' : ''}></span><small>Bật khi máy chủ không nạp được mmproj / model không có thị giác. Mọi ảnh gửi vào sẽ TỰ OCR đọc chữ đưa cho model (không gửi ảnh base64, không hỏi) để model khỏi bịa. Mặc định TẮT.</small></label>
+      <pre class="pv" id="pf-out" style="display:none;margin-top:10px"></pre>
+      <div class="btns" style="margin-top:14px"><button class="btn pri" id="pf-save">${old ? 'Lưu' : 'Thêm'}</button><button class="btn" id="pf-test">Kiểm tra kết nối</button>${old ? '<button class="btn ghost" id="pf-del" style="color:var(--err)">Xoá</button>' : ''}</div>
+    </div>`, null);
+  const f = id => document.getElementById(id);
+  const CTXD = (window.Agent && Agent.CTX_DEFAULT) || {};
+  const modelCtx = {};   // model id -> ngữ cảnh (lấy từ /models khi bấm "Lấy danh sách")
+  // Ngữ cảnh "theo model": ưu tiên số máy chủ báo cho model đó, rồi mặc định của provider.
+  const ctxFor = () => { const prov = f('pf-prov').value, m = f('pf-model').value.trim(); return modelCtx[m] || (prov === 'anthropic' ? 200000 : CTXD[prov]) || 32768; };
+  const sync = () => {
+    const P = PROVIDERS[f('pf-prov').value] || PROVIDERS.custom;
+    f('pf-model').placeholder = P.model || 'tên mô hình';
+    f('pf-url').placeholder = P.base || 'https://…/v1';
+    f('pf-key').placeholder = old && old.key && old.provider === f('pf-prov').value ? 'để trống = giữ key cũ' : (P.key || 'API key');
+    f('pf-keyhint').textContent = old && old.key ? 'Đã lưu: ' + maskKey(old.key) : '';
+    f('pf-name').placeholder = autoName({ provider: f('pf-prov').value, model: f('pf-model').value.trim() });
+    // Để trống: nếu đã đặt "Giới hạn token prompt" thì theo giới hạn đó; nếu giới hạn = 0 thì theo model.
+    const lim = +settings.promptLimit || 0;
+    f('pf-ctx').placeholder = lim > 0
+      ? 'trống = theo giới hạn token prompt (' + lim.toLocaleString('vi-VN') + ' token)'
+      : 'trống = theo model (' + ctxFor().toLocaleString('vi-VN') + ' token)';
+    if (f('pf-prov').value === 'anthropic') f('pf-models').innerHTML = CLAUDE_MODELS.map(m => `<option value="${m.id}">${m.name}</option>`).join('');
+  };
+  sync();
+  f('pf-prov').onchange = () => { f('pf-models').innerHTML = ''; sync(); };
+  f('pf-model').oninput = sync;
+  f('pf-eye').onclick = () => { const k = f('pf-key'); k.type = k.type === 'password' ? 'text' : 'password'; f('pf-eye').textContent = k.type === 'password' ? 'Hiện' : 'Ẩn'; if (!k.value && old && old.key && k.type === 'text') k.value = old.key; };
+  const formProfile = () => ({
+    id: old ? old.id : undefined, name: f('pf-name').value.trim(), provider: f('pf-prov').value, model: f('pf-model').value.trim(),
+    key: f('pf-key').value.trim() || (old && old.provider === f('pf-prov').value ? old.key : '') || (old ? old.key : ''),
+    baseUrl: f('pf-url').value.trim(), ctx: Math.max(0, +f('pf-ctx').value || 0),
+    webAsk: !!(f('pf-webask') && f('pf-webask').checked),   // cho phép dòng prompt hỏi Claude/Gemini (mặc định tắt)
+    noVision: !!(f('pf-novision') && f('pf-novision').checked),   // model không xem được ảnh → luôn OCR (mặc định tắt)
+  });
+  const out = t => { const o = f('pf-out'); o.style.display = 'block'; o.textContent = t; };
+  f('pf-fetch').onclick = async () => {
+    const c = profileCfg(formProfile(), settings); out('Đang lấy danh sách mô hình…');
+    try {
+      const r = c.wire === 'anthropic'
+        ? await Host.http('GET', c.base + '/v1/models?limit=100', { 'x-api-key': c.key, 'anthropic-version': '2023-06-01' })
+        : await Host.http('GET', c.base + '/models', c.key ? { authorization: 'Bearer ' + c.key } : {});
+      if (r.status !== 200) return out('✕ ' + parseApiError(r.status, r.text));
+      const list = (JSON.parse(r.text).data || JSON.parse(r.text).models || []);
+      const ids = list.map(m => m.id || m.name).filter(Boolean);
+      // ghi nhớ ngữ cảnh máy chủ báo cho từng model (để tự đặt theo model)
+      for (const m of list) { const id = m.id || m.name; const n = +(m.context_length || m.max_context_length || m.max_context_window_tokens || m.context_window || (m.context || {}).total || (m.limits || {}).max_context_tokens || 0); if (id && n > 0) modelCtx[id] = n; }
+      f('pf-models').innerHTML = ids.map(i => `<option value="${esc(i)}">`).join('');
+      out(`✓ ${ids.length} mô hình — chạm ô “Mô hình” để chọn:\n` + ids.slice(0, 40).join('\n') + (ids.length > 40 ? '\n…' : ''));
+      if (!f('pf-model').value && ids.length === 1) f('pf-model').value = ids[0];
+      // tự điền ngữ cảnh theo model nếu người dùng chưa nhập VÀ không đặt giới hạn token prompt (giới hạn = 0)
+      if ((+f('pf-ctx').value || 0) === 0 && (+settings.promptLimit || 0) === 0 && modelCtx[f('pf-model').value.trim()]) f('pf-ctx').value = modelCtx[f('pf-model').value.trim()];
+      sync();
+    } catch (e) { out('✕ ' + e.message); }
+  };
+  f('pf-test').onclick = async () => {
+    const c = profileCfg(formProfile(), settings); out('Đang kiểm tra…');
+    try {
+      const msgs = [{ role: 'user', content: [{ type: 'text', text: 'Trả lời đúng một từ: OK' }] }];
+      const r = await (c.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(Object.assign({}, c, { maxTokens: 20 }), 'Test', msgs, [], () => {}, {});
+      out('✓ Kết nối được — mô hình trả lời: ' + r.blocks.filter(b => b.type === 'text').map(b => b.text).join(' ').slice(0, 80));
+    } catch (e) { out('✕ ' + e.message.slice(0, 400)); }
+  };
+  f('pf-save').onclick = () => {
+    const np = formProfile();
+    if (np.provider === 'custom' && !np.baseUrl) return out('✕ Provider tuỳ chỉnh cần Base URL');
+    if (!np.model) np.model = (PROVIDERS[np.provider] || {}).model || '';
+    if (!np.model) return out('✕ Nhập tên mô hình');
+    const saved = upsertProfile(np, !old);
+    closeSheet(); toast((old ? 'Đã lưu: ' : 'Đã thêm và đang dùng: ') + profileName(saved));
+    if ($('#settings').classList.contains('on')) renderSettings(); else render();
+  };
+  if (f('pf-del')) f('pf-del').onclick = async () => {
+    if (!await uiConfirm(`Xoá mô hình “${profileName(old)}”?`, {ok:'Xoá', danger:true})) return;
+    deleteProfile(old.id); closeSheet(); toast('Đã xoá'); if ($('#settings').classList.contains('on')) renderSettings(); else render();
+  };
+}
+$('#btn-plus').onclick = () => sheet(`
+  <button class="opt" data-s="cam"><span class="oi">${MI.cam}</span><span class="ot"><b>Chụp ảnh</b><small>Chụp rồi đính vào tin nhắn</small></span></button>
+  <button class="opt" data-s="img"><span class="oi">${MI.img}</span><span class="ot"><b>Ảnh</b><small>Chọn ảnh từ máy (model xem được)</small></span></button>
+  <button class="opt" data-s="file"><span class="oi">${MI.file}</span><span class="ot"><b>Tệp</b><small>Đính tệp — lưu vào /root/uploads cho agent dùng</small></span></button>
+  <button class="opt" data-s="browser"><span class="oi">${MI.globe}</span><span class="ot"><b>Mở trình duyệt</b><small>Ngăn trình duyệt mà Octopus điều khiển được</small></span></button>
+  <button class="opt" data-s="page"><span class="oi">${MI.page}</span><span class="ot"><b>Hỏi về trang đang mở</b><small>Đưa trang hiện tại vào tin nhắn</small></span></button>
+  <button class="opt" data-s="bang"><span class="oi">${MI.cmd}</span><span class="ot"><b>Chạy lệnh trực tiếp</b><small>Gõ <code>!lệnh</code> — chạy ngay trong Linux, không qua AI</small></span></button>
+  <button class="opt" data-s="term"><span class="oi">${MI.term}</span><span class="ot"><b>Mở Terminal</b><small>Terminal Linux tích hợp</small></span></button>`, s => {
+  if (s === 'cam') $('#pick-cam').click();
+  if (s === 'img') $('#pick-img').click();
+  if (s === 'file') $('#pick-any').click();
+  if (s === 'browser') { setBrowserHidden(false); Host.call('browser', 'half'); }
+  if (s === 'page') { const b = JSON.parse(Host.call('browserState') || '{}'); if (!b.url || b.url === 'about:blank') return toast('Trình duyệt chưa mở trang nào'); window.__prefill(`Về trang đang mở (${b.title} — ${b.url}): `); }
+  if (s === 'bang') window.__prefill('!');
+  if (s === 'term') openTerminal();
+});
+
+/* ───── đính kèm ảnh / tệp vào tin nhắn (pendingAtt khai báo sớm, gần updateComposer) ───── */
+function renderAtt() {
+  const el = $('#att'); if (!el) return;
+  el.style.display = pendingAtt.length ? 'flex' : 'none';
+  el.innerHTML = pendingAtt.map((a, i) => a.kind === 'image'
+    ? `<div class="att-i"><img src="${a.url}"><button class="att-x" data-attx="${i}" aria-label="Bỏ">×</button></div>`
+    : `<div class="att-i att-f"><span class="att-ic">${MI.file}</span><span class="att-n">${esc(a.name)}${a.ok === false ? ' ⚠' : ''}</span><button class="att-x" data-attx="${i}" aria-label="Bỏ">×</button></div>`).join('');
+  updateComposer();
+}
+$('#att').addEventListener('click', e => { const b = e.target.closest('[data-attx]'); if (b) { pendingAtt.splice(+b.dataset.attx, 1); renderAtt(); } });
+// Nén/thu nhỏ ảnh trước khi gửi model (giảm mạnh dung lượng base64 → ít "token" & nhẹ mạng). Giữ đủ nét để đọc chữ.
+function compressImage(dataUrl, maxDim, quality) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+      const scale = Math.min(1, (maxDim || 1400) / Math.max(w, h));
+      w = Math.max(1, Math.round(w * scale)); h = Math.max(1, Math.round(h * scale));
+      try {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(c.toDataURL('image/jpeg', quality || 0.72));
+      } catch (e) { resolve(dataUrl); }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+function pickFiles(list) {
+  for (const f of Array.from(list || [])) {
+    const isImg = /^image\//.test(f.type) || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(f.name || '');
+    const rd = new FileReader();
+    rd.onload = async () => {
+      const res = String(rd.result || ''); const b64 = res.slice(res.indexOf(',') + 1);
+      const safe = ((f.name || (isImg ? 'image.jpg' : 'file'))).replace(/[^\w.\-]+/g, '_');
+      const path = '/root/uploads/' + safe;
+      // Luôn lưu BẢN GỐC ra /root/uploads — để agent xử lý/OCR nét (kể cả khi model không xem được ảnh)
+      let ok = false; try { const r = await Host.exec(`mkdir -p /root/uploads && base64 -d > ${shq(path)}`, [], { stdin: b64, timeoutSec: 90 }); ok = !r.exitCode; } catch (e) { }
+      if (isImg) {
+        // Gửi cho model bản ĐÃ NÉN (nhỏ hơn nhiều) thay vì bản gốc
+        let small = res; try { small = await compressImage(res, 1400, 0.72); } catch (e) { }
+        const sB64 = small.slice(small.indexOf(',') + 1);
+        const kb = Math.round(sB64.length * 3 / 4 / 1024);
+        pendingAtt.push({ kind: 'image', name: f.name || safe, mime: 'image/jpeg', data: sB64, url: small, path: ok ? path : null });
+        renderAtt();
+        if (chat && chat._noImg) toast('Model này không xem được ảnh — đã lưu vào /root/uploads để agent xử lý.');
+        else toast(`Ảnh đã nén còn ~${kb}KB để gửi`);
+      } else {
+        pendingAtt.push({ kind: 'file', name: f.name || safe, path: ok ? path : null, ok });
+        renderAtt(); toast(ok ? 'Đã đính tệp → ' + path : 'Lưu tệp lỗi');
+      }
+    };
+    rd.readAsDataURL(f);
+  }
+}
+['pick-cam', 'pick-img', 'pick-any'].forEach(id => { const el = $('#' + id); if (el) el.addEventListener('change', e => { pickFiles(e.target.files); e.target.value = ''; }); });
+/* ✕ (hoặc Quay lại, hoặc bấm 🌐 để ẩn) → đoạn chat này dùng trình duyệt ngầm; bấm 🌐 để hiện lại */
+function setBrowserHidden(h) { if (!chat) return; chat.browserHidden = h; if (!h) $('#btn-browser').classList.remove('bg'); saveChat(chat); }
+window.__browserUser = m => { setBrowserHidden(m === 'hidden'); toast('Đã ẩn trình duyệt — Octopus vẫn dùng ngầm trong đoạn chat này. Bấm 🌐 để xem lại.'); };
+window.__dl = d => {
+  if (d.status === 'done') toast(`📥 Đã tải xuống ${d.name} → ${d.linux_path || d.path}`);
+  else if (d.status === 'error') toast(`Tải xuống lỗi: ${d.name} — ${d.error || ''}`);
+  else if (!d.received) toast(`Đang tải ${d.name}…`);
+};
+window.__browserBg = () => $('#btn-browser').classList.add('bg');
+$('#btn-browser').onclick = () => {
+  if (!Host.native) return toast('Trình duyệt tích hợp chỉ có trong app');
+  let mode = 'hidden'; try { mode = JSON.parse(Host.call('browserState') || '{}').mode || 'hidden'; } catch (e) {}
+  setBrowserHidden(mode !== 'hidden');
+  Host.call('browser', mode === 'hidden' ? 'half' : 'hidden');
+};
+window.__browserMode = m => { $('#btn-browser').classList.toggle('on', m !== 'hidden'); if (m !== 'hidden') $('#btn-browser').classList.remove('bg'); };
+$('#title-btn').onclick = async () => { if (chat && chat.messages.length) { const n = await uiPrompt('Tên đoạn chat', chat.title); if (n != null && n.trim()) { chat.title = n.trim(); saveChat(chat); render(); } } };
+
+/* ───── cài đặt ───── */
+function openSettings(focus) { if (focus) { window.__secCol = window.__secCol || {}; window.__secCol['sec-' + focus] = false; } renderSettings(); $('#settings').classList.add('on'); if (focus) setTimeout(() => { const el = document.getElementById('sec-' + focus); if (el) el.scrollIntoView({ block: 'start' }); }, 250); }
+$('#set-back').onclick = () => { $('#settings').classList.remove('on'); render(); };
+function renderSettings() {
+  const lx = Host.linux();
+  $('#set-body').innerHTML = `
+  <div class="sec" id="sec-models">Mô hình AI đã lưu</div>
+  <div class="grp" id="pf-list">${profiles().length ? profiles().map(p => {
+    const on = getActive() && getActive().id === p.id;
+    return `<div class="row prof${on ? ' on' : ''}" data-pid="${esc(p.id)}">${pAvatar(p)}<div class="rl"><b>${esc(profileName(p))}</b>${on ? ' <span class="pon">Đang dùng</span>' : ''}<small>${pSub(p)}${p.key ? ' · 🔑 ' + esc(maskKey(p.key)) : ''}${p.baseUrl ? ' · ' + esc(p.baseUrl.replace(/^https?:\/\//, '').slice(0, 32)) : ''}${+p.ctx ? ' · ' + (+p.ctx).toLocaleString('vi-VN') + ' token' : ''}</small></div>
+      <button class="ib sm" data-pedit="${esc(p.id)}" aria-label="Sửa">✎</button><button class="ib sm" data-pdel="${esc(p.id)}" aria-label="Xoá">🗑</button></div>`;
+  }).join('') : '<div class="row"><div class="rl">Chưa có mô hình nào<small>Thêm Claude, OpenAI, Gemini, DeepSeek, OpenRouter, Ollama hoặc máy chủ riêng (llama.cpp/Kaggle)…</small></div></div>'}</div>
+  <div class="btns" style="margin-top:10px"><button class="btn pri" id="pf-add">＋ Thêm mô hình</button></div>
+  <p style="color:var(--muted);font-size:12.5px;margin:8px 2px 0">Chạm một mô hình để dùng. Mỗi mô hình có key, Base URL và ngữ cảnh riêng — có thể lưu nhiều key của cùng một provider.</p>
+
+  <div class="sec" id="sec-linux">Linux tích hợp — terminal của agent</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Trạng thái<small>${lx.installed ? `Alpine Linux ${esc(lx.release)} · ${esc(lx.arch)} · ${esc((lx.shell || '').replace('/bin/', ''))}` : (lx.proot === false ? 'APK thiếu proot cho máy này (' + esc(lx.abi) + ')' : 'Chưa cài')}</small></div><i class="dot ${lx.installed ? 'ok' : 'bad'}"></i></div>
+    <div class="row col">${linuxInstallHTML(true)}</div>
+    <div class="row"><div class="rl">Truy cập bộ nhớ máy<small>${lx.storage ? 'Đã cho phép — bộ nhớ máy nằm ở /sdcard' : 'Cho agent đọc/ghi Download, Ảnh… tại /sdcard'}</small></div>${lx.storage ? '<span class="okc">✓</span>' : '<button class="btn" id="lx-storage">Cho phép</button>'}</div>
+    <div class="row"><div class="rl">Terminal<small>Gõ lệnh trực tiếp, cài gói bằng <code>apk add</code></small></div><button class="btn" id="lx-term">Mở</button></div>
+    <div class="row col"><div class="rl">Chạy thử</div><div class="btns"><button class="btn" id="lx-test">Chạy lệnh thử</button></div><pre class="term" id="lx-out" style="display:none"></pre></div>
+    ${lx.installed ? '<div class="row"><div class="rl">Xoá môi trường Linux<small>Xoá mọi gói và file trong Linux</small></div><button class="btn" id="lx-reset" style="color:var(--err)">Xoá</button></div>' : ''}
+  </div>
+
+  <div class="sec" id="sec-root">Quyền root</div>
+  ${(() => { const rs = Host.rootStatus(); return `<div class="grp">
+    <div class="row"><div class="rl">Trạng thái<small>${rs.rooted ? `Máy đã root${rs.manager ? ' · ' + esc(rs.manager) : ''}${rs.su ? ' · ' + esc(rs.su) : ''}` : 'Không phát hiện root (không có su)'}</small></div><i class="dot ${rs.granted ? 'ok' : 'bad'}"></i></div>
+    <div class="row col"><div class="rl">${rs.granted ? 'Octopus đã có quyền root' : 'Cấp quyền root cho Octopus'}<small>${rs.granted ? esc((rs.info || '').split('\n')[0]) : 'Trình quản lý root (Magisk / KernelSU / APatch) sẽ hỏi bạn cho phép. Agent dùng công cụ android_shell (root) để truy cập /system, /data, dữ liệu app khác.'}</small></div>
+      <div class="btns"><button class="btn ${rs.granted ? '' : 'pri'}" id="rt-req">${rs.granted ? 'Kiểm tra lại' : 'Kiểm tra & xin quyền root'}</button>${rs.granted ? '<button class="btn ghost" id="rt-revoke">Thu hồi</button>' : ''}</div>
+      <pre class="term" id="rt-out" style="display:none"></pre></div>
+    <div class="row"><div class="rl">Chạy lệnh root không cần hỏi<small>Nguy hiểm — agent có thể sửa hệ thống mà không xác nhận</small></div><div class="sw ${settings.rootAuto ? 'on' : ''}" id="s-rootauto"></div></div>
+  </div>`; })()}
+
+  <div class="sec">Quyền</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Hỏi trước khi chạy lệnh / sửa file<small>Tắt = agent tự chạy mọi lệnh (giống “auto-accept”)</small></div><div class="sw ${settings.permission !== 'auto' ? 'on' : ''}" id="s-perm"></div></div>
+  </div>
+
+  <div class="sec">Cá nhân hoá</div>
+  <div class="grp">
+    <div class="row col"><div class="rl">Tên của bạn</div><input type="text" id="s-name" value="${esc(settings.name)}" placeholder="để Octopus chào bạn"></div>
+    <div class="row col"><div class="rl">Hướng dẫn tuỳ chỉnh<small>Octopus luôn làm theo trong mọi đoạn chat</small></div><textarea id="s-instr" rows="4">${esc(settings.instructions)}</textarea></div>
+  </div>
+
+  <div class="sec">Giao diện &amp; giọng nói</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Chủ đề</div><div class="seg" id="s-theme">${[['auto', 'Tự động'], ['light', 'Sáng'], ['dark', 'Tối']].map(([k, l]) => `<button data-v="${k}" class="${settings.theme === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="row"><div class="rl">Giữ màn hình luôn sáng<small>Màn hình không tự tắt khi đang mở Octopus</small></div><div class="sw ${settings.keepScreen !== false ? 'on' : ''}" id="s-screen"></div></div>
+    <div class="row" id="s-overlay"><div class="rl">Cửa sổ nổi khi điều khiển máy<small>Khi Octopus mở/điều khiển app khác, tự hiện cửa sổ nổi: tiến trình + nút Mở/Dừng + vài tin nhắn mới. Kéo 🐙 để di chuyển, chạm 🐙 để thu nhỏ dần (đầy đủ → chỉ nút → chỉ tiến trình), kéo ⤢ để đổi cỡ (số tin hiện theo kích thước)</small></div><span class="chev" id="s-overlay-st">›</span></div>
+    <div class="row"><div class="rl">Luôn hiện bong bóng nổi<small>Giữ bong bóng Octopus trên màn hình kể cả khi KHÔNG chạy phiên (lúc bạn thoát ra ngoài). Chạm nút Mở trên bong bóng để quay lại app chat/chọn phiên. Khi chụp màn hình, bong bóng tự ẩn để không dính vào ảnh.</small></div><div class="sw ${settings.bubbleAlways ? 'on' : ''}" id="s-bubble"></div></div>
+    <div class="row"><div class="rl">Chế độ giọng nói<small>Nói xong tự gửi, đọc to câu trả lời</small></div><div class="sw ${settings.voice ? 'on' : ''}" id="s-voice"></div></div>
+  </div>
+
+  <div class="sec" id="sec-tools">Công cụ tự tạo</div>
+  <div class="grp" id="ct-list">${(settings.customTools || []).length ? settings.customTools.map(t => `<div class="row"><span class="pav pv-custom">🧩</span><div class="rl"><b>${esc(t.name)}</b><small>${esc(t.description || '')}${(t.params || []).length ? ' · ' + esc(t.params.map(p => p.name).join(', ')) : ''}</small></div><button class="ib sm" data-ctdel="${esc(t.name)}" aria-label="Xoá">🗑</button></div>`).join('') : '<div class="row"><div class="rl">Chưa có công cụ tự tạo<small>Octopus tự tạo công cụ mới (chạy script Linux) khi cần làm lặp lại một việc — bạn có thể nhờ: “tạo công cụ xem thời tiết theo thành phố”.</small></div></div>'}</div>
+
+  <div class="sec" id="sec-skills">Kỹ năng (nạp theo lúc cần)</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Kỹ năng đã lưu<small>Mỗi kỹ năng là một gói HƯỚNG DẪN cho một loại việc. Danh mục (tên + khi nào dùng) hiện ở đầu prompt; agent gọi use_skill để nạp hướng dẫn đầy đủ khi gặp việc hợp — không tốn ngữ cảnh lúc không dùng</small></div></div>
+    <div id="skill-list">${skillListHTML()}</div>
+    <div id="skill-form" style="display:none"></div>
+    <button class="btn pri" id="skill-add" style="margin-top:6px">+ Thêm kỹ năng</button>
+  </div>
+
+  ${(settings.patches || []).length ? `<div class="sec" id="sec-patches">Bản vá tự sửa (Octopus tự viết)</div>
+  <div class="grp" id="pt-list">
+    <div class="row"><div class="rl">Tắt tất cả bản vá<small>Dùng khi một bản vá làm app chạy sai — tắt để khôi phục</small></div><div class="sw ${!settings.patchesOff ? 'on' : ''}" id="s-patchoff"></div></div>
+    ${settings.patches.map(p => `<div class="row"><span class="pav pv-custom">🛠</span><div class="rl"><b>${esc(p.name)}</b><small>JavaScript tự chạy khi mở app</small></div><button class="ib sm" data-ptdel="${esc(p.name)}" aria-label="Xoá">🗑</button></div>`).join('')}
+  </div>` : ''}
+
+  <div class="sec">Nhật ký kiểm toán</div>
+  <div class="grp">
+    <div class="row" id="s-audit-open"><div class="rl">Xem nhật ký<small>Ghi lại mọi lệnh/hành động của agent để xem lại</small></div><span class="chev">›</span></div>
+    <div class="row"><div class="rl">Tạm dừng ghi nhật ký<small>Không ghi hành động mới (vẫn giữ nhật ký cũ)</small></div><div class="sw ${settings.auditOff ? 'on' : ''}" id="s-auditoff"></div></div>
+  </div>
+
+  <div class="sec" id="sec-compact">Nén &amp; ngữ cảnh</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Tóm tắt khi nén lịch sử<small>Khi hội thoại quá dài, model tự tóm tắt các lượt cũ (theo tầng: nhiều tóm tắt nhỏ gộp dần thành tóm tắt lớn), tập trung vào việc đã làm + lệnh đã dùng — đỡ "quên"</small></div><div class="sw ${settings.summarize !== false ? 'on' : ''}" id="s-summarize"></div></div>
+    <div class="row"><div class="rl">Tự nhớ lại tin cũ liên quan<small>Tin đã nén KHÔNG bị xoá. Mỗi lượt mới, app tự tìm trong phần đã nén các tin liên quan tới yêu cầu của bạn và đưa đoạn trích cho agent. Agent cũng tự gọi history_search / history_read (tìm cả các đoạn chat trước) khi thiếu thông tin</small></div><div class="sw ${settings.autoRecall !== false ? 'on' : ''}" id="s-recall"></div></div>
+    <div class="row"><div class="rl">Giới hạn token prompt<small>Ép prompt (system + hội thoại) không vượt số token này: vượt là tự tóm tắt lượt cũ để giữ dưới mức. 0 = tự động theo ngữ cảnh máy chủ</small></div><input type="number" id="s-promptlimit" min="0" max="2000000" step="1000" value="${+settings.promptLimit || 0}"></div>
+    <div class="row"><div class="rl">Số tin gộp mỗi lần nén<small>Mỗi lần nén sẽ tóm tắt khoảng bao nhiêu tin cũ thành một ghi chú (mặc định 10)</small></div><input type="number" id="s-cchunk" min="2" max="100" value="${+settings.compactChunk || 10}"></div>
+    <div class="row"><div class="rl">Số tin mới nhất giữ nguyên<small>Bao nhiêu tin gần nhất KHÔNG nén. 0 = tự động: luôn giữ tối thiểu 10 tin mới nhất, thêm nữa nếu còn chỗ. Mỗi tầng tóm tắt chỉ đưa các bản MỚI NHẤT (bằng số tin gộp) vào prompt</small></div><input type="number" id="s-ckeep" min="0" max="100" value="${+settings.compactKeep || 0}"></div>
+    <div class="row"><div class="rl">Thời gian chờ tóm tắt (phút)<small>Model chạy máy có thể tóm tắt chậm. Mặc định 10 phút. Nếu quá giờ mà vẫn chưa xong thì bỏ, và nén bằng cách CHỈ lưu lệnh (không lưu kết quả) — tin gốc vẫn còn để đọc lại</small></div><input type="number" id="s-sumto" min="1" max="60" value="${+settings.sumTimeout || 10}"></div>
+    <div class="row"><div class="rl">Lưu kết quả lớn ra file<small>Kết quả công cụ quá dài (>8000 ký tự) tự lưu ra file, chỉ giữ phần đầu + đường dẫn trong ngữ cảnh (model dùng read_file đọc đầy đủ khi cần)</small></div><div class="sw ${settings.offloadBig !== false ? 'on' : ''}" id="s-offload"></div></div>
+    <div class="row"><div class="rl">Cắt gọt lịch sử trước khi gửi<small>TẮT (khuyên dùng): gửi đủ lịch sử, chỉ cắt khi máy chủ báo tràn token rồi gửi lại. BẬT: cắt sẵn theo ước lượng ngay từ lần đầu (ít round-trip hơn với máy chủ ngữ cảnh nhỏ)</small></div><div class="sw ${settings.preTrim === true ? 'on' : ''}" id="s-pretrim"></div></div>
+  </div>
+
+  <div class="sec" id="sec-sched">Hẹn giờ &amp; lặp</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Việc hẹn giờ<small>CHỈ chạy khi app đang mở. Tới giờ, Octopus tự tạo một phiên mới và chạy yêu cầu (vd mỗi sáng tóm tắt tin). Kết quả ở phiên mới trong danh sách đoạn chat; có thông báo khi chạy & khi xong</small></div></div>
+    <div id="sched-list">${schedListHTML()}</div>
+    <div id="sched-form" style="display:none"></div>
+    <button class="btn pri" id="sched-add" style="margin-top:6px">+ Thêm việc hẹn giờ</button>
+  </div>
+
+  <div class="sec" id="sec-phone">Điều khiển điện thoại (không cần root)</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Điều khiển bằng Trợ năng<small>Khi BẬT, agent có công cụ đọc màn hình và chạm/vuốt/gõ/bấm phím để điều khiển cả máy — không cần root. Phải bật thêm dịch vụ “Octopus” trong Cài đặt Trợ năng của hệ thống.</small></div><div class="sw ${settings.a11yControl ? 'on' : ''}" id="s-a11y"></div></div>
+    <div class="row" id="row-a11yopen" style="${settings.a11yControl ? '' : 'display:none'}"><div class="rl">Dịch vụ Trợ năng hệ thống<small id="a11y-st">Kiểm tra…</small></div><button class="btn" id="s-a11yopen">Mở Cài đặt</button></div>
+    <div class="row" id="row-screencap" style="${settings.a11yControl ? '' : 'display:none'};padding-left:22px;border-left:3px solid var(--line)"><div class="rl">↳ Chụp màn hình (phụ trợ)<small>TÍNH NĂNG PHỤ TRỢ cho Điều khiển bằng Trợ năng: cho agent chụp màn hình (MediaProjection) để model CÓ THỊ GIÁC “nhìn” giao diện. KHÔNG bắt buộc — Trợ năng một mình đã điều khiển được. Cấp quyền một lần ở hộp của hệ thống.</small></div><div class="sw ${settings.a11yControl && settings.screenCap ? 'on' : ''}" id="s-screencap"></div></div>
+  </div>
+
+  <div class="sec" id="sec-adv">Nâng cao</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Không giới hạn số bước<small>Agent chạy tới khi tự xong việc — bấm ■ để dừng bất cứ lúc nào</small></div><div class="sw ${settings.unlimitedSteps ? 'on' : ''}" id="s-unlim"></div></div>
+    <div class="row" id="row-steps" style="${settings.unlimitedSteps ? 'display:none' : ''}"><div class="rl">Số bước tối đa mỗi lượt</div><input type="number" id="s-steps" min="1" value="${settings.maxSteps}"></div>
+    <div class="row"><div class="rl">Số bước tối đa của agent con<small>Giới hạn bước cho mỗi việc phụ giao qua spawn_agent (mặc định 50). Agent có thể đặt riêng thấp hơn khi gọi</small></div><input type="number" id="s-substeps" min="1" max="200" value="${+settings.subAgentSteps || 50}"></div>
+    <div class="row"><div class="rl">Cho agent sửa mã nguồn app (nâng cao)<small>Khi BẬT, agent có công cụ tự đọc/sửa/thêm/xoá mã nguồn của chính app (app.js, agent.js, native.js, css, html) rồi nạp lại để áp dụng — thêm tính năng, sửa prompt, mô tả tool, thêm nút… theo lời bạn. Rủi ro: sửa sai có thể hỏng giao diện (app tự khôi phục bản gốc nếu không khởi động được; hoặc dùng "Khôi phục mã nguồn gốc")</small></div><div class="sw ${settings.selfEdit ? 'on' : ''}" id="s-selfedit"></div></div>
+    <div class="row" id="row-srcreset" style="${settings.selfEdit ? '' : 'display:none'}"><div class="rl">Khôi phục mã nguồn gốc<small>Bỏ mọi chỉnh sửa, về bản đi kèm APK</small></div><button class="btn" id="s-srcreset" style="color:var(--err)">Khôi phục</button></div>
+    <div class="row"><div class="rl">max_tokens</div><input type="number" id="s-maxtok" value="${settings.maxTokens}"></div>
+    <div class="row"><div class="rl">Không giới hạn thời gian<small>Lệnh chạy bao lâu cũng được — chỉ dừng khi bạn bấm ■ (vẫn có trần 24 giờ để không kẹt mãi)</small></div><div class="sw ${settings.noTimeLimit ? 'on' : ''}" id="s-notime"></div></div>
+    <div class="row" id="row-cmdto" style="${settings.noTimeLimit ? 'display:none' : ''}"><div class="rl">Thời gian chờ lệnh (giây)<small>Mặc định cho bash/android khi agent không tự đặt; quá hạn sẽ tự huỷ để tránh treo (5–3600)</small></div><input type="number" id="s-cmdto" min="5" max="3600" value="${settings.cmdTimeout || 120}"></div>
+    <div class="row"><div class="rl">Luôn hỏi lại trước khi dừng<small>Khi tưởng đã xong, agent tự kiểm tra lại "nhiệm vụ thực sự hoàn thành chưa" — chưa thì làm tiếp. Tắt để dừng ngay khi model nghĩ là xong</small></div><div class="sw ${settings.verifyAlways !== false ? 'on' : ''}" id="s-verify"></div></div>
+    <div class="row" id="row-vrounds" style="${settings.verifyAlways === false ? 'display:none' : ''}"><div class="rl">Số lần hỏi lại mỗi lượt<small>Tối đa bao nhiêu lần tự kiểm tra trong một lượt (1–5)</small></div><input type="number" id="s-vrounds" min="1" max="5" value="${settings.verifyRounds || 1}"></div>
+    <div class="row"><div class="rl">Cơ chế chống kẹt<small>Hỏi model: khi phát hiện DẤU HIỆU kẹt thì hỏi model tự kiểm tra ngay; nếu đúng là lặp/sai hướng thì chèn một tin nhắc như bạn gửi để nó đổi hướng. KHÔNG BAO GIỜ tự dừng agent. Tắt: không dùng gì</small></div><select id="s-antistuckmode" style="padding:8px 10px;border-radius:10px"><option value="llm" ${(settings.antiStuckMode || 'llm') !== 'off' ? 'selected' : ''}>Hỏi model (không tự dừng)</option><option value="off" ${settings.antiStuckMode === 'off' ? 'selected' : ''}>Tắt</option></select></div>
+    <div class="row"><div class="rl">Chu kỳ kiểm tra kẹt (lượt)<small>Ngoài lúc có dấu hiệu kẹt, cứ sau bấy nhiêu lượt lại hỏi model tự kiểm tra ĐỊNH KỲ một lần. Khi có kiểm tra (kể cả do phát hiện kẹt) thì đếm lại từ đầu. Mặc định 20</small></div><input type="number" id="s-stuckevery" min="5" max="200" value="${+settings.stuckCheckEvery || 20}"></div>
+    <div class="row"><div class="rl">Báo khi ngữ cảnh tụt (%)<small>Tụt sâu hơn mức này so với đỉnh trong phiên thì báo "có thể mất lịch sử" (và là một trong các điều kiện hỏi xác nhận khi agent lập lại kế hoạch). Mặc định 60%</small></div><input type="number" id="s-ctxdrop" min="20" max="95" value="${+settings.ctxDropPct || 60}"></div>
+    <div class="row"><div class="rl">Ngôn ngữ prompt hệ thống<small>Hướng dẫn gửi cho model viết bằng tiếng Việt hay tiếng Anh. Model nhỏ thường theo tiếng Việt tốt hơn nếu bạn chủ yếu dùng tiếng Việt</small></div><select id="s-promptlang" style="padding:8px 10px;border-radius:10px"><option value="en" ${settings.promptLang !== 'vi' ? 'selected' : ''}>English</option><option value="vi" ${settings.promptLang === 'vi' ? 'selected' : ''}>Tiếng Việt</option></select></div>
+    <div class="row"><div class="rl">Prompt thu gọn (cho model nhỏ)<small>Rút ngắn hướng dẫn hệ thống, ít mệnh lệnh tuyệt đối hơn — model nhỏ/ngữ cảnh hẹp đỡ loạn. Tắt = bản đầy đủ chi tiết</small></div><div class="sw ${settings.leanPrompt === true ? 'on' : ''}" id="s-leanprompt"></div></div>
+    <div class="row"><div class="rl">Trí nhớ xuyên phiên<small>Agent nhớ sở thích của bạn, sự thật và bài học/lỗi GIỮA các phiên — tự ghi lỗi khi lệnh thất bại, tự nạp lại khi liên quan (càng dùng càng khôn). Tắt để không ghi và không dùng</small></div><div class="sw ${settings.memoryOff !== true ? 'on' : ''}" id="s-memory"></div></div>
+    <div class="row"><div class="rl">Ghi nhớ đã lưu<small>${(settings.memory || []).length} mục xuyên phiên</small></div><div style="display:flex;gap:8px"><button class="btn" id="s-mem-view">Xem</button><button class="btn" id="s-mem-clear" style="color:var(--err)">Xoá hết</button></div></div>
+    <div id="mem-list" style="display:none;margin:0 2px"></div>
+    <div class="row"><div class="rl">Xoá toàn bộ đoạn chat</div><button class="btn" id="s-wipe" style="color:var(--err)">Xoá</button></div>
+  </div>
+  <p style="color:var(--muted);font-size:12.5px;margin:18px 2px">Octopus ${esc(Host.info().version || '')} · API key chỉ lưu trong bộ nhớ riêng của app và chỉ gửi tới provider bạn chọn. Lấy cảm hứng từ Octopus SI-OS.</p>`;
+
+  const persistForm = () => {
+    settings.name = $('#s-name').value.trim(); settings.instructions = $('#s-instr').value;
+    settings.maxSteps = +$('#s-steps').value || 60; settings.maxTokens = +$('#s-maxtok').value || 8192;
+    if ($('#s-substeps')) settings.subAgentSteps = Math.max(1, Math.min(+$('#s-substeps').value || 50, 200));
+    if ($('#s-cmdto')) settings.cmdTimeout = Math.max(5, Math.min(+$('#s-cmdto').value || 120, 3600));
+    if ($('#s-vrounds')) settings.verifyRounds = Math.max(1, Math.min(+$('#s-vrounds').value || 1, 5));
+    if ($('#s-promptlimit')) settings.promptLimit = Math.max(0, Math.min(+$('#s-promptlimit').value || 0, 2000000));
+    if ($('#s-cchunk')) settings.compactChunk = Math.max(2, Math.min(+$('#s-cchunk').value || 10, 100));
+    if ($('#s-ckeep')) settings.compactKeep = Math.max(0, Math.min(+$('#s-ckeep').value || 0, 100));
+    if ($('#s-sumto')) settings.sumTimeout = Math.max(1, Math.min(+$('#s-sumto').value || 10, 60));
+    saveSettings(); updateComposer();
+  };
+  $('#pf-add').onclick = () => editProfile(null);
+  $('#ct-list').onclick = async e => {
+    const d = e.target.closest('[data-ctdel]'); if (!d) return;
+    const n = d.dataset.ctdel;
+    if (!await uiConfirm(`Xoá công cụ tự tạo “${n}”?`, {ok:'Xoá', danger:true})) return;
+    settings.customTools = (settings.customTools || []).filter(t => t.name !== n);
+    saveSettings(); renderSettings(); toast('Đã xoá công cụ ' + n);
+  };
+  if ($('#s-notime')) $('#s-notime').onclick = e => {
+    const on = e.currentTarget.classList.toggle('on');
+    settings.noTimeLimit = on; saveSettings();
+    const r = $('#row-cmdto'); if (r) r.style.display = on ? 'none' : '';
+    toast(on ? 'Không giới hạn thời gian lệnh — bấm ■ để dừng' : 'Đã đặt lại thời gian chờ lệnh');
+  };
+  if ($('#s-verify')) $('#s-verify').onclick = e => {
+    const on = e.currentTarget.classList.toggle('on');
+    settings.verifyAlways = on; saveSettings();
+    const r = $('#row-vrounds'); if (r) r.style.display = on ? '' : 'none';
+    toast(on ? 'Agent sẽ tự kiểm tra lại trước khi dừng' : 'Đã tắt tự kiểm tra — dừng ngay khi model nghĩ là xong');
+  };
+  if ($('#s-antistuckmode')) $('#s-antistuckmode').onchange = e => {
+    settings.antiStuckMode = e.target.value; settings.antiStuck = e.target.value !== 'off'; saveSettings();
+    toast(e.target.value === 'off' ? 'Chống kẹt: TẮT' : e.target.value === 'llm' ? 'Chống kẹt: Mới (hỏi model)' : e.target.value === 'both' ? 'Chống kẹt: Cả hai' : 'Chống kẹt: Cũ (chủ động)');
+  };
+  if ($('#s-ctxdrop')) $('#s-ctxdrop').onchange = e => { settings.ctxDropPct = Math.min(95, Math.max(20, +e.target.value || 60)); e.target.value = settings.ctxDropPct; saveSettings(); };
+  if ($('#s-stuckevery')) $('#s-stuckevery').onchange = e => { settings.stuckCheckEvery = Math.min(200, Math.max(5, Math.round(+e.target.value || 20))); e.target.value = settings.stuckCheckEvery; saveSettings(); };
+  if ($('#s-promptlang')) $('#s-promptlang').onchange = e => {
+    settings.promptLang = e.target.value === 'vi' ? 'vi' : 'en'; saveSettings();
+    toast(settings.promptLang === 'vi' ? 'Prompt hệ thống: Tiếng Việt' : 'Prompt hệ thống: English');
+  };
+  if ($('#s-leanprompt')) $('#s-leanprompt').onclick = e => {
+    settings.leanPrompt = e.currentTarget.classList.toggle('on'); saveSettings();
+    toast(settings.leanPrompt ? 'Prompt thu gọn: BẬT' : 'Prompt đầy đủ');
+  };
+  if ($('#s-memory')) $('#s-memory').onclick = e => {
+    settings.memoryOff = !e.currentTarget.classList.toggle('on'); saveSettings();
+    toast(settings.memoryOff ? 'Trí nhớ xuyên phiên: TẮT' : 'Trí nhớ xuyên phiên: BẬT');
+  };
+  const memKind = { pref: '⭐ sở thích', fact: '📌 sự thật', success: '✅ cách hiệu quả', error: '⚠️ bài học/lỗi', note: '📝 ghi chú' };
+  const renderMemList = () => {
+    const el = $('#mem-list'); if (!el) return;
+    const list = settings.memory || [];
+    el.innerHTML = list.length
+      ? list.map(m => `<div class="aud"><div class="ah"><span class="ai">🧠</span><b>${esc((memKind[m.kind] || m.kind))}</b><button class="insp-more" data-memdel="${esc(m.id)}" style="margin-left:auto;color:var(--err)">Xoá</button></div><div class="ao">${esc(m.text)}${m.tags && m.tags.length ? ' · <i>' + esc(m.tags.join(', ')) + '</i>' : ''}</div></div>`).join('')
+      : '<div class="aud"><div class="ao">Chưa có ghi nhớ nào.</div></div>';
+  };
+  if ($('#s-mem-view')) $('#s-mem-view').onclick = () => { const el = $('#mem-list'); const show = el.style.display === 'none'; el.style.display = show ? '' : 'none'; if (show) renderMemList(); };
+  if ($('#mem-list')) $('#mem-list').onclick = e => { const b = e.target.closest('[data-memdel]'); if (!b) return; settings.memory = (settings.memory || []).filter(m => m.id !== b.dataset.memdel); saveSettings(); renderMemList(); };
+  if ($('#s-mem-clear')) $('#s-mem-clear').onclick = async () => { if (!(settings.memory || []).length) return toast('Chưa có ghi nhớ nào'); if (await uiConfirm('Xoá TẤT CẢ ghi nhớ xuyên phiên? Không khôi phục được.', {ok:'Xoá hết', danger:true})) { settings.memory = []; saveSettings(); renderMemList(); renderSettings(); toast('Đã xoá toàn bộ trí nhớ'); } };
+  if ($('#s-selfedit')) $('#s-selfedit').onclick = async e => {
+    const el = e.currentTarget;
+    const on = !el.classList.contains('on');
+    if (on && !await uiConfirm('Cho agent TOÀN QUYỀN sửa mã nguồn của chính app? Agent sẽ có thể thêm/sửa/xoá tính năng, prompt, công cụ… Sửa sai có thể làm hỏng giao diện (app sẽ tự khôi phục bản gốc nếu không khởi động được).', { ok: 'Bật', danger: true })) return;
+    el.classList.toggle('on', on); settings.selfEdit = on; saveSettings();
+    const r = $('#row-srcreset'); if (r) r.style.display = on ? '' : 'none';
+    toast(on ? 'Đã bật: agent có thể sửa mã nguồn app' : 'Đã tắt sửa mã nguồn');
+  };
+  if ($('#s-srcreset')) $('#s-srcreset').onclick = async () => { if (await uiConfirm('Khôi phục mã nguồn app về bản gốc (bỏ mọi chỉnh sửa)? App sẽ nạp lại.', { ok: 'Khôi phục', danger: true })) { try { Host.uiReset(); } catch (e) {} } };
+  // Điều khiển điện thoại — Trợ năng
+  const a11ySt = () => { const el = $('#a11y-st'); if (!el) return; const on = !!(Host.a11y && Host.a11y.on()); el.textContent = on ? '✓ Dịch vụ đang BẬT — agent điều khiển được' : '⚠ Chưa bật dịch vụ Octopus trong Cài đặt Trợ năng'; el.style.color = on ? 'var(--ok, #3a3)' : 'var(--err)'; };
+  if ($('#s-a11y')) $('#s-a11y').onclick = async e => {
+    const el = e.currentTarget, on = !el.classList.contains('on');
+    if (on && !await uiConfirm('Bật điều khiển điện thoại bằng Trợ năng? Agent sẽ đọc được màn hình và chạm/vuốt/gõ thay bạn (không cần root). Bạn còn phải bật dịch vụ “Octopus” trong Cài đặt Trợ năng của hệ thống.', { ok: 'Bật', danger: true })) return;
+    el.classList.toggle('on', on); settings.a11yControl = on;
+    // Chụp màn hình là mục CON — chỉ hiện khi Trợ năng bật; tắt Trợ năng thì tắt luôn chụp màn hình
+    const ro = $('#row-a11yopen'); if (ro) ro.style.display = on ? '' : 'none';
+    const rc = $('#row-screencap'); if (rc) rc.style.display = on ? '' : 'none';
+    if (!on && settings.screenCap) { settings.screenCap = false; try { Host.capRevoke(); } catch (err) {} const sc = $('#s-screencap'); if (sc) sc.classList.remove('on'); }
+    saveSettings();
+    if (on) a11ySt();   // KHÔNG tự mở Cài đặt Trợ năng — người dùng tự bấm nút khi cần
+    toast(on ? 'Đã bật. Khi cần, bấm “Mở Cài đặt” để bật dịch vụ Trợ năng.' : 'Đã tắt điều khiển bằng Trợ năng (kèm chụp màn hình)');
+  };
+  if ($('#s-a11yopen')) { $('#s-a11yopen').onclick = () => { try { Host.a11y.open(); } catch (e) {} }; a11ySt(); }
+  // Điều khiển điện thoại — Chụp màn hình (MediaProjection)
+  if ($('#s-screencap')) $('#s-screencap').onclick = async e => {
+    const el = e.currentTarget, on = !el.classList.contains('on');
+    if (on && !settings.a11yControl) return toast('Hãy bật “Điều khiển bằng Trợ năng” trước — chụp màn hình là tính năng phụ trợ');
+    if (!on) { el.classList.remove('on'); settings.screenCap = false; saveSettings(); try { Host.capRevoke(); } catch (err) {} return toast('Đã tắt chụp màn hình'); }
+    // KHÔNG tự xin quyền — chỉ bật cờ; quyền sẽ xin khi người dùng tự bấm “Cấp quyền chụp”, hoặc khi agent cần lúc làm việc
+    el.classList.add('on'); settings.screenCap = true; saveSettings(); toast('Đã bật. Quyền chụp sẽ xin khi cần (hoặc bấm “Cấp quyền chụp”).');
+  };
+  if ($('#skill-add')) $('#skill-add').onclick = () => { _skillEdit = null; const f = $('#skill-form'); f.style.display = ''; f.innerHTML = skillFormHTML(); wireSkillForm(); };
+  if ($('#skill-list')) $('#skill-list').onclick = e => {
+    const ed = e.target.closest('[data-skilledit]'), dl = e.target.closest('[data-skilldel]');
+    const refresh = () => { const el = $('#skill-list'); if (el) el.innerHTML = skillListHTML(); };
+    if (ed) { const s = (settings.skills || []).find(x => x.id === ed.dataset.skilledit); if (s) { _skillEdit = s.id; const f = $('#skill-form'); f.style.display = ''; f.innerHTML = skillFormHTML(s); wireSkillForm(); } }
+    else if (dl) { settings.skills = (settings.skills || []).filter(x => x.id !== dl.dataset.skilldel); saveSettings(); refresh(); toast('Đã xoá kỹ năng'); }
+  };
+  if ($('#sched-add')) $('#sched-add').onclick = () => { _schedEdit = null; const f = $('#sched-form'); f.style.display = ''; f.innerHTML = schedFormHTML(); wireSchedForm(); };
+  if ($('#sched-list')) $('#sched-list').onclick = e => {
+    const tg = e.target.closest('[data-schedtoggle]'), ed = e.target.closest('[data-schededit]'), dl = e.target.closest('[data-scheddel]');
+    const refresh = () => { const el = $('#sched-list'); if (el) el.innerHTML = schedListHTML(); };
+    if (tg) { const s = (settings.schedules || []).find(x => x.id === tg.dataset.schedtoggle); if (s) { s.enabled = !s.enabled; if (s.enabled && s.kind === 'interval') s.lastRun = Date.now(); saveSettings(); refresh(); toast(s.enabled ? 'Đã bật' : 'Đã tắt'); } }
+    else if (ed) { const s = (settings.schedules || []).find(x => x.id === ed.dataset.schededit); if (s) { _schedEdit = s.id; const f = $('#sched-form'); f.style.display = ''; f.innerHTML = schedFormHTML(s); wireSchedForm(); } }
+    else if (dl) { settings.schedules = (settings.schedules || []).filter(x => x.id !== dl.dataset.scheddel); saveSettings(); refresh(); toast('Đã xoá'); }
+  };
+  if ($('#s-pretrim')) $('#s-pretrim').onclick = e => {
+    settings.preTrim = e.currentTarget.classList.toggle('on'); saveSettings();
+    toast(settings.preTrim ? 'Sẽ cắt gọt lịch sử trước khi gửi' : 'Gửi đủ lịch sử, chỉ cắt khi máy chủ báo tràn');
+  };
+  if ($('#s-recall')) $('#s-recall').onclick = e => {
+    settings.autoRecall = e.currentTarget.classList.toggle('on'); saveSettings();
+    toast(settings.autoRecall ? 'Tự nhớ lại tin cũ liên quan: BẬT' : 'Tự nhớ lại: TẮT (agent vẫn tự tìm được khi cần)');
+  };
+  if ($('#s-summarize')) $('#s-summarize').onclick = e => {
+    settings.summarize = e.currentTarget.classList.toggle('on'); saveSettings();
+    toast(settings.summarize ? 'Sẽ tóm tắt lịch sử khi nén' : 'Tắt tóm tắt — chỉ cắt bỏ lượt cũ');
+  };
+  if ($('#s-offload')) $('#s-offload').onclick = e => {
+    settings.offloadBig = e.currentTarget.classList.toggle('on'); saveSettings();
+    toast(settings.offloadBig ? 'Kết quả lớn sẽ lưu ra file' : 'Tắt lưu kết quả lớn ra file');
+  };
+  $('#s-audit-open').onclick = () => openAudit();
+  $('#s-auditoff').onclick = e => { e.currentTarget.classList.toggle('on'); settings.auditOff = e.currentTarget.classList.contains('on'); saveSettings(); toast(settings.auditOff ? 'Đã tạm dừng ghi nhật ký' : 'Đã bật ghi nhật ký'); };
+  if ($('#pt-list')) $('#pt-list').onclick = async e => {
+    if (e.target.closest('#s-patchoff')) { const el = e.target.closest('#s-patchoff'); el.classList.toggle('on'); settings.patchesOff = !el.classList.contains('on'); saveSettings(); toast(settings.patchesOff ? 'Đã tắt tất cả bản vá (mở lại app để áp dụng)' : 'Đã bật lại bản vá'); return; }
+    const d = e.target.closest('[data-ptdel]'); if (!d) return;
+    const n = d.dataset.ptdel;
+    if (!await uiConfirm(`Xoá bản vá “${n}”?`, {ok:'Xoá', danger:true})) return;
+    settings.patches = (settings.patches || []).filter(p => p.name !== n);
+    saveSettings(); renderSettings(); toast('Đã xoá bản vá ' + n);
+  };
+  $('#pf-list').onclick = async e => {
+    const ed = e.target.closest('[data-pedit]'), dl = e.target.closest('[data-pdel]'), row = e.target.closest('[data-pid]');
+    if (ed) return editProfile(ed.dataset.pedit);
+    if (dl) { const p = profiles().find(x => x.id === dl.dataset.pdel); if (p && await uiConfirm(`Xoá mô hình “${profileName(p)}”?`, {ok:'Xoá', danger:true})) { deleteProfile(p.id); renderSettings(); toast('Đã xoá'); } return; }
+    if (row) { setActive(row.dataset.pid); renderSettings(); toast('Đang dùng: ' + profileName(getActive())); }
+  };
+  $$('#set-body [data-url]').forEach(b => b.onclick = () => Host.call('openExternal', b.dataset.url));
+  bindLinuxInstall($('#set-body'));
+  if ($('#lx-storage')) $('#lx-storage').onclick = () => Host.call('requestStorage');
+  $('#lx-term').onclick = () => openTerminal();
+  if ($('#lx-reset')) $('#lx-reset').onclick = async () => { if (await uiConfirm('Xoá toàn bộ môi trường Linux (gói đã cài, file trong /root)?', {ok:'Xoá', danger:true})) { Host.call('linuxReset'); toast('Đang xoá…'); } };
+  $('#lx-test').onclick = async () => {
+    const out = $('#lx-out'); out.style.display = 'block'; out.textContent = 'Đang chạy…';
+    try {
+      const r = await Host.exec('echo "✓ Linux tích hợp hoạt động"; . /etc/os-release; echo "$PRETTY_NAME · $(uname -m) · user $(id -un)"; echo "shell: $OCTO_SH"; for p in python3 node git curl; do command -v $p >/dev/null && echo "  $p: có" || echo "  $p: chưa cài (apk add $p)"; done; [ -d /sdcard/Download ] && echo "/sdcard: có" || echo "/sdcard: chưa gắn"', [], { timeoutSec: 30 });
+      out.textContent = (r.stdout || '') + (r.stderr ? '\n' + r.stderr : '') + (r.exitCode ? `\n[exit ${r.exitCode}]` : '');
+    } catch (e) { out.textContent = '✕ ' + e.message; }
+  };
+  $('#s-perm').onclick = e => { e.currentTarget.classList.toggle('on'); settings.permission = e.currentTarget.classList.contains('on') ? 'ask' : 'auto'; saveSettings(); syncAutoBtn(); };
+  $('#s-unlim').onclick = e => {
+    const on = e.currentTarget.classList.toggle('on');
+    settings.unlimitedSteps = on; saveSettings();
+    $('#row-steps').style.display = on ? 'none' : '';
+    toast(on ? 'Không giới hạn số bước — bấm ■ để dừng' : 'Tối đa ' + settings.maxSteps + ' bước mỗi lượt');
+  };
+  $('#s-screen').onclick = e => { e.currentTarget.classList.toggle('on'); settings.keepScreen = e.currentTarget.classList.contains('on'); saveSettings(); Host.call('keepScreen', settings.keepScreen); };
+  if ($('#s-overlay-st')) $('#s-overlay-st').textContent = Host.call('canOverlay') ? 'Đã bật ✓' : 'Cấp quyền ›';
+  $('#s-overlay').onclick = () => { if (Host.call('canOverlay')) { Host.call('overlay', true, 'Xem thử cửa sổ nổi — chạm để mở lại'); setTimeout(() => Host.call('overlay', false, ''), 2500); toast('Cửa sổ nổi đã bật'); } else { Host.call('requestOverlay'); toast('Bật “Hiển thị trên ứng dụng khác” cho Octopus'); } };
+  if ($('#s-bubble')) $('#s-bubble').onclick = e => {
+    const el = e.currentTarget, on = !el.classList.contains('on');
+    if (on && !Host.call('canOverlay')) { Host.call('requestOverlay'); return toast('Bật “Hiển thị trên ứng dụng khác” cho Octopus rồi bật lại công tắc này'); }
+    el.classList.toggle('on', on); settings.bubbleAlways = on; saveSettings();
+    try { syncOverlay(); } catch (err) {}
+    if (on) {
+      // hiện thử ngay để người dùng thấy bong bóng hoạt động (foreground tạm hiện 3s)
+      try { Host.call('overlay', true, 'Octopus — luôn hiện. Thoát app để dùng.'); } catch (err) {}
+      setTimeout(() => { try { if (!document.hidden) Host.call('overlay', false, ''); } catch (err) {} }, 3000);
+      toast('Đã bật. Thoát ra màn hình chính sẽ thấy bong bóng (kể cả khi rảnh).');
+    } else { try { Host.call('overlay', false, ''); } catch (err) {} toast('Đã tắt luôn-hiện bong bóng'); }
+  };
+  $('#s-rootauto').onclick = async e => {
+    const el = e.currentTarget;   // GIỮ tham chiếu TRƯỚC await — sau await thì e.currentTarget đã null → trước đây toggle ném lỗi, không bật được
+    const on = !el.classList.contains('on');
+    if (on && !await uiConfirm('Cho agent chạy lệnh ROOT mà không hỏi? Agent có thể sửa hoặc xoá dữ liệu hệ thống.', {ok:'Cho phép', danger:true})) return;
+    el.classList.toggle('on', on); settings.rootAuto = on; saveSettings();
+  };
+  $('#rt-req').onclick = async () => {
+    const out = $('#rt-out'); out.style.display = 'block'; out.textContent = 'Đang chờ trình quản lý root… (hãy bấm Cho phép / Grant)';
+    const r = await Host.rootRequest();
+    out.textContent = r.ok ? '✓ Đã có quyền root\n' + (r.output || '') : '✕ ' + (r.error || 'thất bại') + (r.output ? '\n' + r.output : '');
+    toast(r.ok ? '✓ Đã cấp quyền root' : '✕ Chưa có quyền root');
+    setTimeout(renderSettings, r.ok ? 1500 : 4000);
+  };
+  if ($('#rt-revoke')) $('#rt-revoke').onclick = () => { Host.call('rootRevoke'); toast('Đã thu hồi quyền root trong Octopus'); renderSettings(); };
+  $('#s-voice').onclick = e => { e.currentTarget.classList.toggle('on'); settings.voice = e.currentTarget.classList.contains('on'); saveSettings(); };
+  $$('#s-theme button').forEach(b => b.onclick = () => { settings.theme = b.dataset.v; saveSettings(); applyTheme(); renderSettings(); });
+  ['#s-name', '#s-instr', '#s-steps', '#s-substeps', '#s-maxtok', '#s-cmdto', '#s-vrounds', '#s-promptlimit', '#s-cchunk', '#s-ckeep', '#s-sumto'].forEach(s => { const el = $(s); if (el) el.addEventListener('change', persistForm); });
+  $('#s-wipe').onclick = async () => { if (!await uiConfirm('Xoá toàn bộ đoạn chat?', {ok:'Xoá hết', danger:true})) return; for (const x of index) Host.del(`chats/${x.id}.json`); index = []; Host.write('chats.json', '[]'); chat = newChat(); toast('Đã xoá'); };
+  setupSecToggle();
+}
+// Gập/mở từng mục Cài đặt cho đỡ rối. Mặc định chỉ mở "Mô hình AI"; nhớ trạng thái.
+function setupSecToggle() {
+  window.__secCol = window.__secCol || {};
+  const secs = $$('#set-body .sec');
+  if (!window.__secInit) { window.__secInit = true; secs.forEach(s => { const k = s.id || s.textContent; if (!(k in window.__secCol)) window.__secCol[k] = (s.id !== 'sec-models'); }); }
+  secs.forEach(sec => {
+    const key = sec.id || sec.textContent;
+    sec.classList.add('sec-t');
+    const group = []; let n = sec.nextElementSibling;
+    while (n && !n.classList.contains('sec')) { group.push(n); n = n.nextElementSibling; }
+    const apply = () => { const c = !!window.__secCol[key]; sec.classList.toggle('col', c); group.forEach(g => g.style.display = c ? 'none' : ''); };
+    apply();
+    sec.onclick = () => { window.__secCol[key] = !window.__secCol[key]; apply(); };
+  });
+}
+window.__resumed = () => { if ($('#settings').classList.contains('on')) renderSettings(); if (!R()) render(); renderDrawer(); try { updateCtlBanner(); } catch (e) {} };
+
+/* ───── cài Linux ───── */
+let lxInstall = null, lxError = null;
+function linuxInstallHTML(inSettings) {
+  const lx = Host.linux();
+  if (lxInstall || lx.installing) {
+    const p = lxInstall || { pct: 0, msg: lx.progress || 'Đang cài…' };
+    return `<div class="lx-prog"><div class="bar"><i style="width:${p.pct}%"></i></div><small class="lx-msg">${esc(p.msg)}</small></div>`;
+  }
+  if (lx.installed && !inSettings) return '';
+  return `${lxError ? `<p class="errc" style="font-size:13px">${esc(lxError)}</p>` : ''}<button class="btn ${lx.installed ? '' : 'pri'}" data-lx="install">${lx.installed ? 'Cài lại / cập nhật' : 'Cài Linux (≈10 MB)'}</button>`;
+}
+function bindLinuxInstall(root) { root.querySelectorAll('[data-lx=install]').forEach(b => b.onclick = startLinuxInstall); }
+async function startLinuxInstall() {
+  if (!Host.native) return toast('Chỉ có trong app Android');
+  if (Host.linux().installed && !await uiConfirm('Cài lại sẽ xoá các gói đã cài và file trong Linux. Tiếp tục?', {ok:'Cài lại', danger:true})) return;
+  lxError = null; lxInstall = { pct: 0, msg: 'Bắt đầu…' }; Host.call('linuxInstall'); refreshLinuxUI();
+}
+function refreshLinuxUI() { if ($('#settings').classList.contains('on')) renderSettings(); if (!R()) render(); }
+window.__linuxProgress = o => {
+  lxInstall = o;
+  const bars = $$('.lx-prog');
+  if (!bars.length) return refreshLinuxUI();
+  bars.forEach(el => { el.querySelector('i').style.width = o.pct + '%'; el.querySelector('.lx-msg').textContent = o.msg; });
+};
+window.__linuxDone = o => {
+  lxInstall = null;
+  if (o.ok) toast('✓ Đã cài Linux tích hợp'); else { lxError = o.error; toast('✕ ' + o.error); }
+  refreshLinuxUI(); renderDrawer();
+};
+
+/* ───── Terminal tích hợp ───── */
+const term = { mode: 'linux', ctx: { id: 'terminal', cwd: null, acwd: '/sdcard', rcwd: '/' }, hist: [], hi: -1, busy: null };
+const TMODES = { linux: ['Linux', '$', 'cwd'], android: ['Android', '$', 'acwd'], root: ['Root', '#', 'rcwd'] };
+const tcwd = () => (term.ctx[TMODES[term.mode][2]] || (term.mode === 'linux' ? '/root' : '/')).replace(/^\/root/, term.mode === 'linux' ? '~' : '/root');
+function setTermMode(m) {
+  if (m === 'root' && !Host.rootStatus().granted) { toast('Chưa có quyền root — Cài đặt › Quyền root'); return; }
+  term.mode = m; $$('#t-modes button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); $('#t-cwd').textContent = tcwd();
+  $('#termpage').classList.toggle('rootmode', m === 'root');
+}
+function openTerminal() {
+  closeAll();
+  $('#termpage').classList.add('on');
+  setTimeout(() => $('#t-in').focus(), 250);
+  if (!$('#t-out').childNodes.length) tprint('d', Host.linux().installed ? 'Linux tích hợp — gõ lệnh rồi Enter. Lệnh tương tác (vim, top) chưa hỗ trợ.\n' : 'Chưa cài Linux. Vào Cài đặt › Linux tích hợp để cài.\n');
+  $('#t-cwd').textContent = tcwd();
+}
+function tprint(cls, text) { const sp = document.createElement('span'); if (cls) sp.className = cls; sp.textContent = text; const o = $('#t-out'); o.appendChild(sp); o.scrollTop = o.scrollHeight; }
+async function trun(cmd) {
+  cmd = cmd.trim(); if (!cmd) return;
+  if (cmd === 'clear') { $('#t-out').innerHTML = ''; return; }
+  term.hist = [cmd, ...term.hist.filter(h => h !== cmd)].slice(0, 80); term.hi = -1;
+  tprint('c', `${tcwd()} ${TMODES[term.mode][1]} ${cmd}\n`);
+  $('#t-run').innerHTML = IC.stop; term.busy = true;
+  try {
+    let out, err, code, cancelled;
+    if (term.mode === 'linux') {
+      const r = await runShell(term.ctx, cmd, 1800);
+      err = r.stderr || ''; const m = err.match(/\n?@@OCTO_CWD@@([^\n]*)\n?$/); if (m) { term.ctx.cwd = m[1] || term.ctx.cwd; err = err.slice(0, m.index); }
+      out = r.stdout || ''; code = r.exitCode; cancelled = r.cancelled;
+    } else {
+      const r = await TOOL.android_shell.run(term.ctx, { command: cmd, root: term.mode === 'root', timeout_sec: 1800 });
+      const v = r.view || {}; out = v.out || (v.kind ? '' : r.text); err = v.err || ''; code = v.kind ? v.code : (r.isError ? 1 : 0);
+      if (out) out += '\n';
+    }
+    if (out) tprint('', out.endsWith('\n') ? out : out + '\n');
+    if (err) tprint('e', err.endsWith('\n') ? err : err + '\n');
+    if (code && !cancelled) tprint('d', `[exit ${code}]\n`);
+    if (cancelled) tprint('d', '^C\n');
+  } catch (e) { tprint('e', e.message + '\n'); }
+  term.busy = null; $('#t-run').innerHTML = IC.up; $('#t-cwd').textContent = tcwd();
+}
+
+/* ───── chủ đề ───── */
+function applyTheme() {
+  let dark = settings.theme === 'dark';
+  if (settings.theme === 'auto') { const i = Host.info(); dark = i.night !== undefined ? !!i.night : matchMedia('(prefers-color-scheme: dark)').matches; }
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  Host.call('setTheme', dark);
+}
+
+/* ───── nút back của Android ───── */
+window.__onBack = () => {
+  if ($('#lightbox').classList.contains('on')) { closeLightbox(); return true; }
+  if (ddClose) { closeDropdown(); return true; }
+  if ($('#sheet').classList.contains('on')) { closeSheet(); return true; }
+  if ($('#drawer').classList.contains('on')) { closeDrawer(); return true; }
+  if ($('#auditpage').classList.contains('on')) { $('#auditpage').classList.remove('on'); return true; }
+  if ($('#inspectpage').classList.contains('on')) { $('#inspectpage').classList.remove('on'); return true; }
+  if ($('#filespage').classList.contains('on')) { $('#filespage').classList.remove('on'); return true; }
+  if ($('#termpage').classList.contains('on')) { $('#termpage').classList.remove('on'); return true; }
+  if ($('#settings').classList.contains('on')) { $('#settings').classList.remove('on'); render(); return true; }
+  return false;
+};
+
+$('#t-back').innerHTML = IC.back; $('#a-back').innerHTML = IC.back; $('#t-run').innerHTML = IC.up;
+$('#t-back').onclick = () => $('#termpage').classList.remove('on');
+$('#t-clear').onclick = () => { $('#t-out').innerHTML = ''; };
+$('#t-run').onclick = () => { if (term.busy) { Linux.cancelOwner('terminal'); return; } const i = $('#t-in'); const c = i.value; i.value = ''; trun(c); };
+$('#t-in').addEventListener('keydown', e => {
+  const i = e.target;
+  if (e.key === 'Enter') { e.preventDefault(); $('#t-run').click(); }
+  else if (e.key === 'ArrowUp') { term.hi = Math.min(term.hi + 1, term.hist.length - 1); i.value = term.hist[term.hi] || ''; e.preventDefault(); }
+  else if (e.key === 'ArrowDown') { term.hi = Math.max(term.hi - 1, -1); i.value = term.hi < 0 ? '' : term.hist[term.hi]; e.preventDefault(); }
+});
+$('#t-modes').innerHTML = Object.entries(TMODES).map(([k, v]) => `<button data-m="${k}" class="${k === 'linux' ? 'on' : ''}">${v[0]}</button>`).join('');
+$('#t-modes').onclick = e => { const b = e.target.closest('[data-m]'); if (b) setTermMode(b.dataset.m); };
+$('#t-quick').innerHTML = ['ls -la', 'cd /sdcard', 'apk add python3', 'apk add nodejs npm git', 'df -h', 'uname -a', 'cat /etc/os-release', 'clear']
+  .map(c => `<button data-c="${esc(c)}">${esc(c)}</button>`).join('');
+$('#t-quick').onclick = e => { const b = e.target.closest('[data-c]'); if (b && !term.busy) trun(b.dataset.c); };
+
+/* ───── Hẹn giờ & lặp (CHỈ chạy khi app đang mở) ───── */
+let _schedTimer = null; const _schedSession = Date.now(); let _schedEdit = null;
+const SCHED_KINDS = { interval: 'Lặp lại mỗi N phút', daily: 'Hằng ngày lúc HH:MM', once: 'Một lần', open: 'Mỗi khi mở app' };
+const _hhmmNow = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+const _schedRunning = sid => Object.values(runs).some(r => r && r.run && r.run.chat && r.run.chat.fromSchedule === sid);
+function schedSummary(s) {
+  if (s.kind === 'interval') return `mỗi ${s.everyMin || 60} phút`;
+  if (s.kind === 'daily') return `hằng ngày lúc ${s.hhmm || '08:00'}`;
+  if (s.kind === 'once') return 'một lần' + (s.at ? ' · ' + new Date(s.at).toLocaleString('vi-VN') : '');
+  if (s.kind === 'open') return 'mỗi khi mở app';
+  return s.kind;
+}
+function schedDue(s, now) {
+  if (!s || !s.enabled) return false;
+  if (s.kind === 'once') return !s.lastRun && s.at && now >= s.at;
+  if (s.kind === 'open') return s._session !== _schedSession;
+  if (s.kind === 'interval') return now - (s.lastRun || 0) >= Math.max(1, +s.everyMin || 60) * 60000;
+  if (s.kind === 'daily') return _hhmmNow() === (s.hhmm || '08:00') && s._day !== new Date().toDateString();
+  return false;
+}
+function fireSchedule(s) {
+  const now = Date.now();
+  s.lastRun = now; s._session = _schedSession; s._day = new Date().toDateString();
+  if (s.kind === 'once') s.enabled = false;
+  saveSettings();
+  const c = newChat(); c.title = s.name || 'Việc hẹn giờ'; c.fromSchedule = s.id;
+  c.messages.push({ role: 'user', ts: now, content: [{ type: 'text', text: String(s.prompt || '') }] });
+  saveChat(c);
+  toast('⏰ Chạy việc hẹn giờ: ' + (s.name || String(s.prompt || '').slice(0, 30)));
+  try { Host.call('notify', '⏰ ' + (s.name || 'Việc hẹn giờ'), String(s.prompt || '').slice(0, 120)); } catch (e) {}
+  runAgent(c); renderDrawer();
+}
+function tickSchedules() {
+  const now = Date.now();
+  for (const s of (settings.schedules || [])) { if (_schedRunning(s.id)) continue; if (schedDue(s, now)) fireSchedule(s); }
+}
+function startScheduler() { if (_schedTimer) return; try { tickSchedules(); } catch (e) {} _schedTimer = setInterval(() => { try { tickSchedules(); } catch (e) {} }, 30000); }
+window.__tickSchedules = tickSchedules;   // cho e2e kích hoạt thủ công
+function schedListHTML() {
+  const list = settings.schedules || [];
+  if (!list.length) return '<div class="aud"><div class="ao">Chưa có việc hẹn giờ nào.</div></div>';
+  return list.map(s => `<div class="aud"><div class="ah"><span class="ai">⏰</span><b>${esc(s.name || '(không tên)')}</b><div class="sw ${s.enabled ? 'on' : ''}" data-schedtoggle="${esc(s.id)}" style="margin-left:auto"></div></div><div class="ao">${esc(schedSummary(s))} · ${esc((s.prompt || '').slice(0, 60))}</div><div style="display:flex;gap:8px;margin-top:4px"><button class="insp-more" data-schededit="${esc(s.id)}">Sửa</button><button class="insp-more" data-scheddel="${esc(s.id)}" style="color:var(--err)">Xoá</button></div></div>`).join('');
+}
+function schedFormHTML(s) {
+  s = s || { kind: 'daily', enabled: true, hhmm: '08:00', everyMin: 60 };
+  const atVal = s.at ? new Date(s.at - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+  return `<div class="grp" style="margin:6px 0">
+    <div class="row"><div class="rl">Tên</div><input id="sf-name" value="${esc(s.name || '')}" placeholder="Vd: Tóm tắt tin sáng"></div>
+    <div class="row"><div class="rl">Yêu cầu gửi cho agent</div></div>
+    <textarea id="sf-prompt" style="width:100%;min-height:64px;box-sizing:border-box" placeholder="Vd: Tìm 5 tin công nghệ nổi bật hôm nay kèm nguồn">${esc(s.prompt || '')}</textarea>
+    <div class="row"><div class="rl">Kiểu lặp</div><select id="sf-kind" style="padding:8px 10px;border-radius:10px">${Object.entries(SCHED_KINDS).map(([k, v]) => `<option value="${k}" ${s.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    <div class="row" id="sf-row-interval" style="${s.kind === 'interval' ? '' : 'display:none'}"><div class="rl">Mỗi (phút)</div><input type="number" id="sf-every" min="1" value="${+s.everyMin || 60}"></div>
+    <div class="row" id="sf-row-daily" style="${s.kind === 'daily' ? '' : 'display:none'}"><div class="rl">Lúc (HH:MM)</div><input id="sf-hhmm" value="${esc(s.hhmm || '08:00')}" placeholder="08:00"></div>
+    <div class="row" id="sf-row-once" style="${s.kind === 'once' ? '' : 'display:none'}"><div class="rl">Thời điểm</div><input type="datetime-local" id="sf-at" value="${atVal}"></div>
+    <div style="display:flex;gap:8px;margin-top:6px"><button class="btn pri" id="sf-save">Lưu</button><button class="btn" id="sf-cancel">Huỷ</button></div>
+  </div>`;
+}
+function wireSchedForm() {
+  if ($('#sf-kind')) $('#sf-kind').onchange = e => { const k = e.target.value; const sh = (id, on) => { const r = $(id); if (r) r.style.display = on ? '' : 'none'; }; sh('#sf-row-interval', k === 'interval'); sh('#sf-row-daily', k === 'daily'); sh('#sf-row-once', k === 'once'); };
+  if ($('#sf-cancel')) $('#sf-cancel').onclick = () => { _schedEdit = null; const f = $('#sched-form'); if (f) f.style.display = 'none'; };
+  if ($('#sf-save')) $('#sf-save').onclick = () => {
+    const name = $('#sf-name').value.trim(), p = $('#sf-prompt').value.trim(), kind = $('#sf-kind').value;
+    if (!p) return toast('Nhập yêu cầu gửi cho agent');
+    settings.schedules = settings.schedules || [];
+    const s = _schedEdit ? settings.schedules.find(x => x.id === _schedEdit) : { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 4), enabled: true };
+    if (!s) return;
+    s.name = name || p.slice(0, 30); s.prompt = p; s.kind = kind;
+    s.everyMin = Math.max(1, +(($('#sf-every') || {}).value) || 60); s.hhmm = ((($('#sf-hhmm') || {}).value) || '08:00').trim();
+    s.at = ($('#sf-at') && $('#sf-at').value) ? new Date($('#sf-at').value).getTime() : 0;
+    if (kind === 'interval' && !_schedEdit) s.lastRun = Date.now();   // mới tạo thì KHÔNG chạy ngay, chờ đủ chu kỳ
+    if (kind === 'once') { s.lastRun = 0; }
+    if (!_schedEdit) settings.schedules.push(s);
+    saveSettings(); _schedEdit = null;
+    const f = $('#sched-form'); if (f) f.style.display = 'none';
+    const el = $('#sched-list'); if (el) el.innerHTML = schedListHTML();
+    toast('Đã lưu việc hẹn giờ');
+  };
+}
+
+/* ───── Kỹ năng (skills) ───── */
+let _skillEdit = null;
+function skillListHTML() {
+  const list = settings.skills || [];
+  if (!list.length) return '<div class="aud"><div class="ao">Chưa có kỹ năng nào. Agent có thể tự gọi save_skill khi học được quy trình, hoặc bạn tự thêm ở đây.</div></div>';
+  return list.map(s => `<div class="aud"><div class="ah"><span class="ai">📚</span><b>${esc(s.name)}</b></div><div class="ao">${esc(s.when || '')}${s.when ? ' · ' : ''}${esc((s.instructions || '').slice(0, 70))}…</div><div style="display:flex;gap:8px;margin-top:4px"><button class="insp-more" data-skilledit="${esc(s.id)}">Sửa</button><button class="insp-more" data-skilldel="${esc(s.id)}" style="color:var(--err)">Xoá</button></div></div>`).join('');
+}
+function skillFormHTML(s) {
+  s = s || {};
+  return `<div class="grp" style="margin:6px 0">
+    <div class="row"><div class="rl">Tên</div><input id="skf-name" value="${esc(s.name || '')}" placeholder="Vd: Đăng bài Facebook"></div>
+    <div class="row"><div class="rl">Khi nào dùng</div><input id="skf-when" value="${esc(s.when || '')}" placeholder="Vd: khi cần đăng ảnh/bài lên Facebook"></div>
+    <div class="row"><div class="rl">Hướng dẫn</div></div>
+    <textarea id="skf-instr" style="width:100%;min-height:90px;box-sizing:border-box" placeholder="Các bước chi tiết, lưu ý, lệnh mẫu…">${esc(s.instructions || '')}</textarea>
+    <div style="display:flex;gap:8px;margin-top:6px"><button class="btn pri" id="skf-save">Lưu</button><button class="btn" id="skf-cancel">Huỷ</button></div>
+  </div>`;
+}
+function wireSkillForm() {
+  if ($('#skf-cancel')) $('#skf-cancel').onclick = () => { _skillEdit = null; const f = $('#skill-form'); if (f) f.style.display = 'none'; };
+  if ($('#skf-save')) $('#skf-save').onclick = () => {
+    const name = $('#skf-name').value.trim(), instr = $('#skf-instr').value.trim(), when = $('#skf-when').value.trim();
+    if (!name) return toast('Nhập tên kỹ năng');
+    if (!instr) return toast('Nhập hướng dẫn');
+    settings.skills = settings.skills || [];
+    const s = _skillEdit ? settings.skills.find(x => x.id === _skillEdit) : { id: 'sk' + Date.now().toString(36) + Math.random().toString(36).slice(2, 4) };
+    if (!s) return;
+    s.name = name.slice(0, 40); s.when = when.slice(0, 200); s.instructions = instr.slice(0, 4000);
+    if (!_skillEdit) settings.skills.push(s);
+    saveSettings(); _skillEdit = null;
+    const f = $('#skill-form'); if (f) f.style.display = 'none';
+    const el = $('#skill-list'); if (el) el.innerHTML = skillListHTML();
+    toast('Đã lưu kỹ năng');
+  };
+}
+
+/* ───── khởi động ───── */
+Host.call('keepScreen', settings.keepScreen !== false);
+try { const res = applySelfPatches(settings); const bad = res.filter(x => x.includes('LỖI')); if (bad.length) setTimeout(() => toast('Bản vá lỗi: ' + bad.join('; ')), 800); } catch (e) {}
+applyTheme();
+chat = newChat();
+render();
+renderDrawer();
+startScheduler();   // bắt đầu bộ hẹn giờ (chỉ chạy khi app đang mở)
+try { if (window.Native && Native.uiReady) Native.uiReady(); } catch (e) {}   // báo native: giao diện đã khởi động OK (tắt cơ chế tự khôi phục)
+document.addEventListener('visibilitychange', () => {
+  syncOverlay();
+  if (document.hidden) return;
+  render();
+});

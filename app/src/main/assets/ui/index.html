@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Octopus</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <button class="ib" id="btn-menu" aria-label="Menu"></button>
+    <button id="title-btn"><span id="chat-title">Octopus</span></button>
+    <button class="ib topx" id="btn-auto" aria-label="Tự chạy mọi lệnh không hỏi"></button>
+    <button class="ib topx" id="btn-inspect" aria-label="Kiểm tra: prompt & nén/lưu"></button>
+    <button class="ib" id="btn-browser" aria-label="Trình duyệt"></button>
+    <button class="ib" id="btn-new" aria-label="Đoạn chat mới"></button>
+    <button class="ib" id="btn-more" aria-label="Menu"></button>
+  </header>
+
+  <div id="ctl-banner" style="display:none"></div>
+
+  <main id="scroll">
+    <div id="thread"></div>
+  </main>
+
+  <footer id="composer">
+    <div class="cbox">
+      <div id="att" class="att" style="display:none"></div>
+      <textarea id="input" rows="1" placeholder="Nhắn cho Octopus" enterkeyhint="send"></textarea>
+      <div class="crow">
+        <button class="ib sm" id="btn-plus" aria-label="Thêm"></button>
+        <button class="chip-btn" id="btn-model"><span id="model-name">Sonnet 5.5</span><i class="chev"></i></button>
+        <span class="grow"></span>
+        <button class="ib sm" id="btn-mic" aria-label="Nói"></button>
+        <button class="send" id="btn-send" aria-label="Gửi"></button>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<!-- Ngăn kéo: danh sách đoạn chat -->
+<div id="drawer-mask"></div>
+<aside id="drawer">
+  <div class="dr-head"><span class="logo-sm"></span><b>Octopus</b></div>
+  <button class="dr-new" id="dr-new"><i class="ic-new"></i>Đoạn chat mới</button>
+  <div class="dr-search"><input id="dr-q" placeholder="Tìm đoạn chat"></div>
+  <div id="dr-list"></div>
+  <div class="dr-foot">
+    <button id="dr-settings"><i class="ic-gear"></i><span>Cài đặt</span></button>
+    <button class="tx-status" id="tx-status"></button>
+  </div>
+</aside>
+
+<!-- Trang cài đặt -->
+<section id="settings" class="page">
+  <header><button class="ib" id="set-back" aria-label="Quay lại"></button><b>Cài đặt</b><span class="grow"></span></header>
+  <div class="page-body" id="set-body"></div>
+</section>
+
+<!-- Nhật ký kiểm toán -->
+<section id="auditpage" class="page">
+  <header><button class="ib" id="a-back" aria-label="Quay lại"></button><b>Nhật ký kiểm toán</b><span class="grow"></span><button class="mini" id="a-copy">Chép</button><button class="mini" id="a-clear">Xoá</button></header>
+  <div class="page-body" id="audit-body"></div>
+</section>
+
+<!-- Bảng kiểm tra: prompt & sự kiện nén/lưu -->
+<section id="inspectpage" class="page">
+  <header><button class="ib" id="ins-back" aria-label="Quay lại"></button><b>Kiểm tra</b><span class="grow"></span><button class="mini" id="ins-return">Quay về</button></header>
+  <div class="page-body" id="inspect-body"></div>
+</section>
+
+<!-- Terminal Linux tích hợp -->
+<section id="termpage" class="page">
+  <header><button class="ib" id="t-back" aria-label="Quay lại"></button><b>Terminal</b><span class="grow"></span><div id="t-modes" class="tmodes"></div><button class="mini" id="t-clear">Xoá</button></header>
+  <pre id="t-out"></pre>
+  <div id="t-quick"></div>
+  <div class="t-inrow"><span id="t-cwd">~</span><input id="t-in" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="lệnh…" enterkeyhint="go"><button class="send" id="t-run" aria-label="Chạy"></button></div>
+</section>
+
+<!-- Trình quản lý tệp (root workspace của agent) -->
+<section id="filespage" class="page">
+  <header><button class="ib" id="f-back" aria-label="Quay lại"></button><b>Tệp</b><span class="grow"></span><button class="mini" id="f-home">/root</button><button class="mini" id="f-sd">/sdcard</button><button class="mini" id="f-mkdir">+ Thư mục</button></header>
+  <div class="f-sc" id="f-sc">
+    <button class="mini" data-fsgo2="/root/.octopus">🐙 Dữ liệu Octopus</button>
+    <button class="mini" data-fsgo2="/root/.octopus/artifacts">📦 Kết quả lớn</button>
+    <button class="mini" data-fsgo2="/root/.octopus/data">🧠 Trí nhớ · Prompt</button>
+    <button class="mini" id="f-export">⬇ Xuất dữ liệu</button>
+  </div>
+  <div class="f-path" id="f-path"></div>
+  <div class="f-clip" id="f-clip" style="display:none"></div>
+  <div class="page-body" id="f-list"></div>
+</section>
+
+<input type="file" id="pick-cam" accept="image/*" capture="environment" style="display:none">
+<input type="file" id="pick-img" accept="image/*" multiple style="display:none">
+<input type="file" id="pick-any" multiple style="display:none">
+<div id="sheet-mask"></div>
+<div id="sheet"></div>
+<div id="lightbox"><img id="lb-img" alt=""></div>
+<div id="toast"></div>
+
+<script>
+/* Bắt MỌI lỗi JS (kể cả lỗi cú pháp của các file dưới) → hiện ra thay vì trắng màn, giúp chẩn đoán trên WebView cũ. */
+window.addEventListener('error', function (e) {
+  try {
+    var m = e && e.error ? (e.error.stack || e.error.message) : (e && e.message) || 'lỗi';
+    var src = (e && e.filename ? e.filename.split('/').pop() : '') + (e && e.lineno ? ':' + e.lineno : '');
+    var d = document.getElementById('thread');
+    // Chỉ ghi đè khi thread TRỐNG (ca màn trắng). Lỗi runtime lẻ khi đang có hội thoại → hiện toast, không xoá nội dung.
+    if (d && !d.innerHTML.trim()) { d.innerHTML = '<div style="padding:16px;color:#b00020;font:12px/1.5 monospace;white-space:pre-wrap">Lỗi JS (gửi ảnh này cho dev):\n' + String(m) + '\n@ ' + src + '</div>'; return; }
+    var t = document.getElementById('toast'); if (t) { t.textContent = 'Lỗi JS: ' + String(m).slice(0, 80); t.classList.add('on'); }
+  } catch (_) {}
+});
+window.addEventListener('unhandledrejection', function (e) { try { var d = document.getElementById('thread'); if (d && !d.innerHTML.trim()) d.innerHTML = '<div style="padding:16px;color:#b00020;font:12px monospace;white-space:pre-wrap">Promise lỗi: ' + String((e && e.reason && (e.reason.stack || e.reason.message)) || e.reason) + '</div>'; } catch (_) {} });
+</script>
+<script src="native.js"></script>
+<script src="agent.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,103 @@
+name: Build Octopus APK
+on:
+  push:
+    branches: [octopus-mobile]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      apk: ${{ steps.build.outputs.apk }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK (platform 34 + build-tools 34)
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+      - name: Kiểm tra cú pháp JS
+        run: for f in app/src/main/assets/ui/*.js app/src/main/assets/browser/*.js; do node --check "$f"; done
+      - name: Kiểm thử proxy Kaggle (chống tràn ngữ cảnh)
+        run: |
+          pip install -q aiohttp
+          python3 kaggle/test_proxy.py
+      - name: Kiểm thử giao diện + agent (Chromium)
+        run: |
+          pip install -q playwright
+          python -m playwright install --with-deps chromium > /dev/null
+          SHOTS=$PWD/shots python3 tests/e2e_ui.py
+      - name: Tải proot (Linux tích hợp) từ kho Termux
+        run: python3 tools/fetch_proot.py
+      - name: Build APK
+        id: build
+        run: |
+          BT=$ANDROID_HOME/build-tools/34.0.0
+          export ANDROID_JAR=$ANDROID_HOME/platforms/android-34/android.jar
+          export AAPT2=$BT/aapt2 D8=$BT/d8 APKSIGNER=$BT/apksigner ZIPALIGN=$BT/zipalign
+          export VERSION_CODE=${{ github.run_number }} VERSION_NAME=0.3.${{ github.run_number }}
+          export OUT=$PWD/build/Octopus-${{ github.run_number }}.apk
+          bash build.sh
+          mkdir -p out && cp "$OUT" out/
+          $BT/aapt2 dump badging "$OUT" | grep -E "package|sdkVersion|native-code"
+          echo "apk=Octopus-${{ github.run_number }}.apk" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: Octopus-apk
+          path: |
+            out/*.apk
+            shots/*.png
+      - name: Release (tải APK trực tiếp trên điện thoại)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: octopus-build-${{ github.run_number }}
+          name: Octopus – bản build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          body: |
+            Tải file **.apk** bên dưới về điện thoại rồi mở để cài.
+            Lần đầu mở app: bấm **Cài Linux** (tải Alpine Linux ~10 MB) — không cần Termux.
+          files: out/*.apk
+
+  emulator:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lấy APK (ưu tiên artifact, dự phòng từ Release — tránh phụ thuộc hạn mức artifact)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dl/out
+          if ! gh run download "${{ github.run_id }}" -n Octopus-apk -D dl 2>/dev/null; then
+            echo "Không có artifact (có thể do hạn mức) — tải APK từ Release"
+            gh release download "octopus-build-${{ github.run_number }}" -R "$GITHUB_REPOSITORY" -p '*.apk' -D dl/out
+          fi
+          ls -la dl/out
+      - name: Bật KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Tự kiểm tra Linux tích hợp trên máy ảo Android 14
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash tests/emulator_selftest.sh dl/out/${{ needs.apk.outputs.apk }} emu
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: emulator-selftest
+          path: emu/
