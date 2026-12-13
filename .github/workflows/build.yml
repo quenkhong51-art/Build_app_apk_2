@@ -40,7 +40,7 @@ jobs:
           BT=$ANDROID_HOME/build-tools/34.0.0
           export ANDROID_JAR=$ANDROID_HOME/platforms/android-34/android.jar
           export AAPT2=$BT/aapt2 D8=$BT/d8 APKSIGNER=$BT/apksigner ZIPALIGN=$BT/zipalign
-          export VERSION_CODE=${{ github.run_number }} VERSION_NAME=0.3.${{ github.run_number }}
+          export VERSION_CODE=$(( 1000 + ${{ github.run_number }} )) VERSION_NAME=0.3.${{ github.run_number }}
           export OUT=$PWD/build/Octopus-${{ github.run_number }}.apk
           bash build.sh
           mkdir -p out && cp "$OUT" out/
