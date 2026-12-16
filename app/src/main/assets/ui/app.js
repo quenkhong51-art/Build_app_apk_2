@@ -64,7 +64,7 @@ $('#btn-plus').innerHTML = IC.plus; $('#btn-mic').innerHTML = IC.mic; $('#set-ba
 $('.logo-sm').innerHTML = IC.octo; $('.ic-new').outerHTML = IC.newc; $('.ic-gear').outerHTML = IC.gear;
 
 /* ───── trạng thái ───── */
-const DEFAULTS = { profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 0, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
+const DEFAULTS = { profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 0, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
 const loadJSON = (n, d) => { try { const v = Host.read(n); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
 let settings = Object.assign({}, DEFAULTS, loadJSON('settings.json', {}));
 let index = loadJSON('chats.json', []);          // [{id,title,updated}]
@@ -339,6 +339,7 @@ function render() {
   let k = 0;
   while (k < msgs.length) {
     const m = msgs[k];
+    if (m.superseded) { k++; continue; }   // kiểu nén mới: bản tóm tắt cũ đã gộp vào bản mới → không hiện riêng (tin gốc nằm trong bản mới)
     if (m.summary) {   // nhánh nén: tin gốc THU GỌN bên trong, bấm để mở lại
       if (!m.pin) {
         const sumText = m.content.map(b => b.text || '').join('\n').replace(/^\[TÓM TẮT[^\]]*\]\n?/, '');
@@ -753,7 +754,7 @@ function rebuildPlan(messages) {
    - xoá mọi cache/ghi chú phái sinh (kiểm tra, ledger, nhớ-lại, ghi chú kẹt, bộ đếm nén, cờ mù ảnh, lỗi). */
 function cleanTruncated(chat) {
   chat.messages = (chat.messages || []).filter(m => !m.summary);
-  chat.messages.forEach(m => { if (m.folded) m.folded = false; });
+  chat.messages.forEach(m => { if (m.folded) m.folded = false; delete m.ccCleared; delete m.ccClip; });
   const p = rebuildPlan(chat.messages); if (p) chat.plan = p; else delete chat.plan;
   const ids = new Set();
   chat.messages.forEach(m => (m.content || []).forEach(b => { if (b.type === 'tool_use') ids.add(b.id); if (b.type === 'tool_result') ids.add(b.tool_use_id); }));
@@ -1166,7 +1167,10 @@ function openInspect() {
   const D = inspOf(chat);
   const lim = +settings.promptLimit || 0, ci = chat && chat._ctxInfo;
   // bản 232: hiện NGƯỠNG THẬT đang dùng (bản cũ chỉ in số trong Cài đặt dù thực tế nén sớm hơn)
+  // ngưỡng = ngữ cảnh model − phần dành cho câu trả lời (vd 100k − 12k ≈ 88k); kiểu mới còn nhân % người dùng chọn
   const limTxt = ci && ci.tokens ? `~${Math.round(ci.tokens / 1000)}k token — theo ${esc(ci.src || '')}; ngữ cảnh model ${Math.round((ci.nCtx || 0) / 1000)}k`
+      + (ci.reserve && ci.src !== 'Giới hạn token prompt' ? ` − ~${Math.round(ci.reserve / 1000)}k dành cho câu trả lời` : '')
+      + (ci.pct && ci.pct < 100 ? ` × ${ci.pct}%` : '') + ` · kiểu nén: ${ci.mode === 'claude' ? 'mới' : 'cũ (phân tầng)'}`
     : (lim > 0 ? `${Math.round(lim / 1000)}k token (~${Math.round(lim * 2.6 / 1000)}k ký tự)` : `theo ngữ cảnh model`);
   const status = `<div class="insp-stat">Model: <b>${esc(cfg.model || '?')}</b> · Ngữ cảnh máy chủ: <b>${esc(String((chat && chat.ctxServer) || cfg.ctx || 'auto'))}</b> · Tin nhắn: <b>${chat ? chat.messages.filter(m => !m.summary).length : 0}</b> (đã nén <b>${chat ? chat.messages.filter(m => m.folded).length : 0}</b>, vẫn lưu đủ)<br>Nén khi prompt vượt: <b>${limTxt}</b> · <span class="insp-note">1 token ≈ 2,6 ký tự</span><br>Cắt trước khi gửi: <b>${settings.preTrim ? 'BẬT' : 'tắt'}</b> · Tóm tắt khi nén: <b>${settings.summarize !== false ? 'BẬT' : 'tắt'}</b> · Lưu kết quả lớn: <b>${settings.offloadBig !== false ? 'BẬT' : 'tắt'}</b><br><i>Dữ liệu riêng của đoạn chat này.</i></div>`;
   const icon = k => k === 'compact' ? '🗜' : (k === 'recall' || k === 'memory') ? '🧠' : (k === 'stuck' || k === 'stuck-detect') ? '🔁' : k === 'replan' ? '🧭' : k === 'ctxdrop' ? '📉' : '💾';
@@ -1200,7 +1204,7 @@ function openInspect() {
     + '<div class="insp-h">🗜 Nén lịch sử (tóm tắt)</div>' + section(compacts, 'Chưa có lần nén nào. Chỉ nén khi prompt gần chạm giới hạn ngữ cảnh — đặt "Giới hạn token prompt" ở Cài đặt để nén sớm hơn.', 'compact')
     + '<div class="insp-h">🔁 Chống kẹt (phát hiện lặp)</div>' + asStatus() + section(stucks, 'Chưa phát hiện lần kẹt/lặp nào. Hệ thống chống kẹt chủ động liên tục so sánh mục tiêu mỗi lượt và băm kết quả để xem có lặp lại hay đọc lại thứ đã biết không; khi nghi kẹt sẽ ghi lại ở đây.', 'stuck')
     + `<div class="insp-h">🧠 Trí nhớ lâu dài <span class="insp-note">(tổng ${(settings.memory || []).length} ghi nhớ xuyên phiên)</span></div>` + section(mems, 'Chưa ghi/dùng ghi nhớ lâu dài nào trong phiên này. Agent tự ghi lỗi khi lệnh thất bại và có thể gọi memory_save để nhớ sở thích/sự thật/bài học — xem & xoá trong Cài đặt › Trí nhớ.', 'memory')
-    + '<div class="insp-h">🧠 Tự nhớ lại tin cũ</div>' + section(recalls, 'Chưa lần nào. Khi đã có tin bị nén, mỗi lượt mới agent tự tìm các tin cũ liên quan tới yêu cầu của bạn; ngoài ra agent còn tự gọi history_search / history_read khi thiếu thông tin.', 'recall')
+    + '<div class="insp-h">🧠 Tự nhớ lại tin cũ</div>' + section(recalls, 'Chưa lần nào (chỉ chạy khi đã có tin bị nén và tìm thấy tin cũ khớp từ khoá đặc trưng). Trong lúc agent làm, app tự tìm các tin cũ liên quan tới yêu cầu của bạn; ngoài ra agent còn tự gọi history_search / history_read khi thiếu thông tin.', 'recall')
     + '<div class="insp-h">💾 Lưu kết quả lớn ra file</div>' + section(offloads, 'Chưa có kết quả lớn nào được lưu ra file.', 'offload')
     + '<div class="insp-h">Prompt các lần gọi gần nhất</div>' + pr;
   $('#inspectpage').classList.add('on');
@@ -1487,7 +1491,9 @@ function renderSettings() {
   <div class="sec" id="sec-compact">Nén &amp; ngữ cảnh</div>
   <div class="grp">
     <div class="row"><div class="rl">Tóm tắt khi nén lịch sử<small>Khi hội thoại quá dài, model tự tóm tắt các lượt cũ (theo tầng: nhiều tóm tắt nhỏ gộp dần thành tóm tắt lớn), tập trung vào việc đã làm + lệnh đã dùng — đỡ "quên"</small></div><div class="sw ${settings.summarize !== false ? 'on' : ''}" id="s-summarize"></div></div>
-    <div class="row"><div class="rl">Tự nhớ lại tin cũ liên quan<small>Tin đã nén KHÔNG bị xoá. Mỗi lượt mới, app tự tìm trong phần đã nén các tin liên quan tới yêu cầu của bạn và đưa đoạn trích cho agent. Agent cũng tự gọi history_search / history_read (tìm cả các đoạn chat trước) khi thiếu thông tin</small></div><div class="sw ${settings.autoRecall !== false ? 'on' : ''}" id="s-recall"></div></div>
+    <div class="row"><div class="rl">Tự nhớ lại tin cũ liên quan<small>Tin đã nén KHÔNG bị xoá. Ngay cả khi agent đang làm (sau mỗi lần nén và vài bước một lần), app tìm trong phần đã nén các tin khớp yêu cầu mới nhất của bạn và việc agent đang làm (theo tên, đường dẫn, số, IP…), rồi đưa vài đoạn trích ngắn có số # cho agent. Agent cũng tự gọi history_search / history_read (tìm cả các đoạn chat trước) khi thiếu thông tin</small></div><div class="sw ${settings.autoRecall !== false ? 'on' : ''}" id="s-recall"></div></div>
+    <div class="row"><div class="rl">Kiểu nén ngữ cảnh<small>Mới (mặc định): giống cách Claude xử lý khi ngữ cảnh sắp đầy — dọn kết quả công cụ cũ trước, vẫn đầy thì viết MỘT bản tóm tắt có cấu trúc cho phần cũ, giữ nguyên các tin gần nhất; lần sau gộp bản cũ vào bản mới. Cũ: nén phân tầng theo từng cụm tin</small></div><select id="s-cmode" style="padding:8px 10px;border-radius:10px"><option value="claude" ${(settings.compactMode || 'claude') === 'claude' ? 'selected' : ''}>Mới — giống Claude</option><option value="tier" ${settings.compactMode === 'tier' ? 'selected' : ''}>Cũ — phân tầng</option></select></div>
+    <div class="row"><div class="rl">Nén khi đầy (% giới hạn)<small>Chỉ cho kiểu nén mới: nén khi prompt chạm bao nhiêu % ngưỡng thật (ngưỡng = ngữ cảnh model trừ phần dành cho câu trả lời). 100 = sát ngưỡng</small></div><input type="number" id="s-cpct" min="50" max="100" step="5" value="${+settings.compactPct || 100}"></div>
     <div class="row"><div class="rl">Giới hạn token prompt<small>Ép prompt (system + hội thoại) không vượt số token này: vượt là tự tóm tắt lượt cũ để giữ dưới mức. 0 = tự động theo ngữ cảnh máy chủ</small></div><input type="number" id="s-promptlimit" min="0" max="2000000" step="1000" value="${+settings.promptLimit || 0}"></div>
     <div class="row"><div class="rl">Số tin gộp mỗi lần nén<small>Mỗi lần nén sẽ tóm tắt khoảng bao nhiêu tin cũ thành một ghi chú (mặc định 10)</small></div><input type="number" id="s-cchunk" min="2" max="100" value="${+settings.compactChunk || 10}"></div>
     <div class="row"><div class="rl">Số tin mới nhất giữ nguyên<small>Bao nhiêu tin gần nhất KHÔNG nén. 0 = tự động: luôn giữ tối thiểu 10 tin mới nhất, thêm nữa nếu còn chỗ. Mỗi tầng tóm tắt chỉ đưa các bản MỚI NHẤT (bằng số tin gộp) vào prompt</small></div><input type="number" id="s-ckeep" min="0" max="100" value="${+settings.compactKeep || 0}"></div>
@@ -1543,6 +1549,7 @@ function renderSettings() {
     if ($('#s-vrounds')) settings.verifyRounds = Math.max(1, Math.min(+$('#s-vrounds').value || 1, 5));
     if ($('#s-promptlimit')) settings.promptLimit = Math.max(0, Math.min(+$('#s-promptlimit').value || 0, 2000000));
     if ($('#s-cchunk')) settings.compactChunk = Math.max(2, Math.min(+$('#s-cchunk').value || 10, 100));
+    if ($('#s-cpct')) settings.compactPct = Math.max(50, Math.min(+$('#s-cpct').value || 100, 100));
     if ($('#s-ckeep')) settings.compactKeep = Math.max(0, Math.min(+$('#s-ckeep').value || 0, 100));
     if ($('#s-sumto')) settings.sumTimeout = Math.max(1, Math.min(+$('#s-sumto').value || 10, 60));
     saveSettings(); updateComposer();
@@ -1573,6 +1580,10 @@ function renderSettings() {
   };
   if ($('#s-ctxdrop')) $('#s-ctxdrop').onchange = e => { settings.ctxDropPct = Math.min(95, Math.max(20, +e.target.value || 60)); e.target.value = settings.ctxDropPct; saveSettings(); };
   if ($('#s-stuckevery')) $('#s-stuckevery').onchange = e => { settings.stuckCheckEvery = Math.min(200, Math.max(5, Math.round(+e.target.value || 20))); e.target.value = settings.stuckCheckEvery; saveSettings(); };
+  if ($('#s-cmode')) $('#s-cmode').onchange = e => {
+    settings.compactMode = e.target.value === 'tier' ? 'tier' : 'claude'; saveSettings();
+    toast(settings.compactMode === 'tier' ? 'Kiểu nén: cũ (phân tầng)' : 'Kiểu nén: mới (giống Claude)');
+  };
   if ($('#s-promptlang')) $('#s-promptlang').onchange = e => {
     settings.promptLang = e.target.value === 'vi' ? 'vi' : 'en'; saveSettings();
     toast(settings.promptLang === 'vi' ? 'Prompt hệ thống: Tiếng Việt' : 'Prompt hệ thống: English');
@@ -1731,7 +1742,7 @@ function renderSettings() {
   if ($('#rt-revoke')) $('#rt-revoke').onclick = () => { Host.call('rootRevoke'); toast('Đã thu hồi quyền root trong Octopus'); renderSettings(); };
   $('#s-voice').onclick = e => { e.currentTarget.classList.toggle('on'); settings.voice = e.currentTarget.classList.contains('on'); saveSettings(); };
   $$('#s-theme button').forEach(b => b.onclick = () => { settings.theme = b.dataset.v; saveSettings(); applyTheme(); renderSettings(); });
-  ['#s-name', '#s-instr', '#s-steps', '#s-substeps', '#s-maxtok', '#s-cmdto', '#s-vrounds', '#s-promptlimit', '#s-cchunk', '#s-ckeep', '#s-sumto'].forEach(s => { const el = $(s); if (el) el.addEventListener('change', persistForm); });
+  ['#s-name', '#s-instr', '#s-steps', '#s-substeps', '#s-maxtok', '#s-cmdto', '#s-vrounds', '#s-promptlimit', '#s-cchunk', '#s-ckeep', '#s-sumto', '#s-cpct'].forEach(s => { const el = $(s); if (el) el.addEventListener('change', persistForm); });
   $('#s-wipe').onclick = async () => { if (!await uiConfirm('Xoá toàn bộ đoạn chat?', {ok:'Xoá hết', danger:true})) return; for (const x of index) Host.del(`chats/${x.id}.json`); index = []; Host.write('chats.json', '[]'); chat = newChat(); toast('Đã xoá'); };
   setupSecToggle();
 }

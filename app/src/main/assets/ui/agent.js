@@ -76,6 +76,12 @@ async function runShell(chat, command, t) {
   return Linux.run(script, [chat.cwd || Linux.home, t, inner], { owner: chat.id, timeoutSec: t + 15 });
 }
 /* ───────────── Bộ nhớ hội thoại (RAG): tìm & đọc lại tin cũ — không tin nào bị xoá khi nén ───────────── */
+const _tokCache = new WeakMap();   // tin nhắn → token đã tách (tránh tách lại 2000 tin mỗi bước)
+// từ quá phổ biến (đã bỏ dấu) — không dùng làm từ khoá tìm kiếm
+const STOP = new Set(('toi ban la va cua co khong cho de thi nay do cac nhung mot duoc trong voi khi da dang se roi lai nua cung con hay '
+  + 'nhu the nao gi sao vay oi a nhe di ra vao len xuong lam xem giup dum minh no ho chung ta tu den tai vi neu ma hoac '
+  + 'the the is are was were be been to of in on at for and or not no it this that with from by as an do does did can will please '
+  + 'you we they he she i me my your our what how why which when where who command cmd bash input output path content true false null').split(' '));
 const History = {
   // bỏ dấu tiếng Việt nhưng GIỮ độ dài chuỗi (để cắt đoạn trích đúng chỗ)
   norm(s) {
@@ -102,23 +108,30 @@ const History = {
   /** BM25 trên từng tin. Trả [{n, m, score, hit, rare}] đã xếp hạng. */
   rank(list, query, opts) {
     opts = opts || {};
-    const q = [...new Set(this.toks(query))]; if (!q.length) return [];
+    const q = [...new Set(this.toks(query))].filter(t => !STOP.has(t)); if (!q.length) return [];
     const docs = list.map((m, i) => ({ n: i + 1, m, raw: this.text(m) })).filter(d => !d.m.hidden && d.raw && (!opts.onlyFolded || d.m.folded) && (!opts.skip || !opts.skip.has(d.n)));
     if (!docs.length) return [];
-    for (const d of docs) { d.t = this.toks(d.raw); d.tf = {}; for (const t of d.t) d.tf[t] = (d.tf[t] || 0) + 1; }
+    for (const d of docs) {
+      const c = _tokCache.get(d.m);
+      if (c && c.len === d.raw.length) { d.t = c.t; d.tf = c.tf; continue; }
+      d.t = this.toks(d.raw); d.tf = {}; for (const t of d.t) d.tf[t] = (d.tf[t] || 0) + 1;
+      _tokCache.set(d.m, { len: d.raw.length, t: d.t, tf: d.tf });
+    }
     const N = docs.length, avg = docs.reduce((a, d) => a + d.t.length, 0) / N || 1, df = {};
     for (const t of q) df[t] = docs.filter(d => d.tf[t]).length;
     const nq = this.norm(query).trim();
     for (const d of docs) {
-      let sc = 0, hit = 0, rare = 0;
+      let sc = 0, hit = 0, rare = 0, spec = 0;
+      const hits = [];
       for (const t of q) {
         const f = d.tf[t]; if (!f) continue;
-        hit++; if (df[t] / N < 0.35) rare++;
+        hit++; hits.push(t); if (df[t] / N < 0.35) rare++;
+        if (df[t] / N < 0.35 || /[0-9._\/:-]/.test(t) || t.length >= 7) spec++;   // từ khoá "đặc trưng": hiếm, hoặc là số/đường dẫn/IP/tên dài
         const idf = Math.log(1 + (N - df[t] + 0.5) / (df[t] + 0.5));
         sc += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * d.t.length / avg));
       }
       if (nq.length >= 4 && this.norm(d.raw).includes(nq)) sc += 3;   // khớp nguyên cụm
-      Object.assign(d, { score: sc, hit, rare });
+      Object.assign(d, { score: sc, hit, rare, spec, hits });
     }
     return docs.filter(d => d.score > 0).sort((a, b) => b.score - a.score || b.n - a.n);
   },
@@ -1210,7 +1223,7 @@ function compactLimit(cfg, nCtx, settings, chat) {
   let tokens, src;
   if (lim > 0 && lim <= modelTok) { tokens = lim; src = 'Giới hạn token prompt'; }
   else { tokens = modelTok; src = lim > 0 ? (cfg.ctx ? `Ngữ cảnh tối đa của hồ sơ model (${cfg.ctx}) nhỏ hơn giới hạn ${lim}` : `ngữ cảnh máy chủ (${nCtx}) nhỏ hơn giới hạn ${lim}`) : (cfg.ctx ? `Ngữ cảnh tối đa của hồ sơ model (${cfg.ctx})` : `ngữ cảnh máy chủ/mặc định (${nCtx})`); }
-  return { tokens, chars: Math.floor(tokens * 2.6 * scale), src, nCtx, scale, floor: src === 'Giới hạn token prompt' ? 1000 : 3000 };   // sàn: có giới hạn token prompt thì cho xuống 1000 ký tự (như bản cũ)
+  return { tokens, chars: Math.floor(tokens * 2.6 * scale), src, nCtx, scale, floor: src === 'Giới hạn token prompt' ? 1000 : 3000, reserve };   // sàn: có giới hạn token prompt thì cho xuống 1000 ký tự (như bản cũ)
 }
 /** Server báo không nhận được ảnh (model text-only / server chưa nạp mmproj)? */
 function imageUnsupported(e) {
@@ -1394,8 +1407,40 @@ function systemPrompt(chat, settings) {
   return [...core, ...tail].filter(Boolean).join('\n');
 }
 
+// Kiểu nén mới (giống Claude): kết quả công cụ CŨ và DÀI được thay bằng một dòng tóm lược khi gửi (nội dung gốc vẫn lưu trong chat)
+const CC_CLEAR_MIN = 1500;
+function ccStub(b, messages) {
+  if (b.type !== 'tool_result') return b;
+  const body = textOf(b.content);
+  if (body.length < CC_CLEAR_MIN) return b;
+  let use = null;
+  for (const m of messages) if (m.role === 'assistant') { const u = (m.content || []).find(x => x.type === 'tool_use' && x.id === b.tool_use_id); if (u) { use = u; break; } }
+  const inp = (use && use.input) || {};
+  const what = String(inp.command || inp.cmd || inp.path || inp.file || inp.query || inp.url || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+  return Object.assign({}, b, { content: `[Đã dọn kết quả cũ (${body.length} ký tự) để tiết kiệm ngữ cảnh — ${use ? use.name : 'công cụ'}${what ? ': ' + what : ''}. Đầu kết quả: ${clip(body.replace(/\s+/g, ' '), 200)} … Cần xem đủ thì gọi history_search/history_read.]` });
+}
+// Kiểu nén mới, bước (b): tin quá dài → giữ phần đầu + phần cuối, giữa thay bằng ghi chú (bản đủ vẫn lưu)
+function ccClipBlocks(content, cap, n) {
+  const total = content.reduce((a, b) => a + (b.type === 'text' ? b.text.length : b.type === 'tool_result' ? textOf(b.content).length : 0), 0);
+  if (total <= cap) return content;
+  const cut = s => {
+    const lim = Math.max(300, Math.floor(cap * s.length / total));
+    if (s.length <= lim) return s;
+    const h = Math.floor(lim * 0.65), t = Math.floor(lim * 0.3);
+    return s.slice(0, h) + `\n…[đã cắt ${s.length - h - t} ký tự để vừa ngữ cảnh; bản đầy đủ là tin #${n} — history_read from=${n}]…\n` + s.slice(s.length - t);
+  };
+  return content.map(b => b.type === 'text' ? Object.assign({}, b, { text: cut(b.text) })
+    : b.type === 'tool_result' ? Object.assign({}, b, { content: cut(textOf(b.content)) }) : b);
+}
+function ccMsgChars(m) {
+  if (m.ccClip) return Math.min(msgChars(m.content), m.ccClip + 300);
+  if (!m.ccCleared) return msgChars(m.content);
+  return (m.content || []).reduce((a, b) => a + (b.type === 'tool_result' && textOf(b.content).length >= CC_CLEAR_MIN ? 420 : msgChars([b])), 0);
+}
+
 /** Chọn ghi chú nén đưa vào prompt: luôn giữ ghi chú "yêu cầu gốc" (pin); mỗi tầng chỉ lấy `cap` ghi chú MỚI NHẤT. */
 function pickSummaries(sums, cap) {
+  sums = sums.filter(s => !s.superseded);   // kiểu nén mới: bản tóm tắt cũ đã được gộp vào bản mới → không gửi nữa
   const keep = new Set(), byL = {};
   for (const s of sums) { if (s.pin) { keep.add(s); continue; } const L = s.level || 1; (byL[L] = byL[L] || []).push(s); }
   for (const L in byL) byL[L].slice(-cap).forEach(s => keep.add(s));
@@ -1426,7 +1471,9 @@ function buildContext(messages, budget, opts) {
     if (m.summary || m.folded) continue;
     if (m.hidden && mi < lastTrigger) continue;   // bỏ tin tự-kiểm-tra của lượt cũ
     const last = merged[merged.length - 1];
-    const content = m.content.map(b => Object.assign({}, b));
+    let content = m.content.map(b => Object.assign({}, b));
+    if (m.ccCleared) content = content.map(b => ccStub(b, messages));
+    if (m.ccClip) content = ccClipBlocks(content, m.ccClip, messages.filter(x => !x.summary).indexOf(m) + 1);   // kiểu nén mới: kết quả công cụ cũ đã "dọn" → gửi dòng tóm lược (tin gốc vẫn lưu)
     if (last && last.role === m.role) {
       if (m.role === 'user') { const tr = content.filter(b => b.type === 'tool_result'); last.content = [...last.content.filter(b => b.type === 'tool_result'), ...tr, ...last.content.filter(b => b.type !== 'tool_result'), ...content.filter(b => b.type !== 'tool_result')]; }
       else last.content.push(...content);
@@ -1626,6 +1673,186 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
    * Nén phân tầng — KHÔNG xoá tin nào: cụm tin cũ được đánh dấu folded (vẫn lưu, vẫn hiện, agent đọc lại bằng history_read)
    * và một ghi chú tóm tắt L1 được chèn ngay sau cụm đó; đủ MERGE ghi chú L1 thì gộp thành L2…
    */
+  /**
+   * KIỂU NÉN MỚI — làm giống cách Claude xử lý khi ngữ cảnh sắp đầy:
+   *  1) Rẻ trước: "dọn" kết quả công cụ CŨ và DÀI (chỉ gửi một dòng tóm lược; tin gốc vẫn lưu để history_read).
+   *  2) Vẫn vượt → nén ĐẦY ĐỦ một lần: gọi model viết MỘT bản tóm tắt có cấu trúc cho mọi thứ trước vài lượt gần nhất
+   *     (gồm cả bản tóm tắt trước đó) → thay toàn bộ tin cũ trong prompt bằng bản này, giữ nguyên các tin gần nhất.
+   *  3) Lần nén sau tóm tắt lại (bản cũ + tin mới hơn) thành MỘT bản mới — không chồng nhiều tầng.
+   *  force=true (máy chủ báo tràn ngữ cảnh) → bỏ qua bước 1, nén đầy đủ ngay.
+   */
+  async compactClaude(cfg, nCtx, sysLen, force) {
+    const chat = this.chat;
+    const lim = compactLimit(cfg, nCtx, this.settings, chat);
+    const pct = Math.min(100, Math.max(50, +this.settings.compactPct || 100)) / 100;
+    const budget = Math.max(lim.floor, Math.floor(lim.chars * pct) - sysLen);
+    chat._ctxInfo = { nCtx, tokens: Math.floor(lim.tokens * pct), src: lim.src, scale: lim.scale, reserve: lim.reserve, pct: Math.round(pct * 100), mode: 'claude', t: Date.now() };
+    const live = () => chat.messages.filter(m => !m.summary && !m.folded);
+    const active = () => chat.messages.filter(m => m.summary && !m.superseded);
+    const sizeOf = m => ccMsgChars(m) + 20;
+    const size = () => active().reduce((a, m) => a + sizeOf(m), 0) + live().reduce((a, m) => a + sizeOf(m), 0);
+    const tok = c => (c / 2.6 / 1000).toFixed(1);
+    const before = size();
+    if (!force && before <= budget) return;
+    if (live().length < 4) return;
+    let changed = false;
+    // ── Bước 1: dọn kết quả công cụ cũ (giữ nguyên 6 lượt kết quả gần nhất)
+    if (!force) {
+      const lv = live(), trIdx = [];
+      lv.forEach((m, i) => { if (m.role === 'user' && (m.content || []).some(b => b.type === 'tool_result')) trIdx.push(i); });
+      let n = 0;
+      for (const i of trIdx.slice(0, Math.max(0, trIdx.length - 6))) {
+        const m = lv[i];
+        if (m.ccCleared) continue;
+        if ((m.content || []).some(b => b.type === 'tool_result' && textOf(b.content).length >= CC_CLEAR_MIN)) { m.ccCleared = true; n++; }
+      }
+      if (n) {
+        const after = size(); changed = true;
+        if (this.h.onDebug) this.h.onDebug('compact', `🧹 Dọn ${n} kết quả công cụ cũ: ~${tok(before)}k → ~${tok(after)}k token`, 'Kiểu nén mới — bước 1 (rẻ, không gọi model). Kết quả gốc vẫn lưu, agent đọc lại bằng history_read khi cần.', '');
+        if (after <= budget) { if (this.h.onChange) this.h.onChange(); return; }
+      }
+    }
+    // ── Bước 2: nén đầy đủ — MỘT bản tóm tắt cho mọi thứ trước vài lượt gần nhất
+    // Không nén lại liên tục: vừa nén xong mà mới có < 6 tin mới thì thôi (phần dư do buildContext cắt), trừ khi máy chủ báo tràn
+    if (!force && this._ccLiveAt != null && live().length - this._ccLiveAt < 6) { if (changed && this.h.onChange) this.h.onChange(); return; }
+    const lv = live();
+    const keepBudget = Math.floor(budget * 0.3);
+    let k = lv.length, acc = 0;
+    while (k > 0 && (lv.length - k < 4 || acc + sizeOf(lv[k - 1]) <= keepBudget)) { k--; acc += sizeOf(lv[k]); }
+    if (lv.length - k > 4 && acc > keepBudget) { k++; }
+    k = Math.min(k, lv.length - 2);
+    // ranh giới sạch: tin giữ lại đầu tiên KHÔNG được là kết quả công cụ mồ côi
+    while (k < lv.length - 1 && lv[k].role === 'user' && (lv[k].content || []).every(b => b.type === 'tool_result')) k++;
+    const old = lv.slice(0, k);
+    if (old.length < 2) { if (changed && this.h.onChange) this.h.onChange(); return; }
+    if (this.h.onRetry) this.h.onRetry('Ngữ cảnh sắp đầy — đang tóm tắt hội thoại (kiểu nén mới)…');
+    const prev = active();
+    let prevText = prev.map(s => textOf(s.content)).join('\n\n');
+    const lines = old.filter(m => !m.hidden).map(m => `${History.who(m)}: ${clip(String(History.text(m)), 3000)}`);
+    const maxIn = Math.max(8000, Math.min(120000, Math.floor(lim.chars * 0.5)));
+    const chunks = []; let cur = '';
+    for (const l of lines) { if (cur && cur.length + l.length > maxIn) { chunks.push(cur); cur = ''; } cur += (cur ? '\n' : '') + l; }
+    if (cur) chunks.push(cur);
+    const skipped = Math.max(0, chunks.length - 8);   // quá dài → tóm tắt cuốn chiếu tối đa 8 đoạn mới nhất (phần cũ hơn đã có ở bản tóm tắt trước / tin gốc)
+    let sum = '', ok = true, acc2 = prevText;
+    if (skipped) {   // phần quá dài phía trước: không gọi model từng đoạn, mà trích nhanh (yêu cầu người dùng + lệnh/đường dẫn/lỗi) làm "bản trước"
+      const cut = old.slice(0, Math.max(1, Math.floor(old.length * skipped / chunks.length)));
+      const asks0 = cut.filter(m => m.role === 'user' && !m.hidden && !m.auto && !(m.content || []).some(b => b.type === 'tool_result'))
+        .map(m => '«' + clip(String(History.text(m)).replace(/\s+/g, ' '), 300) + '»').slice(-10);
+      acc2 = [prevText, asks0.length ? 'Yêu cầu của người dùng (phần cũ):\n' + asks0.join('\n') : '', clip(this._factsOf(cut), 4000)].filter(Boolean).join('\n\n');
+    }
+    for (const c of chunks.slice(skipped)) {
+      if (this.stopped) { ok = false; break; }
+      const s = await this._ccSummarize(cfg, acc2, c);
+      if (!s) { ok = false; break; }
+      acc2 = s; sum = s;
+    }
+    if (!ok || !sum) {   // model không tóm tắt được → vẫn nén, bằng cách tự trích (không gọi model)
+      const asks = old.filter(m => m.role === 'user' && !m.hidden && !m.auto && (m.content || []).some(b => b.type === 'text') && !(m.content || []).some(b => b.type === 'tool_result'))
+        .map(m => '«' + clip(String(History.text(m)).replace(/\s+/g, ' '), 300) + '»').slice(-15);
+      sum = [sum || (prevText ? 'Tóm tắt trước đó:\n' + clip(prevText, 6000) : ''), asks.length ? 'Yêu cầu của người dùng:\n' + asks.join('\n') : '', this._factsOf(old)].filter(Boolean).join('\n\n') + '\n(Tự trích — model tóm tắt không phản hồi.)';
+    }
+    if (this.stopped && !sum) { if (this.h.onRetry) this.h.onRetry(null); return; }
+    const nums = History.list(chat), to = nums.indexOf(old[old.length - 1]) + 1;
+    old.forEach(m => { m.folded = true; });
+    prev.forEach(s => { s.superseded = true; });
+    const note = { role: 'user', summary: true, cc: true, level: 1, ts: Date.now(), from: 1, to,
+      content: [{ type: 'text', text: `[TÓM TẮT HỘI THOẠI TRƯỚC ĐÓ — tin #1–#${to}; tin gốc vẫn lưu, cần chi tiết chính xác thì gọi history_search/history_read]\n${sum}` }] };
+    chat.messages.splice(chat.messages.indexOf(old[old.length - 1]) + 1, 0, note);
+    let after = size();
+    const head = `[TÓM TẮT HỘI THOẠI TRƯỚC ĐÓ — tin #1–#{TO}; tin gốc vẫn lưu, cần chi tiết chính xác thì gọi history_search/history_read]\n`;
+    const steps = [];
+    // ── Nén một lần mà VẪN đầy → lần lượt (mỗi bước làm đúng MỘT lần, không lặp):
+    // (a) giữ ít tin gần hơn (tối thiểu 2 tin cuối: lệnh đang chạy + kết quả; yêu cầu mới nhất luôn có ở cuối prompt hệ thống)
+    if (after > budget) {
+      const lv2 = live(), extra = []; let j = 0;
+      const orphan = m => m.role === 'user' && (m.content || []).length && (m.content || []).every(b => b.type === 'tool_result');
+      while (after > budget && lv2.length - j > 2) {
+        extra.push(lv2[j]); lv2[j].folded = true; j++;
+        while (lv2.length - j > 2 && orphan(lv2[j])) { extra.push(lv2[j]); lv2[j].folded = true; j++; }
+        after = size();
+      }
+      if (extra.length) {
+        const last = extra[extra.length - 1], to2 = History.list(chat).indexOf(last) + 1;
+        note.to = to2;
+        note.content = [{ type: 'text', text: head.replace('{TO}', to2) + sum + `\n\nThêm (tự trích, tin #${to + 1}–#${to2}):\n` + clip(this._factsOf(extra), 3000) }];
+        chat.messages.splice(chat.messages.indexOf(note), 1);
+        chat.messages.splice(chat.messages.indexOf(last) + 1, 0, note);
+        after = size();
+        steps.push(`(a) Giữ ít tin gần hơn: gộp thêm ${extra.length} tin (#${to + 1}–#${to2}) vào tóm tắt → ~${tok(after)}k token`);
+      }
+    }
+    // (b) cắt tin/kết quả RẤT dài còn giữ lại → phần đầu + phần cuối (bản đủ vẫn lưu, history_read)
+    if (after > budget) {
+      const cap = Math.max(1500, Math.floor(budget * 0.25)); let n = 0;
+      for (const m of live()) if (ccMsgChars(m) > cap) { m.ccClip = cap; n++; }
+      after = size();
+      if (n) steps.push(`(b) Cắt ${n} tin rất dài còn phần đầu + cuối (bản đủ vẫn lưu) → ~${tok(after)}k token`);
+    }
+    // (c) rút gọn chính bản tóm tắt
+    if (after > budget) {
+      const target = Math.max(800, Math.floor(budget * 0.4)), body = textOf(note.content).replace(/^[^\n]*\n/, '');
+      if (body.length > target) {
+        let s = this.stopped ? '' : await this._ccSummarize(cfg, '', `[Rút gọn bản tóm tắt dưới đây còn TỐI ĐA ${target} ký tự; giữ yêu cầu của người dùng, đường dẫn/lệnh/số liệu, việc đang làm và bước tiếp theo]\n${body}`);
+        if (!s || s.length > target) s = clip(s || body, target);
+        note.content = [{ type: 'text', text: head.replace('{TO}', note.to) + s }];
+        after = size();
+        steps.push(`(c) Rút gọn bản tóm tắt còn ~${tok(s.length)}k token → ~${tok(after)}k token`);
+      }
+    }
+    // (d) vẫn vượt → báo rõ mục nào quá lớn, KHÔNG nén lặp
+    let tooBig = '';
+    if (after > budget) {
+      const big = [...live(), note].map(m => ({ m, c: m === note ? textOf(note.content).length : ccMsgChars(m) })).sort((a, b) => b.c - a.c)[0];
+      const desc = big.m === note ? 'bản tóm tắt' : `tin #${History.list(chat).indexOf(big.m) + 1} (${History.who(big.m)})`;
+      tooBig = `Ngữ cảnh vẫn quá đầy sau khi nén: tổng ~${tok(after + sysLen)}k token > ngưỡng ~${tok(budget + sysLen)}k (prompt hệ thống chiếm ~${tok(sysLen)}k). Mục lớn nhất: ${desc} ~${tok(big.c)}k token. Hãy tăng "Ngữ cảnh tối đa"/"Giới hạn token prompt", hoặc bớt hướng dẫn/kỹ năng/ghi nhớ trong prompt hệ thống.`;
+      steps.push('(d) ' + tooBig);
+    }
+    this._ccLiveAt = live().length;
+    this._promptPeak = 0; this._dropNotified = false;
+    if (this.h.onRetry) this.h.onRetry(null);
+    if (this.h.onDebug) this.h.onDebug('compact', `🗜 Nén kiểu mới: ~${tok(before)}k → ~${tok(after)}k token (tóm tắt tin #1–#${note.to}, giữ ${live().length} tin gần nhất)${tooBig ? ' ⚠️ vẫn quá đầy' : ''}`,
+      `${force ? 'Do máy chủ báo tràn ngữ cảnh. ' : ''}Ngưỡng ~${tok(budget + sysLen)}k token (${Math.round(pct * 100)}% giới hạn; ${lim.reserve ? `đã trừ ~${tok(lim.reserve * 2.6)}k token dành cho câu trả lời` : ''}).${prev.length ? ` Đã gộp ${prev.length} bản tóm tắt trước vào bản mới.` : ''}${skipped ? ` ${skipped} đoạn cũ nhất được trích nhanh (không gọi model) rồi gộp vào bản tóm tắt.` : ''}${steps.length ? '\nVẫn đầy sau khi nén nên đã:\n' + steps.join('\n') : ''}`, textOf(note.content));
+    if (this.h.onChange) this.h.onChange();
+    if (tooBig && force) throw new Error(tooBig);   // máy chủ đã từ chối vì tràn mà nén hết mức vẫn không vừa → dừng với lỗi rõ ràng thay vì lặp
+  }
+
+  /** Kiểu nén mới: gọi model viết MỘT bản tóm tắt có cấu trúc (bản trước + đoạn hội thoại tiếp theo). Trả '' nếu lỗi. */
+  async _ccSummarize(cfg, prevSummary, convo) {
+    try {
+      const vi = (this.settings.promptLang || 'vi') === 'vi';
+      const sys = vi
+        ? 'Bạn tóm tắt hội thoại giữa người dùng và một agent tự động để agent làm tiếp mà KHÔNG mất thông tin quan trọng. Chính xác, không bịa.'
+        : 'You summarize a conversation between a user and an autonomous agent so the agent can continue WITHOUT losing important information. Be exact; do not invent.';
+      const prompt = vi
+        ? `${prevSummary ? 'Đây là BẢN TÓM TẮT TRƯỚC ĐÓ và phần hội thoại TIẾP THEO. Viết MỘT bản tóm tắt mới bao trùm cả hai' : 'Tóm tắt phần hội thoại dưới đây'} theo đúng các mục sau (bỏ mục trống):
+1. Yêu cầu & ý định của người dùng — trích NGUYÊN VĂN các yêu cầu quan trọng.
+2. Kiến thức / quyết định kỹ thuật quan trọng.
+3. Tệp, đường dẫn, lệnh, IP, URL, số liệu (giữ CHÍNH XÁC).
+4. Lỗi đã gặp và cách đã sửa.
+5. Đã làm xong.
+6. Đang làm dở ngay trước thời điểm này.
+7. Việc còn lại và BƯỚC TIẾP THEO.
+${prevSummary ? `\n=== BẢN TÓM TẮT TRƯỚC ĐÓ ===\n${prevSummary}\n` : ''}\n=== HỘI THOẠI ===\n${convo}`
+        : `${prevSummary ? 'Below are the PREVIOUS SUMMARY and the NEXT part of the conversation. Write ONE new summary covering both' : 'Summarize the conversation below'} using exactly these sections (drop empty ones):
+1. User requests & intent — quote key requests VERBATIM.
+2. Key technical knowledge / decisions.
+3. Files, paths, commands, IPs, URLs, numbers (keep EXACT).
+4. Errors hit and how they were fixed.
+5. Done.
+6. In progress right before now.
+7. Pending work and the NEXT STEP.
+${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVERSATION ===\n${convo}`;
+      const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+      const ctl = {}; Object.defineProperty(ctl, 'stopped', { get: () => this.stopped });
+      const scfg = Object.assign({}, cfg, { maxTokens: Math.min(+cfg.maxTokens || 4096, 3000), stripImages: true });
+      const p = fn(scfg, sys, [{ role: 'user', content: [{ type: 'text', text: prompt }] }], [], () => {}, ctl);
+      const mins = +(this.settings && this.settings.sumTimeout) > 0 ? +this.settings.sumTimeout : 10;
+      const timer = setTimeout(() => { try { ctl.cancel && ctl.cancel(); } catch (e) {} }, mins * 60000);
+      try { const res = await p; return textOf(res.blocks).trim(); } finally { clearTimeout(timer); }
+    } catch (e) { return ''; }
+  }
+
   /** Ghi MỘT sự kiện nén vào Kiểm tra — chỉ phần vừa nén ở bước này (không liệt kê lại các bản tóm tắt cũ). */
   _compactEvent(ranges, notes, liveN) {
     if (!this.h.onDebug || !ranges.length) return;
@@ -1633,13 +1860,14 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     const body = `📍 Lần này nén: ${ranges.join(', ')}\n(tin gốc vẫn giữ nguyên trong đoạn chat, bấm mục nén để mở lại)\n\n` + notes.map(n => textOf(n.content)).join('\n\n────────\n\n');
     this.h.onDebug('compact', `Đã nén tin nhắn ${ranges.join(', ')} (còn ${sums} tóm tắt + ${liveN} tin mới; tin cũ vẫn giữ nguyên để đọc lại)`, '', body);
   }
-  async maybeCompact(cfg, nCtx, sysLen) {
+  async maybeCompact(cfg, nCtx, sysLen, force) {
     if (this.settings.summarize === false || this.stopped) return;
+    if ((this.settings.compactMode || 'claude') === 'claude') return this.compactClaude(cfg, nCtx, sysLen, force);   // kiểu nén MỚI (chọn trong Cài đặt)
     const chat = this.chat;
     // Giữ NHIỀU tin nhất có thể: chỉ chừa chỗ cho câu trả lời + system, phần còn lại của ngữ cảnh dành hết cho tin nhắn.
     const lim = compactLimit(cfg, nCtx, this.settings, chat);
     const budget = Math.max(lim.floor, lim.chars - sysLen);
-    chat._ctxInfo = { nCtx, tokens: lim.tokens, src: lim.src, scale: lim.scale, t: Date.now() };   // màn Kiểm tra hiện NGƯỠNG THẬT đang dùng
+    chat._ctxInfo = { nCtx, tokens: lim.tokens, src: lim.src, scale: lim.scale, reserve: lim.reserve, mode: 'tier', t: Date.now() };   // màn Kiểm tra hiện NGƯỠNG THẬT đang dùng
     const sz = arr => arr.reduce((a, m) => a + msgChars(m.content) + 20, 0);
     const CHUNK = Math.max(2, +this.settings.compactChunk || 10);          // số tin gộp mỗi lần nén
     const KEEP = (+this.settings.compactKeep > 0) ? +this.settings.compactKeep : 10;   // 0 = tự cắt: luôn giữ tối thiểu 10 tin mới nhất
@@ -1704,28 +1932,60 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     }
   }
 
-  /** Tự nhớ lại: đầu mỗi lượt, tìm trong phần ĐÃ NÉN các tin liên quan tới yêu cầu mới nhất → đưa đoạn trích vào system prompt. */
-  buildRecall() {
-    const chat = this.chat; chat._recall = '';
-    if (this.settings.autoRecall === false) return;
+  /**
+   * Tự nhớ lại (thiết kế lại): chạy ở ĐẦU lượt VÀ trong lúc agent làm (sau mỗi lần nén, và mỗi 3 bước) — bản cũ chỉ chạy
+   * một lần lúc bắt đầu lượt, khi chưa có tin nào bị nén, nên trong một lượt dài gần như không bao giờ kích hoạt.
+   * Truy vấn = yêu cầu mới nhất của người dùng + việc agent đang làm ngay lúc này (vài tin gần nhất).
+   * Chỉ tìm trong tin ĐÃ NÉN (không còn trong prompt), bỏ từ phổ biến, cần ít nhất một từ khoá đặc trưng
+   * (hiếm / số / đường dẫn / IP / tên dài). Đưa vào tối đa vài đoạn trích có số # trong ngân sách nhỏ.
+   */
+  buildRecall(force) {
+    const chat = this.chat;
+    if (this.settings.autoRecall === false) { chat._recall = ''; return; }
     const list = History.list(chat);
-    if (!list.some(m => m.folded)) return;
-    const last = [...list].reverse().find(m => m.role === 'user' && !m.hidden && !m.content.some(b => b.type === 'tool_result'));
-    if (!last) return;
-    const q = textOf(last.content).slice(0, 500);
-    const hits = History.rank(list, q, { onlyFolded: true }).filter(d => d.rare > 0);
-    if (!hits.length) return;
-    const top = hits.filter(d => d.score >= hits[0].score * 0.5).slice(0, 3);
-    // Lấy KÈM tin ngay TRƯỚC mỗi tin trúng: 'reason' của một lượt thường nhận xét về LỆNH/kết quả của lượt trước,
-    // nên nếu chỉ lấy một tin dễ hiểu nhầm. Khử trùng để tin vừa là "trước" vừa là "trúng" không lặp.
-    const seen = new Set(), lines = [];
-    for (const d of top) {
-      const prev = d.n >= 2 ? list[d.n - 2] : null;   // d.n đánh số từ 1 → tin trước là list[d.n-2]
-      if (prev && !prev.hidden && !seen.has(d.n - 1)) { seen.add(d.n - 1); lines.push(`#${d.n - 1} ${History.who(prev)}: ${History.snippet(History.text(prev), q, 220)}`); }
-      if (!seen.has(d.n)) { seen.add(d.n); lines.push(`#${d.n} ${History.who(d.m)}: ${History.snippet(d.raw, q, 300)}`); }
+    const nFold = list.reduce((a, m) => a + (m.folded ? 1 : 0), 0);
+    if (!nFold) { chat._recall = ''; return; }
+    this._recallStep = (this._recallStep || 0) + 1;
+    if (!force && this._recallFold === nFold && this._recallStep < 3) return;   // không có gì mới → giữ kết quả cũ
+    this._recallFold = nFold; this._recallStep = 0;
+    const isAsk = m => m.role === 'user' && !m.hidden && !(m.content || []).some(b => b.type === 'tool_result');
+    const req = [...list].reverse().find(m => isAsk(m) && !m.auto) || [...list].reverse().find(isAsk);
+    const reqText = req ? textOf(req.content).slice(0, 700) : '';
+    const focus = list.filter(m => !m.folded && !m.hidden).slice(-4).map(m => History.text(m)).join('\n').slice(-1200);
+    const q = (reqText + '\n' + focus).trim();
+    if (!q) { chat._recall = ''; return; }
+    const budget = Math.max(400, Math.min(+this.settings.recallChars || 1600, 6000));
+    let hits = History.rank(list, q, { onlyFolded: true }).filter(d => d.spec > 0);
+    // yêu cầu của người dùng quan trọng hơn: tin của người dùng được cộng điểm; từ khoá trong YÊU CẦU nặng hơn từ khoá trong việc đang làm
+    const reqToks = new Set(History.toks(reqText));
+    for (const d of hits) { if (isAsk(d.m)) d.score *= 1.3; d.score += 0.5 * d.hits.filter(t => reqToks.has(t)).length; }
+    hits.sort((a, b) => b.score - a.score || b.n - a.n);
+    hits = hits.filter(d => d.score >= hits[0].score * 0.4 && (d.spec >= 2 || d.score >= 2)).slice(0, 4);
+    if (!hits.length) {
+      if (chat._recall) { chat._recall = ''; this._recallIds = ''; }
+      return;
+    }
+    // kèm tin ngay TRƯỚC một kết quả công cụ trúng (để biết lệnh nào sinh ra nó); khử trùng; cắt theo ngân sách
+    const seen = new Set(), lines = []; let used = 0;
+    const add = (n, m, raw, len) => {
+      if (seen.has(n) || used >= budget) return;
+      seen.add(n);
+      const s = `#${n} ${History.who(m)}: ${History.snippet(raw, q, Math.min(len, budget - used))}`;
+      lines.push(s); used += s.length;
+    };
+    for (const d of hits.sort((a, b) => a.n - b.n)) {
+      const prev = d.n >= 2 ? list[d.n - 2] : null;
+      if (prev && !prev.hidden && (d.m.content || []).some(b => b.type === 'tool_result')) add(d.n - 1, prev, History.text(prev), 180);
+      add(d.n, d.m, d.raw, 380);
     }
     chat._recall = lines.join('\n');
-    if (this.h.onDebug) this.h.onDebug('recall', `Tự nhớ lại ${top.length} tin cũ liên quan (${top.map(d => '#' + d.n).join(', ')}, kèm tin trước)`, '', chat._recall);
+    const ids = [...seen].join(',');
+    if (ids !== this._recallIds) {   // chỉ ghi vào Kiểm tra khi tập tin nhớ lại thay đổi (không ghi trùng mỗi bước)
+      this._recallIds = ids;
+      const kw = [...new Set(hits.flatMap(d => d.hits))].slice(0, 8);
+      if (this.h.onDebug) this.h.onDebug('recall', `Tự nhớ lại ${seen.size} tin cũ: ${[...seen].map(n => '#' + n).join(', ')} (từ khoá: ${kw.join(', ')})`,
+        `Tìm trong ${nFold} tin đã nén. Truy vấn = yêu cầu mới nhất${focus ? ' + việc đang làm' : ''}: «${clip(reqText.replace(/\s+/g, ' '), 160)}». Đưa vào prompt ~${Math.round(used / 2.6)} token.`, chat._recall);
+    }
   }
 
   /* ───────── TRÍ NHỚ XUYÊN PHIÊN (settings.memory) ─────────
@@ -1989,13 +2249,15 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     this._stuck = { readStreak: 0, dupStreak: 0, hashes: [], goals: [], tier: 0, sinceReflect: 0, skip: 0 };   // trạng thái chống kẹt (cũ)
     this._stuckL = { readStreak: 0, dupStreak: 0, hashes: [], goals: [], skip: 0 };   // trạng thái cơ chế mới (hỏi model) — riêng
     chat._stuckNote = '';
-    this.buildRecall();                     // RAG: tự kéo các tin cũ (đã nén) liên quan tới yêu cầu mới
+    this._recallIds = ''; this._recallFold = -1;
+    this.buildRecall(true);                 // RAG: tự kéo các tin cũ (đã nén) liên quan tới yêu cầu mới
     this.buildMemory();                     // Trí nhớ xuyên phiên: nạp sở thích + bài học/lỗi liên quan việc hiện tại
     this.buildLedgerNote();                 // nối lại: nạp tóm tắt hành động cũ từ ledger (nếu đang tiếp tục một kế hoạch)
     for (let step = 0; step < maxSteps; step++) {
       if (this.stopped) return;
       await this.maybeCompact(cfg, nCtx, systemPrompt(chat, this.settings).length);   // nén (tóm tắt) lịch sử cũ nếu quá dài
       if (this.stopped) return;
+      if (step > 0) this.buildRecall();   // nhớ lại cả TRONG lượt: sau mỗi lần nén và theo việc agent đang làm
       const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
       let res, overflowTries = 0, transientTries = 0;
       for (;;) {
@@ -2048,7 +2310,7 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
             chat.ctxScale = Math.max(0.3, chat.ctxScale);
             if (this.h.onRetry) this.h.onRetry(`Lịch sử vượt ngữ cảnh ${ov.ctx || nCtx} token — đang nén bớt rồi gửi lại…`);
             // NÉN (tóm tắt) phần cũ theo ngữ cảnh thật vừa học được → giữ TRÍ NHỚ (summary + ghi chú "BỘ NHỚ" để model biết history_search), thay vì cắt trụi rồi quên.
-            try { await this.maybeCompact(cfg, nCtx, systemPrompt(chat, this.settings).length); } catch (e) {}
+            try { await this.maybeCompact(cfg, nCtx, systemPrompt(chat, this.settings).length, true); } catch (e) {}   // kiểu nén mới: tràn → nén đầy đủ ngay rồi gửi lại
             continue;
           }
           if (imageUnsupported(e) && !cfg.stripImages) {   // model không xem được ảnh → tự BỎ ảnh (thay bằng ghi chú) rồi gửi lại; nhớ cho cả phiên

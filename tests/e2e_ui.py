@@ -856,6 +856,14 @@ with sync_playwright() as p:
     check(pg.evaluate("settings.compactKeep") == 6, "lưu được 'số tin mới nhất giữ nguyên'")
     pg.evaluate("$('#set-back').click(); settings.compactChunk=10; settings.compactKeep=0; saveSettings()")
     check(pg.evaluate("settings.compactChunk") == 10 and pg.evaluate("settings.compactKeep") == 0, "trả cài đặt nén về mặc định")
+    pg.evaluate("closeAll(); openSettings('compact')"); pg.wait_for_timeout(300)
+    check(pg.locator("#s-cmode").count() == 1 and pg.evaluate("$('#s-cmode').value") == "claude", "Cài đặt có chọn 'Kiểu nén ngữ cảnh', mặc định kiểu MỚI")
+    pg.select_option("#s-cmode", "tier"); pg.wait_for_timeout(100)
+    check(pg.evaluate("settings.compactMode") == "tier", "chọn lại được kiểu nén cũ (phân tầng)")
+    pg.select_option("#s-cmode", "claude"); pg.wait_for_timeout(100)
+    pg.fill("#s-cpct", "80"); pg.dispatch_event("#s-cpct", "change"); pg.wait_for_timeout(100)
+    check(pg.evaluate("settings.compactMode") == "claude" and pg.evaluate("settings.compactPct") == 80, "lưu được kiểu nén mới + % ngưỡng nén")
+    pg.evaluate("$('#set-back').click(); settings.compactPct=100; settings.compactMode='claude'; saveSettings()")
 
     print("== Nút ⚡ tự chạy mọi lệnh (cạnh icon web)")
     pg.evaluate("settings.permission='ask'; saveSettings(); syncAutoBtn(); closeAll()")
@@ -998,7 +1006,8 @@ with sync_playwright() as p:
     check("câu hỏi 0 " not in json.dumps(reqs[0], ensure_ascii=False), "bật Cắt gọt trước: lần gửi đầu đã cắt sẵn (bỏ lượt cũ nhất)")
     pg.evaluate("settings.preTrim=false; settings.summarize=true; saveSettings()")
 
-    print("== Nén có tóm tắt (summarization on compaction)")
+    print("== Nén có tóm tắt (summarization on compaction) — kiểu CŨ (phân tầng)")
+    pg.evaluate("settings.compactMode='tier'; saveSettings()")
     pg.evaluate("settings.compactChunk=10; settings.compactKeep=0; saveSettings()")
     pg.evaluate(f"settings.permission='auto'; closeAll(); window.__pS = upsertProfile({{id:'small', provider:'custom', baseUrl:'http://127.0.0.1:{MOCK}/small/v1', model:'m', key:'k', ctx:0}}, true).id; chat=newChat(); chat.messages={hist}; render()")
     n0 = len(REQS)
@@ -1071,7 +1080,7 @@ with sync_playwright() as p:
         var chat2 = newChat(); chat2.messages.push({role:'user', ts:1, content:[{type:'text', text:'Giải mã app tìm VIP'}]});
         for (var i=0;i<26;i++){ chat2.messages.push({role:'assistant', content:[{type:'text', text:'buoc '+i},{type:'tool_use', id:'t'+i, name:'bash', input:{command:'echo '+i}}]});
             chat2.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'t'+i, content:'ket qua '+i+' '+'z'.repeat(400)}]}); }
-        var run = new AgentRun(chat2, Object.assign({}, settings, {summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}), {});
+        var run = new AgentRun(chat2, Object.assign({}, settings, {compactMode:'tier', summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}), {});
         run.summarize = async () => 'TÓM TẮT';
         for (var p=0;p<8;p++) await run.maybeCompact({maxTokens:4096}, 200000, 2000);
         var notes = chat2.messages.filter(m=>m.summary && !m.pin).map(m=>({from:m.from, to:m.to, lvl:m.level}));
@@ -1101,7 +1110,7 @@ with sync_playwright() as p:
     r9 = pg.evaluate("""(async () => {
         var c = newChat(); var events = [];
         for (var i=0;i<40;i++){ c.messages.push({role:'assistant', content:[{type:'text', text:'phân tích dài cụm '+i+' '+'y'.repeat(60)}]}); c.messages.push({role:'user', content:[{type:'text', text:'ok'+i}]}); }
-        var run = new AgentRun(c, {summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {onDebug:(k,t,d,b)=>events.push({k:k,t:t,b:b})});
+        var run = new AgentRun(c, {compactMode:'tier', summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {onDebug:(k,t,d,b)=>events.push({k:k,t:t,b:b})});
         run.summarize = async () => 'TÓM';
         for (var p=0;p<4;p++) await run.maybeCompact({maxTokens:4096}, 200000, 2000);
         var two = events.filter(e=>/Đã nén tin nhắn #/.test(e.t)).slice(0,2);
@@ -1111,7 +1120,7 @@ with sync_playwright() as p:
     r4 = pg.evaluate("""(async () => {
         var c = newChat();
         for (var i=0;i<24;i++){ c.messages.push({role:'assistant', content:[{type:'tool_use', id:'t'+i, name:'bash', input:{command:'echo '+i}}]}); c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'t'+i, content:'out'+i+' '+'z'.repeat(300)}]}); }
-        var called = 0; var run = new AgentRun(c, {summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {});
+        var called = 0; var run = new AgentRun(c, {compactMode:'tier', summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {});
         run.summarize = async () => { called++; return 'SUM'; };
         for (var p=0;p<3;p++) await run.maybeCompact({maxTokens:4096}, 200000, 2000);
         var note = c.messages.find(m=>m.summary && !m.pin);
@@ -1121,7 +1130,7 @@ with sync_playwright() as p:
     r5 = pg.evaluate("""(async () => {
         var c = newChat();
         for (var i=0;i<24;i++){ c.messages.push({role:'assistant', content:[{type:'text', text:'Phân tích chi tiết bước '+i+': '+'lý do '.repeat(40)}]}); c.messages.push({role:'user', content:[{type:'text', text:'ừ '+i}]}); }
-        var called = 0; var run = new AgentRun(c, {summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {});
+        var called = 0; var run = new AgentRun(c, {compactMode:'tier', summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {});
         run.summarize = async () => { called++; return 'TÓM'; };
         for (var p=0;p<2;p++) await run.maybeCompact({maxTokens:4096}, 200000, 2000);
         return called; })()""")
@@ -1130,7 +1139,7 @@ with sync_playwright() as p:
     r6 = pg.evaluate("""(async () => {
         var c = newChat();
         for (var i=0;i<24;i++){ c.messages.push({role:'assistant', content:[{type:'text', text:'phân tích '+'x'.repeat(220)},{type:'tool_use', id:'b'+i, name:'bash', input:{command:'ls'+i}}]}); c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'b'+i, content:'kq'+i}]}); }
-        var called = 0; var run = new AgentRun(c, {summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {});
+        var called = 0; var run = new AgentRun(c, {compactMode:'tier', summarize:true, promptLimit:3000, compactChunk:10, compactKeep:10}, {});
         run.summarize = async () => { called++; return ''; };
         for (var p=0;p<5;p++) await run.maybeCompact({maxTokens:4096}, 200000, 2000);
         return {broken: !!c._sumBroken, called: called, notes: c.messages.filter(m=>m.summary && !m.pin).length}; })()""")
@@ -1165,6 +1174,88 @@ with sync_playwright() as p:
     check("CU1" not in r3, "tin tự-kiểm-tra của lượt CŨ bị loại khỏi prompt")
     check("CU2" in r3, "tin tự-kiểm-tra của lượt ĐANG chạy vẫn giữ (để nối mạch)")
     check("việc 1" in r3 and "việc 2 MỚI" in r3, "các tin thật của mọi lượt vẫn còn trong prompt")
+
+    pg.evaluate("settings.compactMode='claude'; saveSettings()")
+    print("== Kiểu nén MỚI (giống Claude): dọn kết quả cũ → MỘT bản tóm tắt → lần sau gộp lại")
+    check(pg.evaluate("DEFAULTS.compactMode") == "claude", "mặc định dùng kiểu nén mới")
+    r = pg.evaluate("""(async () => {
+        function mk(n, big){ var c = newChat(); c.messages.push({role:'user', ts:1, content:[{type:'text', text:'Cài nginx trên 10.0.0.5'}]});
+          for (var i=0;i<n;i++){ c.messages.push({role:'assistant', content:[{type:'text', text:'bước '+i},{type:'tool_use', id:'t'+i, name:'bash', input:{command:'cat /var/log/f'+i+'.log'}}]});
+            c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'t'+i, content:'dòng '+i+' '+'x'.repeat(big)}]}); }
+          return c; }
+        var o = {};
+        // 1) bước rẻ: chỉ dọn kết quả công cụ cũ là đủ → không gọi model
+        var c = mk(10, 3000), ev = [], called = 0;
+        var run = new AgentRun(c, {summarize:true, promptLimit:11000}, {onDebug:(k,t,d,b)=>ev.push(t)});
+        run._ccSummarize = async () => { called++; return 'SUM'; };
+        await run.maybeCompact({maxTokens:4096}, 200000, 2000);
+        o.cleared = c.messages.filter(m=>m.ccCleared).length; o.called1 = called; o.sum1 = c.messages.filter(m=>m.summary).length;
+        o.orig = c.messages[2].content[0].content.length;
+        o.stub = JSON.stringify(buildContext(c.messages, Infinity, {keep:10, cap:10})).includes('Đã dọn kết quả cũ');
+        o.ev1 = ev.join(' | ');
+        // 2) vẫn vượt → nén đầy đủ một lần: MỘT bản tóm tắt, giữ nguyên các tin gần nhất
+        c = mk(20, 3000); ev = []; called = 0;
+        run = new AgentRun(c, {summarize:true, promptLimit:3000}, {onDebug:(k,t,d,b)=>ev.push({t:t, d:d, b:b})});
+        run._ccSummarize = async (cfg, prev, text) => { called++; return 'TÓM TẮT A'; };
+        await run.maybeCompact({maxTokens:4096}, 200000, 2000);
+        o.active2 = c.messages.filter(m=>m.summary && !m.superseded).length; o.called2 = called;
+        o.folded2 = c.messages.filter(m=>m.folded).length; o.live2 = c.messages.filter(m=>!m.summary && !m.folded).length;
+        o.total2 = History.list(c).length; o.lastKept = !c.messages[c.messages.length-1].folded;
+        o.ev2 = ev.filter(e=>/Nén kiểu mới/.test(e.t)).map(e=>({t:e.t, d:e.d, b:e.b}));
+        o.ctx2 = JSON.stringify(buildContext(c.messages, Infinity, {keep:10, cap:10}));
+        o.info = c._ctxInfo;
+        // 3) lần sau: gộp bản cũ + tin mới thành MỘT bản mới (không chồng tầng)
+        for (var i=20;i<40;i++){ c.messages.push({role:'assistant', content:[{type:'tool_use', id:'u'+i, name:'bash', input:{command:'ls '+i}}]}); c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'u'+i, content:'y'.repeat(400)}]}); }
+        var run2 = new AgentRun(c, {summarize:true, promptLimit:3000}, {}); var prevSeen = '';
+        run2._ccSummarize = async (cfg, prev, text) => { prevSeen = prev; return 'TÓM TẮT B'; };
+        await run2.maybeCompact({maxTokens:4096}, 200000, 2000);
+        o.active3 = c.messages.filter(m=>m.summary && !m.superseded).length; o.super3 = c.messages.filter(m=>m.superseded).length;
+        o.prev3 = prevSeen; o.ctx3 = JSON.stringify(buildContext(c.messages, Infinity, {keep:10, cap:10}));
+        chat = c; render(); o.boxes = document.querySelectorAll('#thread details.note.compact').length;
+        // 4) nén một lần mà VẪN đầy (một tin còn giữ quá dài) → cắt đầu + cuối, không lặp
+        c = mk(3, 5); c.messages.push({role:'assistant', content:[{type:'text', text:'z'.repeat(60000)}]}); c.messages.push({role:'user', content:[{type:'text', text:'tiếp đi'}]});
+        ev = []; called = 0; run = new AgentRun(c, {summarize:true, promptLimit:3000}, {onDebug:(k,t,d,b)=>ev.push(t+' || '+d)});
+        run._ccSummarize = async () => { called++; return 'S'; };
+        await run.maybeCompact({maxTokens:4096}, 200000, 2000, true);
+        o.clip = JSON.stringify(buildContext(c.messages, Infinity, {keep:10, cap:10}));
+        o.ev4 = ev.join(' | '); o.called4 = called;
+        // gọi lại ngay (không có tin mới) → KHÔNG nén lại
+        called = 0; await run.maybeCompact({maxTokens:4096}, 200000, 2000); o.again = called;
+        return o; })()""")
+    check(r["cleared"] >= 3 and r["called1"] == 0 and r["sum1"] == 0, f"bước rẻ: dọn {r['cleared']} kết quả công cụ cũ, chưa cần gọi model tóm tắt")
+    check(r["orig"] > 3000 and r["stub"], "kết quả cũ đã dọn chỉ gửi một dòng tóm lược, bản gốc vẫn lưu đủ")
+    check("Dọn" in r["ev1"], "Kiểm tra ghi bước dọn kết quả cũ")
+    check(r["active2"] == 1 and r["called2"] >= 1 and r["folded2"] > 0 and r["lastKept"], f"vẫn vượt → MỘT bản tóm tắt cho phần cũ, giữ {r['live2']} tin gần nhất")
+    check(r["total2"] == 41, "nén kiểu mới không xoá tin nào")
+    check(len(r["ev2"]) == 1 and "→" in r["ev2"][0]["t"] and "TÓM TẮT A" in r["ev2"][0]["b"], "Kiểm tra ghi số token trước → sau và xem được bản tóm tắt")
+    check("TÓM TẮT A" in r["ctx2"] and "x" * 3000 not in r["ctx2"], "prompt gửi bản tóm tắt thay cho tin cũ")
+    check(r["info"]["mode"] == "claude" and r["info"]["reserve"] > 0, "ghi ngưỡng thật kèm phần dành cho câu trả lời")
+    check(r["active3"] == 1 and r["super3"] == 1 and "TÓM TẮT A" in r["prev3"], "lần nén sau gộp bản cũ + tin mới thành MỘT bản (không chồng tầng)")
+    check("TÓM TẮT B" in r["ctx3"] and "TÓM TẮT A" not in r["ctx3"], "prompt chỉ gửi bản tóm tắt mới nhất")
+    check(r["boxes"] == 1, "giao diện chỉ hiện một mục nén (bản cũ đã gộp không hiện riêng)")
+    check("đã cắt" in r["clip"] and "z" * 60000 not in r["clip"], "nén xong vẫn đầy → tin quá dài chỉ gửi đầu + cuối (bản đủ vẫn lưu)")
+    check("Vẫn đầy sau khi nén" in r["ev4"], "Kiểm tra ghi từng bước xử lý khi nén xong vẫn đầy")
+    check(r["again"] == 0, "không nén lặp lại khi chưa có tin mới")
+    pg.evaluate("chat=newChat(); render()")
+
+    print("== Tự nhớ lại tin cũ (thiết kế lại)")
+    r = pg.evaluate("""(() => {
+        var c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'Cấu hình proxy cho web'}]});
+        c.messages.push({role:'assistant', content:[{type:'text', text:'Đã đặt upstream backend_pool ở cổng 8443 trong /etc/nginx/conf.d/pool.conf'}]});
+        for (var i=0;i<30;i++){ c.messages.push({role:'assistant', content:[{type:'text', text:'việc phụ '+i}]}); c.messages.push({role:'user', content:[{type:'text', text:'ok '+i}]}); }
+        c.messages.push({role:'user', content:[{type:'text', text:'đổi backend_pool sang cổng 9443'}]});
+        var ev = []; var run = new AgentRun(c, {summarize:true}, {onDebug:(k,t,d,b)=>ev.push({k:k, t:t, d:d, b:b})});
+        run.buildRecall(true); var before = c._recall;
+        // ĐANG chạy thì phần cũ bị nén → nhớ lại chạy lại ngay trong lượt (bản cũ chỉ chạy lúc bắt đầu lượt)
+        c.messages.forEach((m, i) => { if (i < c.messages.length - 1) m.folded = true; });
+        run.buildRecall(); var mid = c._recall;
+        var n1 = ev.length; run.buildRecall(); run.buildRecall();
+        return {before: before, mid: mid, ev: ev, dup: ev.length - n1}; })()""")
+    check(r["before"] == "", "chưa có tin bị nén → không nạp gì")
+    check("#2" in r["mid"] and "8443" in r["mid"], "nhớ lại chạy cả GIỮA lượt, tìm đúng tin cũ theo tên/số (backend_pool, cổng)")
+    check(len(r["mid"]) <= 1700, "đoạn nhớ lại nằm trong ngân sách nhỏ")
+    check(any(e["k"] == "recall" and "#2" in e["t"] and "từ khoá" in e["t"] and e["b"] for e in r["ev"]), "Kiểm tra ghi lần nhớ lại: tin #, từ khoá, nội dung đã nạp")
+    check(r["dup"] == 0, "không ghi trùng sự kiện nhớ lại mỗi bước")
 
     print("== Bộ nhớ hội thoại (RAG): tìm & đọc lại tin cũ")
     pg.evaluate("""settings.promptLimit=0; chat=newChat(); chat.title='Chat RAG';
