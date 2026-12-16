@@ -275,7 +275,10 @@ class LinuxEnv {
         String sh = shell();
         c.addAll(Arrays.asList("/usr/bin/env", "-i", "HOME=/root", "USER=root", "LOGNAME=root", "LANG=C.UTF-8", "TERM=xterm-256color", "TMPDIR=/tmp",
                 // /system/bin ở CUỐI PATH: lệnh Alpine được ưu tiên, lệnh chỉ Android có (am, pm, cmd, getprop, settings…) vẫn gọi được
-                "PATH=/root/.local/bin:/root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/system/bin", "OCTO_SH=" + sh,
+                "PATH=/root/apps/bin:/root/.local/bin:/root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/system/bin", "OCTO_SH=" + sh,
+                // bản 232: công cụ / SDK / cache tải về nằm gọn trong /root/apps; tệp làm việc nằm trong /root/work
+                "XDG_CACHE_HOME=/root/apps/cache", "GRADLE_USER_HOME=/root/apps/gradle", "ANDROID_HOME=/root/apps/android-sdk", "ANDROID_SDK_ROOT=/root/apps/android-sdk",
+                "ANDROID_USER_HOME=/root/apps/android", "npm_config_cache=/root/apps/cache/npm", "CARGO_HOME=/root/apps/cargo", "RUSTUP_HOME=/root/apps/rustup", "GOPATH=/root/apps/go",
                 "NMAP_UNPRIVILEGED=1", "ANDROID_DEVICE=" + Build.MANUFACTURER + " " + Build.MODEL));
         for (String k : ANDROID_ENV) {
             String v = System.getenv(k);

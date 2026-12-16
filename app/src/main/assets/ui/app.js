@@ -1271,7 +1271,7 @@ function fsCrumbs() {
   for (const p of parts) { acc += '/' + p; segs.push(`<button class="fcrumb" data-fsgo="${esc(acc)}">${esc(p)}</button>`); }
   return segs.join('<span class="fsep">›</span>');
 }
-const FS_LIST = 'for e in * .*; do [ "$e" = "." ] && continue; [ "$e" = ".." ] && continue; { [ -e "$e" ] || [ -L "$e" ]; } || continue; if [ -d "$e" ]; then printf "d\\t0\\t%s\\n" "$e"; else s=$(wc -c < "$e" 2>/dev/null || echo 0); printf "f\\t%s\\t%s\\n" "$s" "$e"; fi; done';
+const FS_LIST = 'for e in * .*; do [ "$e" = "." ] && continue; [ "$e" = ".." ] && continue; { [ -e "$e" ] || [ -L "$e" ]; } || continue; if [ -d "$e" ]; then if [ -L "$e" ]; then printf "d\\t-1\\t%s\\n" "$e"; else printf "d\\t0\\t%s\\n" "$e"; fi; else s=$(wc -c < "$e" 2>/dev/null || echo 0); printf "f\\t%s\\t%s\\n" "$s" "$e"; fi; done';
 async function filesList() {
   $('#f-path').innerHTML = fsCrumbs();
   const clip = $('#f-clip'); clip.style.display = files.clip ? 'flex' : 'none';
@@ -1279,12 +1279,75 @@ async function filesList() {
   const lst = $('#f-list'); lst.innerHTML = '<div class="f-load">Đang đọc…</div>';
   const r = await fsExec(FS_LIST);
   const rows = (r.stdout || '').split('\n').filter(Boolean).map(l => { const i = l.indexOf('\t'), j = l.indexOf('\t', i + 1); return { type: l.slice(0, i), size: +l.slice(i + 1, j), name: l.slice(j + 1) }; });
-  rows.sort((a, b) => a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'd' ? -1 : 1));
+  const dir0 = files.cwd, tok = files.tok = (files.tok || 0) + 1;
+  rows.forEach(e => { if (e.type === 'd') { const c = fsSizes.get(fsJoin(dir0, e.name)); e.size = e.size < 0 ? -1 : c != null ? c : -2; } });   // -1 = liên kết, -2 = chưa tính
+  fsSortRows(rows);
+  fsSortBtn();
   const up = files.cwd !== '/' ? `<div class="f-i" data-fsup="1"><span class="fi-ic">↩</span><span class="fi-n">..</span></div>` : '';
-  const body = rows.map(e => `<div class="f-i" data-fsname="${esc(e.name)}" data-fstype="${e.type}"><span class="fi-ic">${e.type === 'd' ? MI.folder : fsIcon(e.name)}</span><span class="fi-n">${esc(e.name)}</span><span class="fi-s">${e.type === 'd' ? '' : fsHuman(e.size)}</span><button class="fi-m" data-fsmenu="${esc(e.name)}" data-fstype="${e.type}">${IC.dots}</button></div>`).join('');
+  const body = rows.map(e => `<div class="f-i" data-fsname="${esc(e.name)}" data-fstype="${e.type}"><span class="fi-ic">${e.type === 'd' ? MI.folder : fsIcon(e.name)}</span><span class="fi-n">${esc(e.name)}</span><span class="fi-s">${fsSizeLabel(e)}</span><button class="fi-m" data-fsmenu="${esc(e.name)}" data-fstype="${e.type}">${IC.dots}</button></div>`).join('');
   lst.innerHTML = up + (body || (up ? '' : '<div class="f-load">Thư mục trống</div>'));
   if (r.exitCode && (r.stderr || '').trim()) lst.innerHTML += `<div class="f-load err">${esc(r.stderr.slice(0, 300))}</div>`;
+  fsTidyBtn();
+  fsCalcSizes(rows, dir0, tok);
 }
+/* ───── bản 232 · dung lượng thư mục (tính nền, có bộ nhớ đệm) + xếp lớn nhất lên trên ───── */
+const fsSizes = new Map();   // đường dẫn → số byte
+const fsSizeLabel = e => e.type !== 'd' ? fsHuman(e.size) : e.size === -1 ? '↪ liên kết' : e.size === -2 ? '…' : fsHuman(e.size);
+function fsSortRows(rows) {
+  const bySize = settings.fsSort !== 'name';
+  rows.sort((a, b) => a.type !== b.type ? (a.type === 'd' ? -1 : 1) : bySize && (b.size !== a.size) ? (b.size - a.size) : a.name.localeCompare(b.name));
+}
+function fsSortBtn() { const b = $('#f-sort'); if (b) b.textContent = settings.fsSort === 'name' ? '⇅ Tên' : '⇅ Dung lượng'; }
+async function fsCalcSizes(rows, dir0, tok) {
+  const todo = rows.filter(e => e.type === 'd' && e.size !== -1);
+  for (const e of todo) {
+    if (files.tok !== tok) return;
+    const r = await fsExec(`du -sk -- ${shq(e.name)} 2>/dev/null | cut -f1`, dir0).catch(() => null);
+    if (files.tok !== tok) return;
+    const kb = parseInt(((r && r.stdout) || '').trim(), 10);
+    if (!isNaN(kb)) { e.size = kb * 1024; fsSizes.set(fsJoin(dir0, e.name), e.size); }
+    const row = [...document.querySelectorAll('#f-list .f-i[data-fsname]')].find(x => x.dataset.fsname === e.name);
+    if (row) { const c = row.querySelector('.fi-s'); if (c) c.textContent = isNaN(kb) ? '?' : fsHuman(e.size); }
+    if (settings.fsSort !== 'name') fsReorder(rows);
+  }
+}
+function fsReorder(rows) {
+  const lst = $('#f-list'); if (!lst) return;
+  const sorted = rows.slice(); fsSortRows(sorted);
+  const map = new Map([...lst.querySelectorAll('.f-i[data-fsname]')].map(x => [x.dataset.fsname, x]));
+  const tail = lst.querySelector('.f-load.err');
+  for (const e of sorted) { const x = map.get(e.name); if (x) lst.insertBefore(x, tail); }
+}
+/* ───── bản 232 · tách thư mục: /root/apps (công cụ, SDK, cache đã tải) và /root/work (tệp làm việc) ───── */
+const FS_TOOL_DIRS = [['.android', 'android'], ['.gradle', 'gradle'], ['.cache', 'cache'], ['.npm', 'npm'], ['.cargo', 'cargo'], ['.rustup', 'rustup'], ['go', 'go'], ['.m2', 'm2'], ['.pub-cache', 'pub-cache'], ['.local', 'local'], ['android-sdk', 'android-sdk'], ['bin', 'bin'], ['.konan', 'konan'], ['.java', 'java'], ['.nvm', 'nvm'], ['.bun', 'bun'], ['.deno', 'deno'], ['.dotnet', 'dotnet'], ['flutter', 'flutter']];
+// Chuyển thư mục công cụ vào apps và để LIÊN KẾT ở chỗ cũ → đường dẫn cũ vẫn chạy, không hỏng gì. Chạy mỗi lần mở app, chỉ làm khi cần.
+async function fsLayoutInit() {
+  if (!Host.linux().installed) return;
+  const H = Host.linux().home || '/root';
+  const sc = `H=${shq(H)}; A="$H/apps"; mkdir -p "$A" "$H/work" "$A/bin"; ` +
+    `mv1(){ o="$H/$1"; n="$A/$2"; if [ -d "$o" ] && [ ! -L "$o" ] && [ ! -e "$n" ]; then mkdir -p "$(dirname "$n")" && mv -- "$o" "$n" && ln -s "$n" "$o" && echo "$1"; fi; }; ` +
+    FS_TOOL_DIRS.map(([a, b]) => `mv1 ${shq(a)} ${shq(b)}`).join('; ') +
+    `; for d in "$H"/jdk* "$H"/android-ndk* "$H"/*-jdk*; do [ -d "$d" ] && b=\${d##*/} && mv1 "$b" "$b"; done; true`;
+  try {
+    const r = await Host.exec(sc, [], { cwd: '/', timeoutSec: 120 });
+    const moved = (r.stdout || '').split('\n').map(x => x.trim()).filter(Boolean);
+    if (moved.length) { toast(`Đã gom ${moved.length} thư mục công cụ vào ${H}/apps (chỗ cũ vẫn dùng được)`); }
+  } catch (e) {}
+}
+// Tệp làm việc nằm rải ở /root → gom vào /root/work (người dùng bấm, có xác nhận).
+async function fsTidyWork() {
+  const H = Host.linux().home || '/root';
+  const r = await fsExec(`for e in *; do [ -e "$e" ] || continue; [ -L "$e" ] && continue; case "$e" in apps|work) continue;; esac; printf "%s\n" "$e"; done`, H);
+  const names = (r.stdout || '').split('\n').map(x => x.trim()).filter(Boolean);
+  if (!names.length) return toast(`Không có gì cần gom — tệp làm việc đã nằm trong ${H}/work`);
+  const ok = await uiConfirm(`Chuyển ${names.length} mục vào ${H}/work:\n\n${names.slice(0, 25).map(n => '• ' + n).join('\n')}${names.length > 25 ? '\n…' : ''}\n\nCông cụ đã tải (${H}/apps) giữ nguyên. Đường dẫn mới là ${H}/work/<tên>.`, { ok: 'Chuyển' });
+  if (!ok) return;
+  const m = await fsExec(`for e in ${names.map(shq).join(' ')}; do if [ -e "work/$e" ]; then echo "SKIP:$e"; else mv -- "$e" "work/$e" && echo "OK:$e"; fi; done`, H);
+  const out = (m.stdout || '').split('\n'), okN = out.filter(x => x.startsWith('OK:')).length, skip = out.filter(x => x.startsWith('SKIP:')).map(x => x.slice(5));
+  toast(`Đã chuyển ${okN} mục vào work${skip.length ? ' · bỏ qua (trùng tên): ' + skip.join(', ') : ''}`);
+  filesList();
+}
+function fsTidyBtn() { const b = $('#f-tidy'); if (b) b.style.display = files.cwd === (Host.linux().home || '/root') ? '' : 'none'; }
 async function fsView(path, name) {
   const ext = (name.split('.').pop() || '').toLowerCase();
   const szR = await fsExec(`wc -c < ${shq(path)}`, '/'); const sz = +(szR.stdout || '0').trim() || 0;
@@ -1330,6 +1393,8 @@ async function fsPaste() {
 $('#f-back').innerHTML = IC.back;
 $('#f-back').onclick = () => $('#filespage').classList.remove('on');
 $('#f-home').onclick = () => { files.cwd = '/root'; filesList(); };
+$('#f-sort').onclick = () => { settings.fsSort = settings.fsSort === 'name' ? 'size' : 'name'; saveSettings(); filesList(); };
+$('#f-tidy').onclick = () => fsTidyWork();
 $('#f-sd').onclick = () => { files.cwd = '/sdcard'; filesList(); };
 $('#f-mkdir').onclick = async () => { const n = await uiPrompt('Tên thư mục mới', '', { placeholder: 'thư-mục-mới' }); if (n != null && n.trim()) { const r = await fsExec(`mkdir -p -- ${shq(n.trim())}`); if (r.exitCode) toast('Lỗi: ' + (r.stderr || '').slice(0, 80)); filesList(); } };
 $('#f-list').addEventListener('click', e => {
@@ -2386,6 +2451,7 @@ applyTheme();
 chat = newChat();
 render();
 renderDrawer();
+setTimeout(() => { fsLayoutInit(); }, 1500);   // bản 232: gom thư mục công cụ vào /root/apps (để liên kết ở chỗ cũ)
 startScheduler();   // bắt đầu bộ hẹn giờ (chỉ chạy khi app đang mở)
 try { if (window.Native && Native.uiReady) Native.uiReady(); } catch (e) {}   // báo native: giao diện đã khởi động OK (tắt cơ chế tự khôi phục)
 document.addEventListener('visibilitychange', () => {

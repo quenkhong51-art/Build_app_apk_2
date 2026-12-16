@@ -35,8 +35,10 @@ const textOf = c => typeof c === 'string' ? c : (c || []).filter(b => b.type ===
 const Linux = {
   running: new Map(),   // id -> {owner, cancel}
   get home() { return Host.linux().home || '/root'; },
+  get apps() { return this.home + '/apps'; },   // bản 232: công cụ / SDK / app / cache đã tải về
+  get work() { return this.home + '/work'; },   // bản 232: tệp làm việc (sao chép, di chuyển, giải nén, kết quả)
   resolve(chat, p) {
-    p = String(p == null ? '' : p).trim(); const home = this.home, cwd = chat.cwd || home;
+    p = String(p == null ? '' : p).trim(); const home = this.home, cwd = chat.cwd || this.work;
     if (!p || p === '.') return cwd;
     if (p === '~') return home;
     if (p.startsWith('~/')) return home + p.slice(1);
@@ -93,7 +95,7 @@ const BG = {
     o = o || {};
     const id = 'bg' + (++this.seq) + Date.now().toString(36).slice(-3);
     const mins = Math.max(1, Math.min(Math.round(+o.timeout_min || 120), 720));
-    const j = { id, chatId: chat.id, name: cut1(String(o.name || cmd.split('\n')[0]).trim(), 60), cmd, cwd: chat.cwd || Linux.home, start: Date.now(), status: 'running', code: null, log: this.dir() + '/' + id + '.log', notify: o.notify !== false, timeoutMin: mins };
+    const j = { id, chatId: chat.id, name: cut1(String(o.name || cmd.split('\n')[0]).trim(), 60), cmd, cwd: chat.cwd || Linux.work, start: Date.now(), status: 'running', code: null, log: this.dir() + '/' + id + '.log', notify: o.notify !== false, timeoutMin: mins };
     this.jobs.set(id, j);
     chat.bgJobs = [...(chat.bgJobs || []).filter(x => x.id !== id), this.snap(j)].slice(-20);
     // đầu ra ghi vào file log (đọc được trong lúc chạy); exit code ghi ra .code khi xong
@@ -197,7 +199,7 @@ const capTimeout = t => SETTINGS.noTimeLimit ? NO_LIMIT : Math.max(5, Math.min(t
 async function runShell(chat, command, t) {
   const inner = `${command}\n__octo_rc=$?\nprintf '\\n@@OCTO_CWD@@%s\\n' "$PWD" >&2\nexit $__octo_rc`;
   const script = 'cd -- "$1" 2>/dev/null || cd "$HOME"; exec timeout -k 5 "$2" "$OCTO_SH" -c "$3" < /dev/null';
-  return Linux.run(script, [chat.cwd || Linux.home, t, inner], { owner: chat.id, timeoutSec: t + 15 });
+  return Linux.run(script, [chat.cwd || Linux.work, t, inner], { owner: chat.id, timeoutSec: t + 15 });
 }
 /* ───────────── Bộ nhớ hội thoại (RAG): tìm & đọc lại tin cũ — không tin nào bị xoá khi nén ───────────── */
 const _tokCache = new WeakMap();   // tin nhắn → token đã tách (tránh tách lại 2000 tin mỗi bước)
@@ -1260,7 +1262,7 @@ function customToolDefs(settings) {
       verb: ct.name,
       _ct: ct,
       async run(chat, i) {
-        const cwd = chat.cwd || Linux.home;
+        const cwd = chat.cwd || Linux.work;
         // $1 = thư mục làm việc; sau shift, $1.. = các tham số theo thứ tự → gán vào ARG_<name>
         const prelude = 'cd -- "$1" 2>/dev/null || cd "$HOME"; shift\n' + params.map((p, k) => `ARG_${p.name}="$${k + 1}"`).join('\n');
         const args = [cwd, ...params.map(p => i[p.name] == null ? '' : String(i[p.name]))];
@@ -1754,7 +1756,8 @@ function systemPrompt(chat, settings) {
     '5. Read the request for the end result the user wants, and put it in the plan of rule 1 (ask ONE short question only if a wrong guess is costly). On an error, fix its CAUSE; never rerun a failing call unchanged. Verify the result against the goal before saying done. Save key findings with notes.',
     '',
     'TOOLS:',
-    `- bash: run commands in a built-in Linux (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, you appear as root). $HOME=${home}, current dir ${chat.cwd || home} (persists in this chat). Install with \`apk add <pkg>\`. Non-interactive (no stdin); for long jobs use \`nohup … >log 2>&1 &\`. Has full phone network (nmap runs unprivileged: use -Pn -sT, not -sS/-O).`,
+    `- bash: run commands in a built-in Linux (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, you appear as root). $HOME=${home}, current dir ${chat.cwd || home + '/work'} (persists in this chat). Install with \`apk add <pkg>\`. Non-interactive (no stdin); for long jobs use \`nohup … >log 2>&1 &\`. Has full phone network (nmap runs unprivileged: use -Pn -sT, not -sS/-O).`,
+    `- WHERE FILES GO: everything you download/install (tools, SDKs, apps, libraries, caches) → ${home}/apps (ANDROID_HOME=${home}/apps/android-sdk, GRADLE_USER_HOME, XDG_CACHE_HOME are preset, PATH includes ${home}/apps/bin); working files (copies, moves, extracted archives, backups, results) → ${home}/work/<task name>. Never mix them — the user deletes work to free space without breaking tools.`,
     '- read_file / write_file / edit_file / list_dir: work on the Linux files. Use write_file for big content (not huge heredocs).',
     '- find_files: search files. calc: exact math. think: reason about ONE hard step (never instead of plan_write). notes: working notes kept in your prompt across compaction.',
     '- bg_run: long command in the background, you are told when it ends. schedule: run work later / on repeat. chart: draw a chart or diagram in the chat.',
@@ -1784,7 +1787,8 @@ function systemPrompt(chat, settings) {
     '5. Đọc kỹ yêu cầu để biết KẾT QUẢ CUỐI người dùng muốn và đưa nó vào kế hoạch ở mục 1 (chỉ hỏi MỘT câu ngắn nếu đoán sai sẽ tốn kém). Gặp lỗi → sửa đúng NGUYÊN NHÂN, không chạy lại y nguyên lệnh vừa lỗi. Kiểm chứng kết quả với mục tiêu rồi mới báo xong. Ghi phát hiện quan trọng bằng notes.',
     '',
     'CÔNG CỤ:',
-    `- bash: chạy lệnh trong Linux tích hợp (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, bạn là root). $HOME=${home}, thư mục hiện tại ${chat.cwd || home} (giữ qua các lần trong chat này). Cài bằng \`apk add <gói>\`. Không có stdin; việc lâu dùng \`nohup … >log 2>&1 &\`. Có đủ mạng điện thoại (nmap chạy không đặc quyền: dùng -Pn -sT, không -sS/-O).`,
+    `- bash: chạy lệnh trong Linux tích hợp (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, bạn là root). $HOME=${home}, thư mục hiện tại ${chat.cwd || home + '/work'} (giữ qua các lần trong chat này). Cài bằng \`apk add <gói>\`. Không có stdin; việc lâu dùng \`nohup … >log 2>&1 &\`. Có đủ mạng điện thoại (nmap chạy không đặc quyền: dùng -Pn -sT, không -sS/-O).`,
+    `- NƠI ĐỂ TỆP: mọi thứ tải/cài về (công cụ, SDK, app, thư viện, cache) → ${home}/apps (đã đặt sẵn ANDROID_HOME=${home}/apps/android-sdk, GRADLE_USER_HOME, XDG_CACHE_HOME, PATH có ${home}/apps/bin); tệp làm việc (sao chép, di chuyển, giải nén, bản sao lưu, kết quả) → ${home}/work/<tên việc>. Không để tệp làm việc trong apps và ngược lại — người dùng xoá work để giải phóng bộ nhớ mà không hỏng công cụ.`,
     '- read_file / write_file / edit_file / list_dir: thao tác file trong Linux. Nội dung lớn dùng write_file (đừng heredoc khổng lồ).',
     '- find_files: tìm trong file. calc: tính chính xác, đừng nhẩm. think: suy nghĩ cho MỘT bước khó (không thay plan_write). notes: ghi chú công việc, luôn nằm trong prompt kể cả sau khi nén.',
     '- bg_run: lệnh lâu chạy nền, tự được báo khi xong. schedule: hẹn giờ làm việc sau/lặp lại. chart: vẽ biểu đồ, sơ đồ ngay trong chat.',
@@ -1811,7 +1815,7 @@ function systemPrompt(chat, settings) {
     'Before deleting, uninstalling, paying, or posting/sending as the user → ask for confirmation in chat.',
     '',
     'TOOLS:',
-    `- bash: run commands in a built-in Linux (Alpine, you are root). $HOME=${home}, cwd ${chat.cwd || home}. Install: apk add <pkg>. No stdin; for long jobs use nohup …>log 2>&1 &.`,
+    `- bash: run commands in a built-in Linux (Alpine, you are root). $HOME=${home}, cwd ${chat.cwd || home + '/work'}. Install: apk add <pkg>. No stdin; for long jobs use nohup …>log 2>&1 &.`,
     '- read_file / write_file / edit_file / list_dir: work on Linux files. find_files: search files. calc: exact math. notes: working notes kept across compaction.',
     lx.storage ? '- Phone storage at /sdcard (Download, DCIM, Pictures…).' : '- Phone storage not mounted (Settings › Linux).',
     `- android_shell: the phone's Android shell (pm, am, settings, dumpsys, input…). ${rs.granted ? 'root available (su).' : rs.rooted ? 'root not granted yet.' : 'phone not rooted.'}`,
@@ -1833,7 +1837,7 @@ function systemPrompt(chat, settings) {
     'Trước khi xoá, gỡ app, thanh toán, hay đăng/gửi thay người dùng → hỏi xác nhận trong chat.',
     '',
     'CÔNG CỤ:',
-    `- bash: chạy lệnh trong Linux tích hợp (Alpine, bạn là root). $HOME=${home}, thư mục ${chat.cwd || home}. Cài: apk add <gói>. Không stdin; việc lâu dùng nohup …>log 2>&1 &.`,
+    `- bash: chạy lệnh trong Linux tích hợp (Alpine, bạn là root). $HOME=${home}, thư mục ${chat.cwd || home + '/work'}. Cài: apk add <gói>. Không stdin; việc lâu dùng nohup …>log 2>&1 &.`,
     '- read_file / write_file / edit_file / list_dir: thao tác file Linux. find_files: tìm trong file. calc: tính chính xác. notes: ghi chú công việc giữ qua nén.',
     lx.storage ? '- Bộ nhớ máy ở /sdcard (Download, DCIM, Pictures…).' : '- Bộ nhớ máy chưa gắn (Cài đặt › Linux).',
     `- android_shell: shell Android (pm, am, settings, dumpsys, input…). ${rs.granted ? 'có root (su).' : rs.rooted ? 'chưa cấp root.' : 'máy chưa root.'}`,

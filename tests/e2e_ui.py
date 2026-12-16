@@ -1658,6 +1658,36 @@ with sync_playwright() as p:
     pg.evaluate("Object.defineProperty(navigator, 'onLine', {configurable: true, get: () => true}); window.dispatchEvent(new Event('online'))")
     check(pg.evaluate("getComputedStyle(document.querySelector('#net-bar')).display") == "none", "có mạng lại → ẩn thanh báo")
 
+    print("== Tệp: tách công cụ / tệp làm việc, dung lượng thư mục")
+    for d in ["android-sdk", ".gradle", "fs_big_job", "fs_small_job"]:
+        os.makedirs(os.path.join(HOME, d), exist_ok=True)
+    open(os.path.join(HOME, "android-sdk", "platform.bin"), "wb").write(b"\0" * 1500000)
+    open(os.path.join(HOME, ".gradle", "c.bin"), "wb").write(b"\0" * 1000)
+    open(os.path.join(HOME, "fs_big_job", "big.bin"), "wb").write(b"\0" * 3000000)
+    open(os.path.join(HOME, "fs_small_job", "a.txt"), "w").write("x")
+    pg.evaluate("fsLayoutInit()"); pg.wait_for_timeout(1500)
+    r = [os.path.islink(os.path.join(HOME, "android-sdk")), os.path.isfile(os.path.join(HOME, "apps", "android-sdk", "platform.bin")),
+         os.path.islink(os.path.join(HOME, ".gradle")), os.path.isdir(os.path.join(HOME, "apps", "gradle")), os.path.isdir(os.path.join(HOME, "work")),
+         os.path.isdir(os.path.join(HOME, "fs_big_job")) and not os.path.islink(os.path.join(HOME, "fs_big_job"))]
+    check(r == [True, True, True, True, True, True], f"công cụ (android-sdk, .gradle) gom vào apps, chỗ cũ là liên kết; tệp làm việc không bị đụng ({r})")
+    pg.evaluate("fsLayoutInit()"); pg.wait_for_timeout(800)
+    check(os.path.isfile(os.path.join(HOME, "apps", "android-sdk", "platform.bin")), "chạy lại lần nữa không làm hỏng gì")
+    pg.evaluate("(() => { settings.fsSort = 'size'; openFiles(); files.cwd = HOME; filesList(); })()")
+    pg.wait_for_function("(() => { const rows = [...document.querySelectorAll('#f-list .f-i[data-fsname]')]; const r = rows.find(x => x.dataset.fsname === 'fs_big_job'); return r && /MB/.test(r.querySelector('.fi-s').textContent); })()", timeout=20000)
+    pg.wait_for_timeout(1500)
+    r = pg.evaluate("""(() => { const rows = [...document.querySelectorAll('#f-list .f-i[data-fsname]')].map(x => [x.dataset.fsname, x.querySelector('.fi-s').textContent]);
+      const nm = rows.map(x => x[0]); return [nm.indexOf('fs_big_job') < nm.indexOf('fs_small_job'), (rows.find(x => x[0] === 'fs_big_job') || [])[1], (rows.find(x => x[0] === 'android-sdk') || [])[1], (rows.find(x => x[0] === 'apps') || [])[1]]; })()""")
+    check(r[0] and 'MB' in r[1] and 'liên kết' in r[2] and 'MB' in (r[3] or ''), f"trang Tệp hiện dung lượng thư mục, lớn nhất lên trên ({r})")
+    pg.evaluate("document.querySelector('#f-sort').click()"); pg.wait_for_timeout(800)
+    check(pg.evaluate("settings.fsSort") == "name" and "Tên" in pg.inner_text("#f-sort"), "nút ⇅ đổi sang xếp theo tên")
+    pg.evaluate("settings.fsSort = 'size'")
+    pg.evaluate("window.__uc = uiConfirm; uiConfirm = async () => true; fsTidyWork()"); pg.wait_for_timeout(1500)
+    pg.evaluate("uiConfirm = window.__uc")
+    r = [os.path.isdir(os.path.join(HOME, "work", "fs_big_job")), not os.path.exists(os.path.join(HOME, "fs_big_job")), os.path.isfile(os.path.join(HOME, "apps", "android-sdk", "platform.bin")), os.path.islink(os.path.join(HOME, "android-sdk"))]
+    check(r == [True, True, True, True], f"gom tệp làm việc vào work, công cụ trong apps giữ nguyên ({r})")
+    sp = pg.evaluate("(() => { const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'x'}]}); return systemPrompt(c, settings); })()")
+    check("/work" in sp and "/apps" in sp, "prompt dặn agent: công cụ vào apps, tệp làm việc vào work")
+    pg.evaluate("closeAll()")
     print("== Hẹn giờ cho agent")
     r = pg.evaluate("""() => { const T = n => TOOLS.find(t => t.name === n); const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'đặt lịch'}]}); saveChat(c); chat = c; render(); const out = {};
       out.tools = allTools(settings).map(t => t.name);
