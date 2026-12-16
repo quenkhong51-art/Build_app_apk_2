@@ -1063,9 +1063,13 @@ async function openFind(q0) {
   const top = ranked.slice(0, 30);
   // từ cần tô trong tin: từ người dùng gõ + cụm "…" + từ đã sửa gần đúng
   const hitTerms = [...new Set([String(q).replace(/"/g, ' ').replace(/\s+/g, ' ').trim(), ...String(q).replace(/"/g, ' ').split(/\s+/), ...pq.terms, ...(pq.phrases || [])].map(w => String(w || '').trim()).filter(w => w.length > 1))];
-  const order = ranked.map(d => chat.messages.indexOf(d.m)).filter(i => i >= 0);
+  const termsF = hitTerms.map(foldStr).filter(t => t.length > 1);
+  // chỉ giữ tin THẬT SỰ có chữ cần tìm, xếp theo thứ tự trong đoạn chat (↑/↓ đi từ trên xuống)
+  let order = ranked.filter(d => findHas(findMsgText(d.m), termsF)).map(d => chat.messages.indexOf(d.m)).filter(i => i >= 0).sort((a, b) => a - b);
+  { const seenT = new Set(); order = order.filter(i => { const ids = findToolIds(i, termsF), keep = findInText(i, termsF) || ids.some(id => !seenT.has(id)); ids.forEach(id => seenT.add(id)); return keep; }); }   // 1 dòng công cụ chỉ tính 1 lần
+  if (!order.length) order = ranked.map(d => chat.messages.indexOf(d.m)).filter(i => i >= 0).sort((a, b) => a - b);
   sheet(`<h3>“${esc(q)}” · ${ranked.length} tin${esc(note)}</h3><div class="find-list">${top.map(d => `<button class="find-res" data-s="${chat.messages.indexOf(d.m)}"><small>#${d.n} · ${esc(History.who(d.m))}${d.m.folded ? ' · đã nén' : ''}</small>${mark(esc(History.snippet(d.raw, pq, 200)))}</button>`).join('')}</div>`,
-    v => { FIND = { chatId: chat.id, q: String(q), terms: hitTerms, order, pos: Math.max(0, order.indexOf(+v)), hit: 0 }; findGo(0); });
+    v => { FIND = { chatId: chat.id, q: String(q), terms: hitTerms, termsF, order, pos: Math.max(0, order.indexOf(+v)), hit: 0 }; findGo(0); });
 }
 /* ───── bản 232 · tìm trong chat: nhảy tới ĐÚNG CHỮ đã tìm, tô sáng, ↑/↓ giữa các chỗ khớp ───── */
 let FIND = null;
@@ -1112,37 +1116,85 @@ function findBarSync() {
   }
   bar.querySelector('.fb-q').textContent = '“' + FIND.q + '”';
   const nh = FIND.marks ? FIND.marks.length : 0;
-  bar.querySelector('.fb-n').textContent = `tin ${FIND.pos + 1}/${FIND.order.length}` + (nh > 1 ? ` · chỗ ${FIND.hit + 1}/${nh}` : '');
+  bar.querySelector('.fb-n').textContent = nh ? `chỗ ${FIND.hit + 1}/${nh} · tin ${FIND.pos + 1}/${FIND.order.length}` : `tin ${FIND.pos + 1}/${FIND.order.length}`;
 }
-/** dir 0 = mở tin hiện tại; ±1 = chỗ khớp kế tiếp / trước (hết chỗ trong tin thì sang tin khớp kế tiếp) */
+/** chữ của 1 tin (gồm lệnh của công cụ và kết quả) — để biết tin nào THẬT SỰ có chữ cần tìm */
+function findMsgText(m) {
+  if (!m) return '';
+  if (typeof m.content === 'string') return m.content;
+  return (m.content || []).map(b => b.type === 'text' ? b.text : b.type === 'tool_use' ? JSON.stringify(b.input || {}) : b.type === 'tool_result' ? (typeof b.content === 'string' ? b.content : (b.content || []).map(x => x.text || '').join(' ')) + ' ' + ((chat.views && chat.views[b.tool_use_id] && chat.views[b.tool_use_id].text) || '') : '').join('\n');
+}
+function findHas(text, termsF) {
+  const f = foldStr(String(text || ''));
+  return termsF.some(t => { let i = f.indexOf(t); while (i >= 0) { if ((i === 0 || !WCH.test(f[i - 1])) && (t.length > 3 || i + t.length >= f.length || !WCH.test(f[i + t.length]))) return true; i = f.indexOf(t, i + 1); } return false; });
+}
+/** các dòng công cụ (lệnh / kết quả) của tin idx có chữ cần tìm */
+function findToolIds(idx, tf) {
+  const m = chat.messages[idx], ids = [];
+  if (!m || !Array.isArray(m.content)) return ids;
+  for (const b of m.content) {
+    if (b.type === 'tool_use' && findHas(JSON.stringify(b.input || {}), tf)) ids.push(b.id);
+    if (b.type === 'tool_result' && findHas(findMsgText({ content: [b] }), tf)) ids.push(b.tool_use_id);
+  }
+  return ids;
+}
+/** tin có chữ cần tìm ở phần chữ thường (không phải trong công cụ) */
+function findInText(idx, tf) { const m = chat.messages[idx]; return !!m && (typeof m.content === 'string' ? findHas(m.content, tf) : (m.content || []).some(b => b.type === 'text' && findHas(b.text, tf))); }
+/** mở sẵn các dòng công cụ có chữ cần tìm để chữ hiện ra trên màn hình */
+function findOpenTools(idx) { const ids = findToolIds(idx, FIND.termsF); ids.forEach(id => open.add(id)); return ids; }
+/** mở & tô chỗ khớp trong tin FIND.order[FIND.pos]; trả về số chỗ tô được */
+function findMarkCur() {
+  findClear(); FIND.marks = [];
+  const idx = FIND.order[FIND.pos];
+  const ids = findOpenTools(idx);
+  if (ids.length) render();
+  const el = jumpToMsg(idx, true);
+  const areas = [];
+  if (el && (findInText(idx, FIND.termsF) || !ids.length)) {
+    const own = [...document.querySelectorAll(`[data-ui="${idx}"], .a[data-mi="${idx}"]`)];   // mọi khối chữ của đúng tin này
+    (own.length ? own : [el]).forEach(x => areas.push(x));
+  }
+  ids.forEach(id => { const r = document.querySelector(`.tr[data-tid="${CSS.escape(id)}"]`); if (r && !areas.some(a => a.contains(r))) areas.push(r); });
+  for (const a of areas) {
+    for (let d = a.parentElement; d; d = d.parentElement) if (d.tagName === 'DETAILS' && !d.open) { d.open = true; const s = d.querySelector(':scope > summary[data-box]'); if (s) boxOpen.add(s.dataset.box); }
+    a.querySelectorAll('details:not([open])').forEach(d => { if (findHas(d.textContent, FIND.termsF)) d.open = true; });
+  }
+  // tô theo thứ tự xuất hiện trên trang
+  const all = []; areas.forEach(a => all.push(...findMarkIn(a, FIND.terms)));
+  all.sort((x, y) => (x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
+  FIND.marks = all;
+  return all.length;
+}
+/** dir 0 = mở tin hiện tại; ±1 = chỗ khớp kế tiếp / trước (hết chỗ trong tin thì sang tin kế tiếp; tin không hiện được chữ thì bỏ qua) */
 function findGo(dir) {
   if (!FIND || !chat || FIND.chatId !== chat.id) return findBarSync();
+  if (FIND.marks && FIND.marks.length && !FIND.marks.every(m => m.isConnected)) { const h = FIND.hit; findMarkCur(); FIND.hit = Math.min(h, Math.max(0, FIND.marks.length - 1)); }
   if (dir && FIND.marks && FIND.marks.length) {
     const h = FIND.hit + dir;
-    if (h >= 0 && h < FIND.marks.length && FIND.marks[h].isConnected) { FIND.hit = h; return findShow(); }
+    if (h >= 0 && h < FIND.marks.length) { FIND.hit = h; return findShow(); }
   }
-  if (dir) { const n = FIND.order.length; FIND.pos = (FIND.pos + dir + n) % n; }
-  findClear(); FIND.marks = [];
-  const el = jumpToMsg(FIND.order[FIND.pos], true);
-  if (el) {
-    el.querySelectorAll('details:not([open])').forEach(d => { const t = d.textContent || ''; if (FIND.terms.some(w => foldStr(t).includes(foldStr(w)))) d.open = true; });
-    FIND.marks = findMarkIn(el, FIND.terms);
+  const n = FIND.order.length;
+  for (let tries = 0; tries < n; tries++) {
+    if (dir || tries) FIND.pos = (FIND.pos + (dir || 1) + n) % n;
+    if (findMarkCur()) { FIND.hit = dir < 0 ? FIND.marks.length - 1 : 0; return findShow(); }
   }
-  FIND.hit = dir < 0 && FIND.marks.length ? FIND.marks.length - 1 : 0;
-  findShow(el);
+  toast('Không hiện được chỗ khớp nào trên màn hình (có thể nằm trong phần đã nén)');
+  findBarSync();
 }
-function findShow(el) {
+function findShow() {
   document.querySelectorAll('mark.find-hit.cur').forEach(m => m.classList.remove('cur'));
   const mk = FIND.marks && FIND.marks[FIND.hit];
   if (mk) {
     mk.classList.add('cur');
-    for (let d = mk.parentElement; d; d = d.parentElement) if (d.tagName === 'DETAILS' && !d.open) d.open = true;
-    const sc = document.getElementById('scroll');
-    if (sc) { const r = mk.getBoundingClientRect(), s = sc.getBoundingClientRect(); sc.scrollTop += (r.top - s.top) - (sc.clientHeight / 2 - r.height / 2); }
-    else mk.scrollIntoView({ block: 'center' });
-    // khối code/bảng cuộn ngang → kéo ngang tới chữ
-    for (let p = mk.parentElement; p && p.id !== 'scroll'; p = p.parentElement) if (p.scrollWidth > p.clientWidth + 4 && /auto|scroll/.test(getComputedStyle(p).overflowX)) { const r = mk.getBoundingClientRect(), pr = p.getBoundingClientRect(); p.scrollLeft += (r.left - pr.left) - p.clientWidth / 3; }
-  } else if (el) el.scrollIntoView({ block: 'center' });
+    const go = () => {
+      if (!mk.isConnected) return;
+      const sc = document.getElementById('scroll');
+      if (sc) { const r = mk.getBoundingClientRect(), s = sc.getBoundingClientRect(); sc.scrollTop += (r.top - s.top) - (sc.clientHeight / 2 - r.height / 2); }
+      else mk.scrollIntoView({ block: 'center' });
+      for (let p = mk.parentElement; p && p.id !== 'scroll'; p = p.parentElement) if (p.scrollWidth > p.clientWidth + 4 && /auto|scroll/.test(getComputedStyle(p).overflowX)) { const r = mk.getBoundingClientRect(), pr = p.getBoundingClientRect(); p.scrollLeft += (r.left - pr.left) - p.clientWidth / 3; }
+    };
+    go(); requestAnimationFrame(go); setTimeout(go, 120);   // chờ trang dựng xong rồi cuộn lại cho đúng chữ
+  }
   findBarSync(); jumpSync();
 }
 function jumpToMsg(idx, quiet) {
@@ -1151,9 +1203,7 @@ function jumpToMsg(idx, quiet) {
   let el = sel(), guard = 0;
   while (!el && guard++ < 60 && document.querySelector('[data-act="more-old"]')) { oldShown += RENDER_WIN; render(); el = sel(); }
   if (!el) { toast(m.folded ? `Tin #${History.list(chat).indexOf(m) + 1} đã được nén — mở mục tóm tắt tương ứng để xem nguyên văn` : 'Không mở được tin này'); return null; }
-  if (!quiet) el.scrollIntoView({ block: 'center' });
-  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
-  setTimeout(() => el.classList.remove('flash'), 1800); if (!quiet) jumpSync();
+  if (!quiet) { el.scrollIntoView({ block: 'center' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1800); jumpSync(); }
   return el;
 }
 /* ───── bản 232 · nâng cấp: báo MẤT MẠNG (agent tự chờ có mạng rồi gửi tiếp) ───── */

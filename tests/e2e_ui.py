@@ -1591,7 +1591,7 @@ with sync_playwright() as p:
     pg.evaluate("openFind('loc nuoc kangaro')"); pg.wait_for_timeout(300)
     check(pg.locator("#sheet .find-res").count() >= 1 and "Kangaroo" in pg.locator("#sheet").inner_text(), "Tìm trong đoạn chat: không dấu + gõ sai vẫn ra đúng tin")
     pg.evaluate("document.querySelector('#sheet .find-res').click()"); pg.wait_for_timeout(400)
-    check(pg.evaluate("!!document.querySelector('[data-ui=\"14\"].flash, [data-mi=\"14\"].flash')"), "bấm kết quả → nhảy tới đúng tin và làm nổi bật")
+    check(pg.evaluate("!!document.querySelector('[data-ui=\"14\"] mark.find-hit.cur, [data-mi=\"14\"] mark.find-hit.cur') && !document.querySelector('.flash')"), "bấm kết quả → nhảy tới đúng tin, chỉ tô chữ (không tô cả tin)")
     check(pg.evaluate("(() => { const m = document.querySelector('mark.find-hit.cur'); return !!m && /kangaro/i.test(m.textContent) && !!document.querySelector('#find-bar'); })()"), "kết quả tìm: tô đúng chữ đã tìm và hiện thanh ↑/↓")
     pg.evaluate(r"""(() => { findClear(); FIND = null; findBarSync(); const filler = Array.from({length: 400}, (_, i) => 'dòng đệm số ' + i).join(String.fromCharCode(10));
       chat.messages.push({role:'user', content:[{type:'text', text:'mở đầu'}]});
@@ -1610,6 +1610,32 @@ with sync_playwright() as p:
     check(r[0] and r[1] > top1 + 200 and 'x' in r[2], f"nút ↓ → sang chỗ khớp tiếp theo trong cùng tin và cuộn tới đó ({r})")
     pg.evaluate("document.querySelector('#find-bar [data-f=\"close\"]').click()"); pg.wait_for_timeout(100)
     check(pg.evaluate("!document.querySelector('#find-bar') && !document.querySelector('mark.find-hit')"), "đóng thanh tìm → bỏ tô sáng")
+    # đoạn chat rất dài (600+ tin), chữ nằm trong lệnh / kết quả của dòng công cụ đang ĐÓNG
+    pg.evaluate(r"""(() => { chat = newChat(); chat.views = {};
+      for (let i = 0; i < 320; i++) {
+        const id = 'tu' + i, hit = i % 40 === 5;
+        chat.messages.push({role:'user', content:[{type:'text', text:'hỏi ' + i}]});
+        chat.messages.push({role:'assistant', content:[{type:'text', text:'em chạy lệnh ' + i}, {type:'tool_use', id, name:'bash', input:{command: hit ? 'grep -rn "VngSdk init" /sdcard/x' + i : 'ls -la /tmp/' + i}}]});
+        chat.messages.push({role:'user', content:[{type:'tool_result', tool_use_id: id, content: hit ? 'dòng 3: Sdk.init() gọi ở đây ' + i : 'không có gì ' + i}]});
+        chat.views[id] = { isError: false, text: hit ? 'dòng 3: Sdk.init() gọi ở đây ' + i : 'không có gì ' + i };
+        chat.messages.push({role:'assistant', content:[{type:'text', text:'xong bước ' + i}]});
+      }
+      saveChat(chat); render(); })()""")
+    pg.evaluate("openFind('Sdk')"); pg.wait_for_timeout(400)
+    pg.evaluate("document.querySelector('#sheet .find-res').click()"); pg.wait_for_timeout(500)
+    seen = []
+    for k in range(6):
+        r = pg.evaluate("""(() => { const m = document.querySelector('mark.find-hit.cur'), sc = document.querySelector('#scroll');
+          if (!m) return null; const r = m.getBoundingClientRect(), s = sc.getBoundingClientRect();
+          return [r.top >= s.top - 2 && r.bottom <= s.bottom + 2, Math.round(r.top + sc.scrollTop), m.textContent, document.querySelector('#find-bar .fb-n').textContent, !!document.querySelector('.flash')]; })()""")
+        seen.append(r)
+        pg.evaluate("document.querySelector('#find-bar [data-f=\"next\"]').click()"); pg.wait_for_timeout(350)
+    ok = all(x and x[0] and x[2].lower() == 'sdk' and not x[4] for x in seen) and len(set(x[1] for x in seen)) == len(seen)
+    check(ok, f"600+ tin: mỗi lần ↓ đều tới chỗ khớp mới, chữ nằm trong dòng công cụ được mở ra và hiện trên màn hình ({seen})")
+    pg.evaluate("document.querySelector('#find-bar [data-f=\"prev\"]').click()"); pg.wait_for_timeout(350)
+    r = pg.evaluate("(() => { const m = document.querySelector('mark.find-hit.cur'), sc = document.querySelector('#scroll'); return m ? Math.round(m.getBoundingClientRect().top + sc.scrollTop) : null; })()")
+    check(r == seen[-1][1], f"nút ↑ quay lại đúng chỗ khớp trước ({r} vs {seen[-1][1]})")
+    pg.evaluate("findClear(); FIND = null; findBarSync()")
     # bản nháp giữ riêng từng đoạn chat
     a_id = pg.evaluate("chat.id")
     pg.fill("#input", "nháp đang gõ dở"); pg.wait_for_timeout(600)
