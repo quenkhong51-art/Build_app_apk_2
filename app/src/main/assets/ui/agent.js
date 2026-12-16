@@ -1053,14 +1053,14 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
   return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text) && (b.type !== 'tool_use' || String(b.name || '').trim())), stop, usage };
 }
 
-// Đếm "độ dài" nội dung để ước lượng token — ẢNH tính NHẸ (~token thị giác), KHÔNG đếm cả chuỗi base64 → tránh nén oan
+// Đếm "độ dài" nội dung để ước lượng token — bản 232: ẢNH KHÔNG TÍNH (0) theo yêu cầu, không đếm base64 → tránh nén oan / báo tụt ngữ cảnh oan
 function msgChars(content) {
   if (!Array.isArray(content)) return JSON.stringify(content || '').length;
   let n = 0;
   for (const b of content) {
-    if (b.type === 'image' && b.source) { n += 1200; continue; }
+    if (b.type === 'image') continue;   // ảnh không tính
     if (b.type === 'tool_result' && Array.isArray(b.content)) {
-      for (const c of b.content) n += (c.type === 'image' && c.source) ? 1200 : JSON.stringify(c).length;
+      for (const c of b.content) n += c.type === 'image' ? 0 : JSON.stringify(c).length;
       continue;
     }
     n += JSON.stringify(b).length;

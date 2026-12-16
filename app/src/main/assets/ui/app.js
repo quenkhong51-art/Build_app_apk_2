@@ -89,7 +89,7 @@ function flattenPrompt(sys, ctx) {
 }
 function pushPrompt(c, sys, ctx, cfg) {
   const d = inspOf(c);
-  const mc = (window.Agent && Agent.msgChars) ? Agent.msgChars : c2 => JSON.stringify(c2 || '').length;   // đếm ảnh nhẹ (không tính base64)
+  const mc = (window.Agent && Agent.msgChars) ? Agent.msgChars : c2 => JSON.stringify(c2 || '').length;   // ảnh không tính (bản 232)
   d.prompts.unshift({ t: Date.now(), model: cfg && cfg.model || '', chars: (sys || '').length + (ctx || []).reduce((a, m) => a + mc(m.content) + 20, 0), msgs: (ctx || []).length, text: flattenPrompt(sys, ctx) });
   if (d.prompts.length > 5) d.prompts.length = 5;
   if (c === chat && $('#inspectpage').classList.contains('on')) openInspect();
