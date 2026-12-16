@@ -502,7 +502,7 @@ with sync_playwright() as p:
     print("== Tự sửa chính mình (run_js / save_self_patch / áp dụng lại khi mở app)")
     pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.customTools=[]; settings.patches=[]; settings.patchesOff=false; saveSettings(); chat=newChat(); render()")
     ANTH[0:0] = [
-        a_msg([a_tool(0, "j1", "run_js", {"code": "JSON.stringify(Agent.TOOLS.slice(0,2).map(t=>t.name))"})], "tool_use"),
+        a_msg([a_tool(0, "j1", "run_js", {"code": "JSON.stringify(Agent.TOOLS.map(t=>t.name).filter(n=>n===\"define_tool\"))"})], "tool_use"),
         a_msg([a_tool(0, "p1", "save_self_patch", {"name": "bonus", "code": "window.__patchRan=(window.__patchRan||0)+1; Agent.TOOLS.push({name:'bonus_tool',icon:'⭐',description:'bonus',input_schema:{type:'object',properties:{},required:[]},label:()=>'',verb:'bonus',run:()=>({text:'bonus ok'})});"})], "tool_use"),
         a_msg([a_text(0, "Đã tự sửa.")], "end_turn"),
     ]
