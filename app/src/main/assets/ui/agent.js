@@ -708,18 +708,19 @@ esac`;
       const src = b64decode(r.stdout || '');
       // bản 232 · nâng cấp: nhận nhiều chỗ sửa (edits[]) trong một lần, áp dụng tất cả hoặc không gì cả
       const list = Array.isArray(i.edits) && i.edits.length ? i.edits : [{ old_str: i.old_str, new_str: i.new_str, replace_all: i.replace_all }];
-      let out = src;
+      let out = src, total = 0;
       for (let k = 0; k < list.length; k++) {
         const e = list[k] || {}, tag = list.length > 1 ? `Sửa #${k + 1}: ` : '';
         if (typeof e.old_str !== 'string' || typeof e.new_str !== 'string') return { text: tag + 'Thiếu old_str/new_str.', isError: true };
         const count = e.old_str ? out.split(e.old_str).length - 1 : 0;
         if (!count) return { text: tag + 'Không tìm thấy old_str trong file (chưa sửa gì). Hãy read_file để lấy đúng nội dung (kể cả khoảng trắng).', isError: true };
         if (count > 1 && !e.replace_all) return { text: tag + `old_str xuất hiện ${count} lần (chưa sửa gì). Thêm ngữ cảnh để duy nhất, hoặc đặt replace_all=true.`, isError: true };
+        total += e.replace_all ? count : 1;
         out = e.replace_all ? out.split(e.old_str).join(e.new_str) : out.replace(e.old_str, () => e.new_str);
       }
       const w = await Linux.run('base64 -d > "$1"', [p], { owner: chat.id, timeoutSec: 60, stdin: b64encode(out) });
       if (w.exitCode) return { text: (w.stderr || 'Ghi thất bại').trim(), isError: true };
-      return { text: `Đã sửa ${p} (${count} chỗ).`, view: { kind: 'diff', path: p, old: i.old_str, new: i.new_str } };
+      return { text: `Đã sửa ${p} (${total} chỗ${list.length > 1 ? ', ' + list.length + ' lần sửa' : ''}).`, view: { kind: 'diff', path: p, old: list.map(e => e.old_str).join('\n⋯\n'), new: list.map(e => e.new_str).join('\n⋯\n') } };
     },
   },
   // ── bản 232 · nâng cấp: công cụ giúp agent làm việc tốt hơn ──
