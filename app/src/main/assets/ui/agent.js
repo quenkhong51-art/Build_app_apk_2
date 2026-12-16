@@ -1515,20 +1515,33 @@ function buildContext(messages, budget, opts) {
     const t = textOf(b.content);
     return t.length <= lim ? b : { ...b, content: t.slice(0, Math.floor(lim * 0.7)) + `\n…[đã lược ${t.length - lim} ký tự để vừa ngữ cảnh]…\n` + t.slice(-Math.floor(lim * 0.3)) };
   }) })); };
-  // (1) bỏ tin thô cũ, giữ ≥KEEP tin mới nhất và KHÔNG đụng lượt hiện tại
-  while (total() > budget && msgs.length > KEEP && !keep.has(msgs[0])) { msgs.shift(); clean(); }
+  // Thứ tự khi đầy: GIỮ ĐỦ số tin tối thiểu (KEEP) lâu nhất có thể — bỏ/rút gọn BẢN NÉN CŨ trước, chỉ bất đắc dĩ mới bỏ tin trong mức tối thiểu.
+  const log = opts.log;   // (tuỳ chọn) mảng ghi lại từng bước để hiện trong Kiểm tra
+  const tk = () => Math.round(total() / 2.6 / 100) / 10 + 'k';
+  // (1) bỏ tin thô cũ NGOÀI mức tối thiểu (giữ ≥KEEP tin mới nhất) và KHÔNG đụng lượt hiện tại
+  let n0 = 0;
+  while (total() > budget && msgs.length > KEEP && !keep.has(msgs[0])) { msgs.shift(); clean(); n0++; }
   clean();
+  if (n0 && log) log.push(`Không gửi ${n0} tin cũ ngoài mức tối thiểu ${KEEP} tin → ~${tk()} token`);
   // (2) rút gọn output công cụ dài
-  for (const lim of [12000, 4000]) { if (total() <= budget) break; shorten(lim); }
-  // (3) bỏ ghi chú tóm tắt cũ nhất (giữ ghi chú yêu cầu gốc)
-  while (total() > budget && sums.some(s => !s.pin)) sums.splice(sums.findIndex(s => !s.pin), 1);
-  // (4) rút gọn mạnh hơn  (5) bất đắc dĩ: bỏ thêm tin cũ nhưng KHÔNG BAO GIỜ bỏ lượt hiện tại
-  if (total() > budget) shorten(1500);
-  while (total() > budget && msgs.length && !keep.has(msgs[0])) { msgs.shift(); clean(); }
-  // (5b) chỉ còn lượt hiện tại mà vẫn vượt → rút gọn MẠNH để nó vẫn vừa (thà cắt ngắn còn hơn gửi rỗng)
-  if (total() > budget) shorten(600);
-  // (6) vẫn vượt: chỉ giữ yêu cầu đầu tiên trong ghi chú ghim
-  if (total() > budget) sums = sums.map(s => s.pin && s.asks ? { ...s, content: [{ type: 'text', text: '[📌 YÊU CẦU GỐC] ' + s.asks[0] }] } : s);
+  for (const lim of [12000, 4000]) { if (total() <= budget) break; const t0 = total(); shorten(lim); if (log && total() < t0) log.push(`Rút gọn kết quả công cụ dài hơn ${lim} ký tự → ~${tk()} token`); }
+  // (3) bỏ bản nén cũ nhất (giữ ghi chú yêu cầu gốc) — để giữ đủ số tin tối thiểu
+  let ns = 0;
+  while (total() > budget && sums.some(s => !s.pin)) { sums.splice(sums.findIndex(s => !s.pin), 1); ns++; }
+  if (ns && log) log.push(`Bỏ ${ns} bản nén cũ khỏi prompt để vẫn giữ đủ ${KEEP} tin tối thiểu (bản nén vẫn lưu) → ~${tk()} token`);
+  // (4) ghi chú ghim chỉ giữ yêu cầu đầu tiên
+  if (total() > budget && sums.some(s => s.pin && s.asks)) {
+    sums = sums.map(s => s.pin && s.asks ? { ...s, content: [{ type: 'text', text: '[📌 YÊU CẦU GỐC] ' + s.asks[0] }] } : s);
+    if (log) log.push(`Rút gọn ghi chú ghim còn yêu cầu gốc → ~${tk()} token`);
+  }
+  // (5) rút gọn mạnh hơn kết quả công cụ (vẫn giữ đủ số tin)
+  if (total() > budget) { const t0 = total(); shorten(1500); if (log && total() < t0) log.push(`Rút gọn mạnh kết quả công cụ (≤1500 ký tự) → ~${tk()} token`); }
+  // (6) BẤT ĐẮC DĨ: bỏ tin trong mức tối thiểu nhưng KHÔNG BAO GIỜ bỏ lượt hiện tại
+  let nk = 0;
+  while (total() > budget && msgs.length && !keep.has(msgs[0])) { msgs.shift(); clean(); nk++; }
+  if (nk && log) log.push(`⚠ Vẫn quá đầy dù đã bỏ hết bản nén cũ: phải bỏ ${nk} tin trong mức tối thiểu ${KEEP} tin → ~${tk()} token`);
+  // (7) chỉ còn lượt hiện tại mà vẫn vượt → rút gọn MẠNH để nó vẫn vừa (thà cắt ngắn còn hơn gửi rỗng)
+  if (total() > budget) { shorten(600); if (log) log.push(`⚠ Chỉ còn lượt hiện tại mà vẫn đầy: rút gọn kết quả công cụ còn ≤600 ký tự → ~${tk()} token`); }
   if (sums.length) {
     const blocks = sums.map(s => ({ type: 'text', text: sumText(s) }));
     blocks.push({ type: 'text', text: '↑ Trên là phần lịch sử CŨ đã được nén (nguyên văn vẫn còn: thiếu chi tiết thì gọi history_search / history_read, đừng đoán). KHÔNG làm lại những việc đã ghi là xong; tiếp tục nhiệm vụ từ các tin mới bên dưới.' });
@@ -1723,7 +1736,7 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     const kFit = fitFrom(Math.floor(budget * 0.5));
     let k = Math.min(kFit, Math.max(0, lv.length - KEEP)), underKeep = '';
     const keptSize = i => lv.slice(i).reduce((a, m) => a + sizeOf(m), 0);
-    if (keptSize(k) > budget * 0.85) { k = Math.max(k, fitFrom(Math.floor(budget * 0.85))); }
+    if (keptSize(k) > budget * 0.9) { k = Math.max(k, fitFrom(Math.floor(budget * 0.9))); }   // chỉ khi riêng số tin tối thiểu đã không vừa
     if (k < 2) k = Math.max(k, kFit);
     k = Math.min(k, lv.length - 2);
     if (lv.length - k < Math.min(KEEP, lv.length)) underKeep = `Chỉ giữ ${lv.length - k} tin gần nhất (ít hơn mức tối thiểu ${KEEP} tin) vì chừng đó tin không vừa ngưỡng.`;
@@ -1776,7 +1789,19 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
       after = size();
       if (n) steps.push(`(a) Cắt ${n} tin rất dài còn phần đầu + cuối (bản đủ vẫn lưu) → ~${tok(after)}k token`);
     }
-    // (b) giữ ít tin gần hơn (tối thiểu 2 tin cuối: lệnh đang chạy + kết quả; yêu cầu mới nhất luôn có ở cuối prompt hệ thống)
+    // (b) rút gọn / bỏ bớt bản tóm tắt (bản nén cũ) TRƯỚC — để vẫn giữ đủ số tin tối thiểu đã cài
+    if (after > budget) {
+      const noteLen = textOf(note.content).length, body = textOf(note.content).replace(/^[^\n]*\n/, '');
+      const target = Math.max(400, Math.min(Math.floor(budget * 0.4), budget - (after - noteLen) - 300));
+      if (body.length > target) {
+        let s = this.stopped ? '' : await this._ccSummarize(cfg, '', `[Rút gọn bản tóm tắt dưới đây còn TỐI ĐA ${target} ký tự; giữ yêu cầu của người dùng, đường dẫn/lệnh/số liệu, việc đang làm và bước tiếp theo]\n${body}`);
+        if (!s || s.length > target) s = clip(s || body, target);
+        note.content = [{ type: 'text', text: head.replace('{TO}', note.to) + s }];
+        after = size();
+        steps.push(`(b) Rút gọn bản tóm tắt (bản nén cũ) còn ~${tok(s.length)}k token → ~${tok(after)}k token`);
+      }
+    }
+    // (c) bất đắc dĩ: giữ ít tin gần hơn mức tối thiểu (tối thiểu 2 tin cuối: lệnh đang chạy + kết quả; yêu cầu mới nhất luôn có ở cuối prompt hệ thống)
     if (after > budget) {
       const lv2 = live(), extra = []; let j = 0;
       const orphan = m => m.role === 'user' && (m.content || []).length && (m.content || []).every(b => b.type === 'tool_result');
@@ -1788,22 +1813,11 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
       if (extra.length) {
         const last = extra[extra.length - 1], to2 = History.list(chat).indexOf(last) + 1;
         note.to = to2;
-        note.content = [{ type: 'text', text: head.replace('{TO}', to2) + sum + `\n\nThêm (tự trích, tin #${to + 1}–#${to2}):\n` + clip(this._factsOf(extra), 3000) }];
+        note.content = [{ type: 'text', text: head.replace('{TO}', to2) + textOf(note.content).replace(/^[^\n]*\n/, '') + `\n\nThêm (tự trích, tin #${to + 1}–#${to2}):\n` + clip(this._factsOf(extra), 3000) }];
         chat.messages.splice(chat.messages.indexOf(note), 1);
         chat.messages.splice(chat.messages.indexOf(last) + 1, 0, note);
         after = size();
-        steps.push(`(b) Giữ ít tin gần hơn: gộp thêm ${extra.length} tin (#${to + 1}–#${to2}) vào tóm tắt → ~${tok(after)}k token`);
-      }
-    }
-    // (c) rút gọn chính bản tóm tắt
-    if (after > budget) {
-      const target = Math.max(800, Math.floor(budget * 0.4)), body = textOf(note.content).replace(/^[^\n]*\n/, '');
-      if (body.length > target) {
-        let s = this.stopped ? '' : await this._ccSummarize(cfg, '', `[Rút gọn bản tóm tắt dưới đây còn TỐI ĐA ${target} ký tự; giữ yêu cầu của người dùng, đường dẫn/lệnh/số liệu, việc đang làm và bước tiếp theo]\n${body}`);
-        if (!s || s.length > target) s = clip(s || body, target);
-        note.content = [{ type: 'text', text: head.replace('{TO}', note.to) + s }];
-        after = size();
-        steps.push(`(c) Rút gọn bản tóm tắt còn ~${tok(s.length)}k token → ~${tok(after)}k token`);
+        steps.push(`(c) Giữ ít tin hơn mức tối thiểu (vì đã rút gọn bản tóm tắt mà vẫn đầy): gộp thêm ${extra.length} tin (#${to + 1}–#${to2}) vào tóm tắt → ~${tok(after)}k token`);
       }
     }
     // (d) vẫn vượt → báo rõ mục nào quá lớn, KHÔNG nén lặp
@@ -2278,7 +2292,12 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
         // Mặc định KHÔNG cắt gọt trước: gửi đủ lịch sử, chỉ cắt khi máy chủ báo tràn rồi gửi lại (giống proxy/SI-OS).
         // Bật "Cắt gọt trước khi gửi" hoặc đặt giới hạn token → cắt/giữ dưới mức ngay từ lần đầu.
         const budget = (SETTINGS.preTrim === true || hasLimit || overflowTries > 0) ? fullBudget : Infinity;
-        const ctx = buildContext(chat.messages, budget, { keep: (+SETTINGS.compactKeep > 0) ? +SETTINGS.compactKeep : 100, cap: Math.max(3, +SETTINGS.compactChunk || 10) });
+        const _trim = [];
+        const ctx = buildContext(chat.messages, budget, { keep: (+SETTINGS.compactKeep > 0) ? +SETTINGS.compactKeep : 100, cap: Math.max(3, +SETTINGS.compactChunk || 10), log: _trim });
+        // ghi vào Kiểm tra các bước cắt khi gửi (chỉ khi khác lần trước, không ghi trùng mỗi bước)
+        const _tk = _trim.filter(t => !/^Không gửi \d+ tin cũ ngoài/.test(t)).map(t => t.replace(/ → ~[\d.]+k token$/, '')).join('|');
+        if (_tk && _tk !== this._trimKey && this.h.onDebug) this.h.onDebug('compact', `✂ Prompt vẫn đầy khi gửi — đã: ${_trim[_trim.length - 1].replace(/ → .*$/, '')}`, _trim.join('\n'), '');
+        this._trimKey = _tk;
         if (!this.verifying) {   // theo dõi cỡ prompt → phát hiện tụt sâu (mất ngữ cảnh); BÁO độc lập, kể cả khi không tạo kế hoạch
           const _pc = sys.length + ctx.reduce((a, m) => a + msgChars(m.content) + 20, 0);   // không đếm base64 ảnh (trước đây ảnh làm "đỉnh" ảo → báo tụt oan)
           this._promptPeak = Math.max(this._promptPeak || 0, _pc); this._promptLast = _pc;

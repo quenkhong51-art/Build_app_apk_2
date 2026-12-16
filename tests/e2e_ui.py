@@ -1249,6 +1249,14 @@ with sync_playwright() as p:
         return out; })()""")
     check(r["k20"] > 20, f"đặt tối thiểu 20 tin mà còn chỗ → giữ thêm ({r['k20']} tin)")
     check(r["k60"] >= 60, f"đặt tối thiểu 60 tin → giữ đủ ít nhất 60 ({r['k60']} tin)")
+    # Khi đầy: bỏ BẢN NÉN CŨ trước để vẫn giữ đủ số tin tối thiểu đã cài
+    r = pg.evaluate("""(() => {
+        var m = []; for (var k=0;k<5;k++) m.push({role:'user', summary:true, level:1, content:[{type:'text', text:'[TÓM TẮT] cụm'+k+' '+'s'.repeat(2000)}]});
+        for (var i=0;i<30;i++){ m.push({role:'user', content:[{type:'text', text:'hỏi '+i+' '+'q'.repeat(280)}]}); m.push({role:'assistant', content:[{type:'text', text:'đáp '+i+' '+'a'.repeat(280)}]}); }
+        var log = []; var out = buildContext(m, 20*320+500, {keep:20, cap:10, log:log}); var j = JSON.stringify(out);
+        return {n: out.length, sums: j.includes('cụm'), first: j.includes('hỏi 20 '), log: log.join(' | ')}; })()""")
+    check(r["n"] >= 20 and r["first"] and not r["sums"], f"khi đầy: bỏ bản nén cũ trước, vẫn giữ đủ 20 tin tối thiểu ({r['n']} tin)")
+    check("Bỏ 5 bản nén cũ" in r["log"], "ghi lại từng bước cắt (để hiện trong Kiểm tra)")
     pg.evaluate("chat=newChat(); render()")
 
     print("== Tự nhớ lại tin cũ (thiết kế lại)")
