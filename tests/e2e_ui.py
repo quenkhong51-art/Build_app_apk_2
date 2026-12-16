@@ -282,13 +282,13 @@ with sync_playwright() as p:
     txt = pg.locator("#thread").inner_text()
     check("Xong rồi" in txt, "câu trả lời cuối được stream và hiển thị")
     check(pg.locator(".a table").count() == 1 and pg.locator(".cb").count() == 1, "markdown: bảng + khối code")
-    with open(os.path.join(HOME, "proj", "a.txt"), encoding="utf-8") as f:
+    with open(os.path.join(HOME, "work", "proj", "a.txt"), encoding="utf-8") as f:
         check(f.read() == "xin chào Octopus\n", "edit_file sửa file thật (ghi qua stdin)")
     bodies = [b for (path, b, h) in REQS if path.endswith("/v1/messages")]
     r2 = json.dumps(bodies[1]["messages"][-1], ensure_ascii=False)
-    check(HOME + "/proj" in r2, "kết quả bash trả về mô hình (pwd)")
+    check(HOME + "/work/proj" in r2, "kết quả bash trả về mô hình (pwd)")
     r3 = json.dumps(bodies[2]["messages"][-1], ensure_ascii=False)
-    check("xin chao" in r3 and r3.count(HOME + "/proj") >= 1, "thư mục hiện tại được giữ giữa các lệnh (cd proj)")
+    check("xin chao" in r3 and r3.count(HOME + "/work/proj") >= 1, "thư mục hiện tại được giữ giữa các lệnh (cd proj)")
     r4 = json.dumps(bodies[3]["messages"][-1], ensure_ascii=False)
     check("xin chào Octopus" in r4 and "1\\t" in r4, "read_file trả nội dung có số dòng")
     r5 = json.dumps(bodies[4]["messages"][-1], ensure_ascii=False)

@@ -99,7 +99,7 @@ const BG = {
     this.jobs.set(id, j);
     chat.bgJobs = [...(chat.bgJobs || []).filter(x => x.id !== id), this.snap(j)].slice(-20);
     // đầu ra ghi vào file log (đọc được trong lúc chạy); exit code ghi ra .code khi xong
-    const script = 'mkdir -p "$(dirname "$4")"; cd -- "$1" 2>/dev/null || cd "$HOME"; timeout -k 5 "$2" "$OCTO_SH" -c "$3" > "$4" 2>&1 < /dev/null; rc=$?; echo "$rc" > "$4.code"; exit $rc';
+    const script = 'mkdir -p "$(dirname "$4")"; [ "$1" = "$HOME/work" ] && mkdir -p -- "$1" 2>/dev/null; cd -- "$1" 2>/dev/null || cd "$HOME"; timeout -k 5 "$2" "$OCTO_SH" -c "$3" > "$4" 2>&1 < /dev/null; rc=$?; echo "$rc" > "$4.code"; exit $rc';
     Linux.run(script, [j.cwd, String(mins * 60), cmd, j.log], { owner: 'bg:' + id, timeoutSec: mins * 60 + 30 })
       .then(r => this.finish(j, r.cancelled ? 'stopped' : r.exitCode === 0 ? 'done' : (r.exitCode === 124 || r.timedOut) ? 'timeout' : 'failed', r.exitCode))
       .catch(e => this.finish(j, 'failed', null, e && e.message || String(e)));
@@ -198,7 +198,8 @@ const capTimeout = t => SETTINGS.noTimeLimit ? NO_LIMIT : Math.max(5, Math.min(t
 /** Chạy lệnh như một terminal: giữ thư mục hiện tại (chat.cwd), có timeout. */
 async function runShell(chat, command, t) {
   const inner = `${command}\n__octo_rc=$?\nprintf '\\n@@OCTO_CWD@@%s\\n' "$PWD" >&2\nexit $__octo_rc`;
-  const script = 'cd -- "$1" 2>/dev/null || cd "$HOME"; exec timeout -k 5 "$2" "$OCTO_SH" -c "$3" < /dev/null';
+  // bản 232: thư mục mặc định là ~/work — tự tạo nếu chưa có (để lệnh bash và read/write_file cùng một chỗ)
+  const script = (chat.cwd ? '' : 'mkdir -p -- "$1" 2>/dev/null; ') + 'cd -- "$1" 2>/dev/null || cd "$HOME"; exec timeout -k 5 "$2" "$OCTO_SH" -c "$3" < /dev/null';
   return Linux.run(script, [chat.cwd || Linux.work, t, inner], { owner: chat.id, timeoutSec: t + 15 });
 }
 /* ───────────── Bộ nhớ hội thoại (RAG): tìm & đọc lại tin cũ — không tin nào bị xoá khi nén ───────────── */
