@@ -716,7 +716,8 @@ with sync_playwright() as p:
     # read_doc đọc file văn bản (nhánh cat)
     wait_idle(pg)
     pg.evaluate("chat=newChat(); render()")
-    with open(os.path.join(HOME, "docx_test.txt"), "w", encoding="utf-8") as _f:
+    os.makedirs(os.path.join(HOME, "work"), exist_ok=True)
+    with open(os.path.join(HOME, "work", "docx_test.txt"), "w", encoding="utf-8") as _f:
         _f.write("noi dung tai lieu abc")
     ANTH[0:0] = [
         a_msg([a_tool(0, "rd1", "read_doc", {"path": "docx_test.txt"})], "tool_use"),
@@ -1672,7 +1673,7 @@ with sync_playwright() as p:
     check(r == [True, True, True, True, True, True], f"công cụ (android-sdk, .gradle) gom vào apps, chỗ cũ là liên kết; tệp làm việc không bị đụng ({r})")
     pg.evaluate("fsLayoutInit()"); pg.wait_for_timeout(800)
     check(os.path.isfile(os.path.join(HOME, "apps", "android-sdk", "platform.bin")), "chạy lại lần nữa không làm hỏng gì")
-    pg.evaluate("(() => { settings.fsSort = 'size'; openFiles(); files.cwd = HOME; filesList(); })()")
+    pg.evaluate("(() => { settings.fsSort = 'size'; openFiles(); files.cwd = %s; filesList(); })()" % json.dumps(HOME))
     pg.wait_for_function("(() => { const rows = [...document.querySelectorAll('#f-list .f-i[data-fsname]')]; const r = rows.find(x => x.dataset.fsname === 'fs_big_job'); return r && /MB/.test(r.querySelector('.fi-s').textContent); })()", timeout=20000)
     pg.wait_for_timeout(1500)
     r = pg.evaluate("""(() => { const rows = [...document.querySelectorAll('#f-list .f-i[data-fsname]')].map(x => [x.dataset.fsname, x.querySelector('.fi-s').textContent]);
