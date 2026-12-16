@@ -1579,8 +1579,16 @@ with sync_playwright() as p:
 
     r = pg.evaluate("""(() => { const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'x'}]}); const sp = systemPrompt(c, settings);
       const th = allTools(settings).find(t => t.name === 'think'); const i1 = sp.search(/1\\. (PLAN FIRST|LẬP KẾ HOẠCH TRƯỚC)/), i5 = sp.search(/5[.] (Read the request|Đọc kỹ yêu cầu)/);
-      return [i1 >= 0 && (i5 < 0 || i1 < i5), /plan_write/.test(toolDesc(th, settings) || th.description), /think, notes|think, notes/.test(sp), typeof PLAN_FREE !== 'undefined' && PLAN_FREE.has('think') && !PLAN_FREE.has('bash')]; })()""")
+      return [i1 >= 0 && (i5 < 0 || i1 < i5), /plan_write/.test(toolDesc(th, settings) || th.description), /think (and|và) notes/.test(sp), allTools(settings)[0].name === 'plan_write' && typeof PLAN_FREE === 'undefined']; })()""")
     check(r == [True, True, True, True], f"lập kế hoạch vẫn là việc đầu tiên: think/notes không thay plan_write ({r})")
+    r = pg.evaluate("""async () => { const c = newChat(); const h = {onToolStart(){},onToolEnd(){},onTool(){},onChange(){},onStream(){},onPrompt(){},onDebug(){},onRetry(){}};
+      const run = new AgentRun(c, settings, h);
+      await run.runTool({id:'p1', name:'plan_write', input:{title:'T', steps:['Cài X', 'Chạy thử']}});
+      const a = await run.runTool({id:'p2', name:'plan_step', input:{add:'Báo kết quả'}});
+      const b = await run.runTool({id:'p3', name:'plan_step', input:{index:2, text:'Chạy thử với 1 file'}});
+      await run.runTool({id:'p4', name:'plan_step', input:{index:1, done:true}});
+      return [c.plan.steps.length, c.plan.steps[2].text, c.plan.steps[1].text, c.plan.steps[0].done, c.plan.steps[1].done, !!a.is_error, !!b.is_error]; }""")
+    check(r == [3, 'Báo kết quả', 'Chạy thử với 1 file', True, False, False, False], f"plan_step thêm / sửa bước mà không cần lập lại kế hoạch ({r})")
     print("== Nâng cấp: giao diện")
     pg.evaluate("""chat = newChat(); for (let i = 0; i < 60; i++) { chat.messages.push({role:'user', content:[{type:'text', text:'câu hỏi số ' + i + (i == 7 ? ' về bộ lọc nước Kangaroo' : '')}]}); chat.messages.push({role:'assistant', content:[{type:'text', text:'trả lời ' + i + ' ' + 'chữ '.repeat(40)}]}); }
       saveChat(chat); render(); document.querySelector('#scroll').scrollTop = 0; document.querySelector('#scroll').dispatchEvent(new Event('scroll'));""")

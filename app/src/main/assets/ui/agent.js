@@ -420,6 +420,18 @@ const History = {
 let _lastTap = { x: -999, y: -999, t: 0 };   // chống chạm-trùng (screen_tap)
 const TOOLS = [
   {
+    name: 'plan_write', icon: '🗂', custom: false,
+    description: 'GỌI ĐẦU TIÊN cho mọi việc cần từ 3 lần dùng công cụ trở lên (cài đặt, viết/sửa code, tìm lỗi, tra cứu nhiều nguồn, thao tác nhiều bước…), TRƯỚC mọi công cụ khác. Chỉ bỏ qua khi trả lời ngay hoặc 1–2 thao tác. Viết 3–7 bước ngắn, mỗi bước là một kết quả kiểm chứng được (vd "Cài ffmpeg", "Chạy thử với 1 file", "Báo kết quả"). Hiện thành checklist cho người dùng và được lưu cùng đoạn chat để làm tiếp khi bị gián đoạn. Đang có kế hoạch mà cần thêm/sửa bước → dùng plan_step (add/text), KHÔNG lập lại kế hoạch. title: tên việc; steps: các bước.',
+    input_schema: S({ title: { type: 'string' }, steps: { type: 'array', items: { type: 'string' } } }, ['steps']),
+    label: i => i.title || `${(i.steps || []).length} bước`, verb: 'Lập kế hoạch', run: () => ({ text: '' }),
+  },
+  {
+    name: 'plan_step', icon: '🗂',
+    description: 'Cập nhật kế hoạch đang có, không cần lập lại: đánh dấu bước xong NGAY khi làm xong (index từ 1, done=true, note: kết quả ngắn); sửa lời một bước (index + text); thêm bước mới vào cuối (add: "nội dung bước"). Dùng add/text khi phát hiện việc mới hay đổi hướng giữa chừng.',
+    input_schema: S({ index: { type: 'number' }, done: { type: 'boolean' }, note: { type: 'string' }, text: { type: 'string' }, add: { type: 'string' } }),
+    label: i => i.add ? `thêm bước: ${clip(i.add, 40)}` : i.text ? `sửa bước ${i.index}` : `bước ${i.index}${i.done === false ? ' (chưa)' : ' ✓'}`, verb: 'Cập nhật bước', run: () => ({ text: '' }),
+  },
+  {
     name: 'define_tool', icon: '🧩',
     description: 'Tự tạo một công cụ MỚI dùng lại được, chạy bằng script Linux (bash) trong app. Sau khi tạo, công cụ xuất hiện ngay và bạn (hoặc lượt chat sau) gọi thẳng như công cụ có sẵn — khỏi lặp lại cả chuỗi lệnh. Dùng khi một thao tác sẽ làm nhiều lần. '
       + 'name: chữ thường a-z0-9_ (không trùng công cụ có sẵn). params: danh sách tham số, mỗi cái {name, type:"string|number|boolean", required, description}; trong script tham chiếu bằng biến $ARG_<name>. script: bash, in kết quả ra màn hình (stdout). '
@@ -515,18 +527,6 @@ const TOOLS = [
     name: 'app_reset_source', icon: '🧬',
     description: 'KHÔI PHỤC mã nguồn app về bản gốc đi kèm APK (bỏ mọi chỉnh sửa). Dùng khi chỉnh sửa gây lỗi và muốn quay lại bản sạch. Sẽ nạp lại app.',
     input_schema: S({}), label: () => 'khôi phục gốc', verb: 'Khôi phục mã nguồn', run: () => ({ text: '' }),
-  },
-  {
-    name: 'plan_write', icon: '🗂', custom: false,
-    description: 'KẾ HOẠCH cho nhiệm vụ dài/phức tạp: đặt ra danh sách các bước. Hiện thành checklist cho người dùng theo dõi và được lưu cùng đoạn chat, nên nếu bị gián đoạn, mở lại là biết đã tới đâu để làm tiếp. Gọi lại = đặt kế hoạch mới. title: tên việc; steps: mảng các bước.',
-    input_schema: S({ title: { type: 'string' }, steps: { type: 'array', items: { type: 'string' } } }, ['steps']),
-    label: i => i.title || `${(i.steps || []).length} bước`, verb: 'Lập kế hoạch', run: () => ({ text: '' }),
-  },
-  {
-    name: 'plan_step', icon: '🗂',
-    description: 'Cập nhật tiến độ kế hoạch: đánh dấu một bước xong/chưa xong. index: số thứ tự bước (bắt đầu từ 1). done: true khi hoàn thành. note: ghi chú kết quả ngắn (tuỳ chọn). Cập nhật sau mỗi bước để không mất dấu khi làm việc dài.',
-    input_schema: S({ index: { type: 'number' }, done: { type: 'boolean' }, note: { type: 'string' } }, ['index']),
-    label: i => `bước ${i.index}${i.done === false ? ' (chưa)' : ' ✓'}`, verb: 'Cập nhật bước', run: () => ({ text: '' }),
   },
   {
     name: 'history_search', icon: '🧠',
@@ -1175,7 +1175,6 @@ const TOOL = Object.fromEntries(TOOLS.map(t => [t.name, t]));
 const BUILTIN_NAMES = new Set(TOOLS.map(t => t.name));
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{1,39}$/;
 // Các tool CHỈ-ĐỌC, không cần duyệt, không đổi trạng thái dùng chung (cwd/plan/settings/trình duyệt) → an toàn chạy song song.
-const PLAN_FREE = new Set(['plan_write', 'plan_step', 'think', 'notes', 'calc', 'ask_user']);   // không tính là "bước làm việc" khi nhắc lập kế hoạch
 const PARALLEL_SAFE = new Set(['web_search', 'web_fetch', 'read_file', 'list_dir', 'view_image', 'history_search', 'history_read', 'memory_search']);
 
 // Mô tả công cụ bằng TIẾNG ANH — dùng khi promptLang='en' (mô tả gốc trong TOOLS là tiếng Việt).
@@ -1213,8 +1212,8 @@ const TOOL_DESC_EN = {
   run_js: 'SELF-MODIFY: run JavaScript right inside the app (same UI context) to inspect and fix Octopus\'s own bugs when something doesn\'t work. You can access window.Agent (TOOLS, TOOL, AgentRun, Linux, PROVIDERS…), window.Host (bridge to Android), document, localStorage. Returns the value (JSON-encoded). Example, list current tools: `JSON.stringify(Agent.TOOLS.map(t=>t.name))`; hot-patch a tool or add one via Agent.TOOLS.push(...). Changes via run_js only last until the app closes — to keep them use save_self_patch.',
   save_self_patch: 'Save a PATCH for Octopus itself: a piece of JavaScript re-run every time the app opens (same context as run_js). Use it to self-fix/override behavior, add tools… PERMANENTLY (kept across restarts). Same name = overwrite the old patch (this is how you "edit" a patch). Keep the code short and self-catching; a faulty patch is skipped rather than breaking the app. You can disable all patches in Settings.',
   remove_self_patch: 'Delete a self-made patch by name.',
-  plan_write: 'PLAN for a long/complex task: lay out a list of steps. Shown as a checklist for the user to follow and saved with the chat, so if interrupted, reopening shows how far you got so you can continue. Calling again = set a new plan. title: task name; steps: array of steps.',
-  plan_step: 'Update plan progress: mark a step done/not done. index: step number (starts at 1). done: true when completed. note: short result note (optional). Update after each step so you don\'t lose track on long work.',
+  plan_write: 'CALL FIRST for any task needing 3 or more tool calls (installing, writing/fixing code, debugging, multi-source research, multi-step actions), BEFORE any other tool. Skip only for an instant answer or 1–2 actions. Write 3–7 short steps, each a checkable result (e.g. "Install ffmpeg", "Test on one file", "Report the result"). Shown as a checklist to the user and saved with the chat so work can resume after an interruption. If a plan exists and you need to add/change steps, use plan_step (add/text), do NOT re-plan. title: task name; steps: the steps.',
+  plan_step: 'Update the existing plan without re-planning: tick a step done the MOMENT it is finished (index from 1, done=true, note: short result); reword a step (index + text); append a new step (add: "step text"). Use add/text when you discover new work or change direction mid-way.',
   history_search: 'Find OLD MESSAGES again (none are ever deleted, including parts compacted into summaries or no longer sent in the prompt). Use when you lack an exact detail: a command that was run, its result/output, a path, IP, number, or something the user said. query: a few SHORT, DISTINCTIVE keywords (command, file, IP, number, variable name); accents optional; prefixes match (config ↔ configuration) and typos are auto-corrected; "quoted phrase" = must match that phrase. Filters: role="user" (what the user said) / "agent" / "tool" (command output); errors_only=true; from/to = range of message #. scope: "chat" (default) or "all" (previous chats too). Returns #numbers + excerpts around the densest match; then use history_read to read in full.',
   history_read: 'Read OLD messages VERBATIM by their number (#n from history_search or from a summary note "messages #a–#b"). from: starting message number (set it 1–2 lower to also see the command before its result); count: number of messages (default 4, max 20); grep: keep only LINES containing this word (with 2 lines of context and line numbers) — for very long logs/output; chat: another chat\'s id (only when history_search returned from another chat).',
   memory_save: 'Store a LONG-TERM memory, usable in later chat sessions (unlike history_search which only covers one chat\'s history). Use when you encounter: a recurring user preference/requirement (kind="pref"), a stable fact worth keeping (kind="fact"), an approach that worked (kind="success"), or an error/lesson to avoid next time (kind="error"). text: short, SELF-CONTAINED content (a later reader has no context). tags: a few keywords to find it again.',
@@ -1748,7 +1747,7 @@ function systemPrompt(chat, settings) {
     'SCOPE: match effort to the request. Answer a simple question — including "what is in this attached image" — directly in ONE turn: no plan, no installing, no browser, no screenshots. An image the user ATTACHED in chat is already visible to you, so just look and answer; never render or screenshot to "see" it, and if you truly cannot see it, say so plainly instead of guessing.',
     '',
     'HOW TO WORK:',
-    '1. PLAN FIRST: for a real multi-step task, your VERY FIRST action MUST be to call plan_write with a short numbered list of steps. Do not start running other tools (not even think, notes or find_files) before the plan exists; think/notes never replace the plan. Work the steps IN ORDER, and the MOMENT you finish a step call plan_step(index, done=true) for THAT step before moving to the next — do not batch them, do not skip, do not jump ahead. The user watches this checklist to see progress, so keep it in sync with what you actually did.',
+    '1. PLAN FIRST: if the task needs 3 or more tool calls, your FIRST call is plan_write (3–7 short steps), before any other tool, think and notes included. Example: "install X and test it" → plan_write(["Install X", "Test with a sample", "Report the result"]), then start. Tick each step with plan_step the moment it is done; new work found mid-way → plan_step add, not a new plan.',
     '2. If a result is the same as last time, or a step did not move you forward, CHANGE approach — never run the same command again. After reading what you need, act on it (write/modify/decide); do not keep re-reading.',
     '3. Use the right tool for each step. Do not say you did something — call the tool and use its result.',
     '4. If something fails, read the error and try another way. If you truly need info only the user has (a choice, an account, a code), call ask_user.',
@@ -1778,7 +1777,7 @@ function systemPrompt(chat, settings) {
     'PHẠM VI: cân sức với yêu cầu. Câu hỏi đơn giản — kể cả "ảnh này có gì" với ảnh đã đính kèm — trả lời THẲNG trong MỘT lượt: không kế hoạch, không cài đặt, không trình duyệt, không chụp màn hình. Ảnh người dùng ĐÍNH KÈM trong chat là bạn ĐÃ nhìn thấy, nên cứ xem và trả lời; đừng render hay chụp màn hình để "thấy" nó, và nếu thật sự không thấy thì nói thẳng chứ đừng đoán.',
     '',
     'CÁCH LÀM VIỆC:',
-    '1. LẬP KẾ HOẠCH TRƯỚC: với việc thật sự nhiều bước, hành động ĐẦU TIÊN phải là gọi plan_write với danh sách bước ngắn đánh số. Đừng chạy công cụ khác (kể cả think, notes, find_files) trước khi có kế hoạch; think/notes KHÔNG thay cho kế hoạch. Làm theo ĐÚNG THỨ TỰ, và NGAY khi xong một bước thì gọi plan_step(index, done=true) cho bước đó rồi mới sang bước sau — đừng gộp, đừng bỏ, đừng nhảy cóc. Người dùng nhìn checklist này để theo tiến độ, nên giữ nó khớp với việc bạn thực sự đã làm.',
+    '1. LẬP KẾ HOẠCH TRƯỚC: việc cần từ 3 lần dùng công cụ trở lên thì lời gọi ĐẦU TIÊN là plan_write (3–7 bước ngắn), trước mọi công cụ khác, kể cả think và notes. Ví dụ: «cài X rồi chạy thử» → plan_write(["Cài X", "Chạy thử với ví dụ", "Báo kết quả"]) rồi mới bắt tay làm. Xong bước nào gọi plan_step đánh dấu ngay; giữa chừng có việc mới → plan_step add, không lập kế hoạch mới.',
     '2. Nếu kết quả giống hệt lần trước, hoặc một bước không đưa bạn tiến thêm, hãy ĐỔI cách — đừng chạy lại y hệt lệnh cũ. Đọc xong thứ cần đọc thì HÀNH ĐỘNG (ghi/sửa/quyết định); đừng đọc đi đọc lại.',
     '3. Dùng đúng công cụ cho mỗi bước. Đừng nói là đã làm — hãy gọi công cụ và dùng kết quả của nó.',
     '4. Nếu có lỗi, đọc lỗi rồi thử cách khác. Nếu thật sự cần thông tin chỉ người dùng có (một lựa chọn, tài khoản, mã), hãy gọi ask_user.',
@@ -2882,20 +2881,6 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
           i = j;
         } else { results[i] = await this.runTool(calls[i]); i++; }
       }
-      // bản 232 · LẬP KẾ HOẠCH TRƯỚC: đã làm ≥3 bước thật trong lượt mà chưa có kế hoạch → nhắc 1 lần gọi plan_write
-      try {
-        for (const c of calls) { if (c.name === 'plan_write') this._planned = true; else if (!PLAN_FREE.has(c.name)) this._workCalls = (this._workCalls || 0) + 1; }
-        const openPlan = chat.plan && chat.plan.steps && chat.plan.steps.some(s => !s.done);
-        if (!this._planned && !this._planNudged && !openPlan && (this._workCalls || 0) >= 3 && results.length) {
-          this._planNudged = true;
-          const vi = (this.settings.promptLang || 'vi') === 'vi';
-          const hint = vi ? '\n\n📋 Việc này đã cần nhiều bước mà CHƯA có kế hoạch. Nếu còn từ 2 bước trở lên, hãy gọi plan_write NGAY (ghi cả các bước đã làm, đánh dấu xong bằng plan_step) rồi làm tiếp theo thứ tự.'
-            : '\n\n📋 This task already took several steps and there is NO plan yet. If 2 or more steps remain, call plan_write NOW (include the steps already done and tick them with plan_step), then continue in order.';
-          const last = results[results.length - 1];
-          if (typeof last.content === 'string') last.content += hint; else if (Array.isArray(last.content)) last.content.push({ type: 'text', text: hint.trim() });
-          if (this.h.onDebug) this.h.onDebug('plan', '📋 Nhắc lập kế hoạch', `${this._workCalls} bước chưa có kế hoạch`, '');
-        }
-      } catch (e) {}
       chat.messages.push({ role: 'user', content: results, ts: Date.now() });   // lưu kết quả TRƯỚC để cơ chế mới chèn tin nhắc đúng thứ tự
       // TỰ GHI NHỚ LỖI (xuyên phiên): lệnh thực thi/ghi file thất bại → lưu bài học để phiên sau không lặp (khử trùng trong memSave).
       if (this.settings.memoryOff !== true) for (let k = 0; k < calls.length; k++) {
@@ -3206,8 +3191,16 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
           chat.plan = { title: String(input.title || '').slice(0, 200), steps, t: Date.now() }; if (this.h.onChange) this.h.onChange();
           return { text: `Đã lập kế hoạch ${steps.length} bước. Làm lần lượt và plan_step để cập nhật.` };
         }
-        const p = chat.plan; let i = Math.floor(+input.index) - 1; if (i < 0) i = 0;   // index đánh số từ 1 (0 cũng coi là bước 1)
+        const p = chat.plan;
+        if (input.add != null && String(input.add).trim()) {   // thêm bước — rẻ, không cần lập lại kế hoạch
+          if (!p) { chat.plan = { title: '', steps: [{ text: String(input.add).slice(0, 300), done: false }], t: Date.now() }; if (this.h.onChange) this.h.onChange(); return { text: 'Đã tạo kế hoạch với bước 1.' }; }
+          p.steps.push({ text: String(input.add).slice(0, 300), done: false }); if (this.h.onChange) this.h.onChange();
+          return { text: `Đã thêm bước ${p.steps.length}. Kế hoạch giờ có ${p.steps.length} bước.` };
+        }
+        let i = Math.floor(+input.index) - 1; if (i < 0) i = 0;   // index đánh số từ 1 (0 cũng coi là bước 1)
         if (!p || !p.steps[i]) return { text: 'Không có bước đó. plan_write trước.', isError: true };
+        if (input.text != null && String(input.text).trim() && input.done == null) { p.steps[i].text = String(input.text).slice(0, 300); if (this.h.onChange) this.h.onChange(); return { text: `Đã sửa bước ${i + 1}.` }; }
+        if (input.text != null && String(input.text).trim()) p.steps[i].text = String(input.text).slice(0, 300);
         const done = input.done !== false;
         p.steps[i].done = done;
         // kế hoạch làm TUẦN TỰ: đánh dấu bước N xong thì các bước trước đó cũng coi như xong (model hay quên gọi từng bước)
