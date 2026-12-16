@@ -1716,11 +1716,17 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     // Không nén lại liên tục: vừa nén xong mà mới có < 6 tin mới thì thôi (phần dư do buildContext cắt), trừ khi máy chủ báo tràn
     if (!force && this._ccLiveAt != null && live().length - this._ccLiveAt < 6) { if (changed && this.h.onChange) this.h.onChange(); return; }
     const lv = live();
-    const keepBudget = Math.floor(budget * 0.3);
-    let k = lv.length, acc = 0;
-    while (k > 0 && (lv.length - k < 4 || acc + sizeOf(lv[k - 1]) <= keepBudget)) { k--; acc += sizeOf(lv[k]); }
-    if (lv.length - k > 4 && acc > keepBudget) { k++; }
+    // Số tin giữ nguyên: TỐI THIỂU = "Số tin mới nhất giữ nguyên" (mặc định 100); còn chỗ thì giữ thêm tin cũ hơn (tới ~50% ngưỡng).
+    // Chỉ khi chừng đó tin vẫn không vừa (> ~85% ngưỡng) mới giữ ít hơn mức tối thiểu — và ghi rõ vào Kiểm tra.
+    const KEEP = +this.settings.compactKeep > 0 ? +this.settings.compactKeep : 100;
+    const fitFrom = cap => { let i = lv.length, a = 0; while (i > 0 && a + sizeOf(lv[i - 1]) <= cap) { i--; a += sizeOf(lv[i]); } return i; };
+    const kFit = fitFrom(Math.floor(budget * 0.5));
+    let k = Math.min(kFit, Math.max(0, lv.length - KEEP)), underKeep = '';
+    const keptSize = i => lv.slice(i).reduce((a, m) => a + sizeOf(m), 0);
+    if (keptSize(k) > budget * 0.85) { k = Math.max(k, fitFrom(Math.floor(budget * 0.85))); }
+    if (k < 2) k = Math.max(k, kFit);
     k = Math.min(k, lv.length - 2);
+    if (lv.length - k < Math.min(KEEP, lv.length)) underKeep = `Chỉ giữ ${lv.length - k} tin gần nhất (ít hơn mức tối thiểu ${KEEP} tin) vì chừng đó tin không vừa ngưỡng.`;
     // ranh giới sạch: tin giữ lại đầu tiên KHÔNG được là kết quả công cụ mồ côi
     while (k < lv.length - 1 && lv[k].role === 'user' && (lv[k].content || []).every(b => b.type === 'tool_result')) k++;
     const old = lv.slice(0, k);
@@ -1763,7 +1769,14 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     const head = `[TÓM TẮT HỘI THOẠI TRƯỚC ĐÓ — tin #1–#{TO}; tin gốc vẫn lưu, cần chi tiết chính xác thì gọi history_search/history_read]\n`;
     const steps = [];
     // ── Nén một lần mà VẪN đầy → lần lượt (mỗi bước làm đúng MỘT lần, không lặp):
-    // (a) giữ ít tin gần hơn (tối thiểu 2 tin cuối: lệnh đang chạy + kết quả; yêu cầu mới nhất luôn có ở cuối prompt hệ thống)
+    // (a) cắt tin/kết quả RẤT dài còn giữ lại → phần đầu + phần cuối (bản đủ vẫn lưu, history_read) — giữ được số tin tối thiểu
+    if (after > budget) {
+      const cap = Math.max(1500, Math.floor(budget * 0.25)); let n = 0;
+      for (const m of live()) if (ccMsgChars(m) > cap) { m.ccClip = cap; n++; }
+      after = size();
+      if (n) steps.push(`(a) Cắt ${n} tin rất dài còn phần đầu + cuối (bản đủ vẫn lưu) → ~${tok(after)}k token`);
+    }
+    // (b) giữ ít tin gần hơn (tối thiểu 2 tin cuối: lệnh đang chạy + kết quả; yêu cầu mới nhất luôn có ở cuối prompt hệ thống)
     if (after > budget) {
       const lv2 = live(), extra = []; let j = 0;
       const orphan = m => m.role === 'user' && (m.content || []).length && (m.content || []).every(b => b.type === 'tool_result');
@@ -1779,15 +1792,8 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
         chat.messages.splice(chat.messages.indexOf(note), 1);
         chat.messages.splice(chat.messages.indexOf(last) + 1, 0, note);
         after = size();
-        steps.push(`(a) Giữ ít tin gần hơn: gộp thêm ${extra.length} tin (#${to + 1}–#${to2}) vào tóm tắt → ~${tok(after)}k token`);
+        steps.push(`(b) Giữ ít tin gần hơn: gộp thêm ${extra.length} tin (#${to + 1}–#${to2}) vào tóm tắt → ~${tok(after)}k token`);
       }
-    }
-    // (b) cắt tin/kết quả RẤT dài còn giữ lại → phần đầu + phần cuối (bản đủ vẫn lưu, history_read)
-    if (after > budget) {
-      const cap = Math.max(1500, Math.floor(budget * 0.25)); let n = 0;
-      for (const m of live()) if (ccMsgChars(m) > cap) { m.ccClip = cap; n++; }
-      after = size();
-      if (n) steps.push(`(b) Cắt ${n} tin rất dài còn phần đầu + cuối (bản đủ vẫn lưu) → ~${tok(after)}k token`);
     }
     // (c) rút gọn chính bản tóm tắt
     if (after > budget) {
@@ -1812,7 +1818,7 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     this._promptPeak = 0; this._dropNotified = false;
     if (this.h.onRetry) this.h.onRetry(null);
     if (this.h.onDebug) this.h.onDebug('compact', `🗜 Nén kiểu mới: ~${tok(before)}k → ~${tok(after)}k token (tóm tắt tin #1–#${note.to}, giữ ${live().length} tin gần nhất)${tooBig ? ' ⚠️ vẫn quá đầy' : ''}`,
-      `${force ? 'Do máy chủ báo tràn ngữ cảnh. ' : ''}Ngưỡng ~${tok(budget + sysLen)}k token (${Math.round(pct * 100)}% giới hạn; ${lim.reserve ? `đã trừ ~${tok(lim.reserve * 2.6)}k token dành cho câu trả lời` : ''}).${prev.length ? ` Đã gộp ${prev.length} bản tóm tắt trước vào bản mới.` : ''}${skipped ? ` ${skipped} đoạn cũ nhất được trích nhanh (không gọi model) rồi gộp vào bản tóm tắt.` : ''}${steps.length ? '\nVẫn đầy sau khi nén nên đã:\n' + steps.join('\n') : ''}`, textOf(note.content));
+      `${force ? 'Do máy chủ báo tràn ngữ cảnh. ' : ''}Ngưỡng ~${tok(budget + sysLen)}k token (${Math.round(pct * 100)}% giới hạn; ${lim.reserve ? `đã trừ ~${tok(lim.reserve * 2.6)}k token dành cho câu trả lời` : ''}).${prev.length ? ` Đã gộp ${prev.length} bản tóm tắt trước vào bản mới.` : ''}${skipped ? ` ${skipped} đoạn cũ nhất được trích nhanh (không gọi model) rồi gộp vào bản tóm tắt.` : ''}${underKeep ? '\n' + underKeep : ''}${steps.length ? '\nVẫn đầy sau khi nén nên đã:\n' + steps.join('\n') : ''}`, textOf(note.content));
     if (this.h.onChange) this.h.onChange();
     if (tooBig && force) throw new Error(tooBig);   // máy chủ đã từ chối vì tràn mà nén hết mức vẫn không vừa → dừng với lỗi rõ ràng thay vì lặp
   }
@@ -1870,7 +1876,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
     chat._ctxInfo = { nCtx, tokens: lim.tokens, src: lim.src, scale: lim.scale, reserve: lim.reserve, mode: 'tier', t: Date.now() };   // màn Kiểm tra hiện NGƯỠNG THẬT đang dùng
     const sz = arr => arr.reduce((a, m) => a + msgChars(m.content) + 20, 0);
     const CHUNK = Math.max(2, +this.settings.compactChunk || 10);          // số tin gộp mỗi lần nén
-    const KEEP = (+this.settings.compactKeep > 0) ? +this.settings.compactKeep : 10;   // 0 = tự cắt: luôn giữ tối thiểu 10 tin mới nhất
+    const KEEP = (+this.settings.compactKeep > 0) ? +this.settings.compactKeep : 100;   // tối thiểu (mặc định 100); còn chỗ thì giữ thêm
     // Nén TIẾT KIỆM: mỗi lượt chỉ nén 1 cụm CŨ NHẤT (hoặc gộp 1 lần) khi gần hết ngữ cảnh; chưa đủ thì lượt sau nén tiếp.
     // Mỗi lần nén: tối đa MAXLLM lần gọi model (tóm tắt/gộp tầng); phần còn lại nén RẺ (tự trích, không gọi model) để BẮT KỊP
     // khi tồn đọng hàng nghìn tin (bản cũ chỉ nén 10 tin mỗi bước → 2300 tin mà chỉ nén được 1 lần, phần còn lại bị cắt ngầm).
@@ -2272,7 +2278,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
         // Mặc định KHÔNG cắt gọt trước: gửi đủ lịch sử, chỉ cắt khi máy chủ báo tràn rồi gửi lại (giống proxy/SI-OS).
         // Bật "Cắt gọt trước khi gửi" hoặc đặt giới hạn token → cắt/giữ dưới mức ngay từ lần đầu.
         const budget = (SETTINGS.preTrim === true || hasLimit || overflowTries > 0) ? fullBudget : Infinity;
-        const ctx = buildContext(chat.messages, budget, { keep: (+SETTINGS.compactKeep > 0) ? +SETTINGS.compactKeep : 10, cap: Math.max(3, +SETTINGS.compactChunk || 10) });
+        const ctx = buildContext(chat.messages, budget, { keep: (+SETTINGS.compactKeep > 0) ? +SETTINGS.compactKeep : 100, cap: Math.max(3, +SETTINGS.compactChunk || 10) });
         if (!this.verifying) {   // theo dõi cỡ prompt → phát hiện tụt sâu (mất ngữ cảnh); BÁO độc lập, kể cả khi không tạo kế hoạch
           const _pc = sys.length + ctx.reduce((a, m) => a + msgChars(m.content) + 20, 0);   // không đếm base64 ảnh (trước đây ảnh làm "đỉnh" ảo → báo tụt oan)
           this._promptPeak = Math.max(this._promptPeak || 0, _pc); this._promptLast = _pc;

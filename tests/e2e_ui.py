@@ -854,8 +854,8 @@ with sync_playwright() as p:
     check(pg.evaluate("settings.compactChunk") == 15, "lưu được 'số tin gộp mỗi lần'")
     pg.fill("#s-ckeep", "6"); pg.dispatch_event("#s-ckeep", "change"); pg.wait_for_timeout(100)
     check(pg.evaluate("settings.compactKeep") == 6, "lưu được 'số tin mới nhất giữ nguyên'")
-    pg.evaluate("$('#set-back').click(); settings.compactChunk=10; settings.compactKeep=0; saveSettings()")
-    check(pg.evaluate("settings.compactChunk") == 10 and pg.evaluate("settings.compactKeep") == 0, "trả cài đặt nén về mặc định")
+    pg.evaluate("$('#set-back').click(); settings.compactChunk=10; settings.compactKeep=100; saveSettings()")
+    check(pg.evaluate("settings.compactChunk") == 10 and pg.evaluate("settings.compactKeep") == 100 and pg.evaluate("DEFAULTS.compactKeep") == 100, "trả cài đặt nén về mặc định (giữ tối thiểu 100 tin)")
     pg.evaluate("closeAll(); openSettings('compact')"); pg.wait_for_timeout(300)
     check(pg.locator("#s-cmode").count() == 1 and pg.evaluate("$('#s-cmode').value") == "claude", "Cài đặt có chọn 'Kiểu nén ngữ cảnh', mặc định kiểu MỚI")
     pg.select_option("#s-cmode", "tier"); pg.wait_for_timeout(100)
@@ -1008,7 +1008,7 @@ with sync_playwright() as p:
 
     print("== Nén có tóm tắt (summarization on compaction) — kiểu CŨ (phân tầng)")
     pg.evaluate("settings.compactMode='tier'; saveSettings()")
-    pg.evaluate("settings.compactChunk=10; settings.compactKeep=0; saveSettings()")
+    pg.evaluate("settings.compactChunk=10; settings.compactKeep=10; saveSettings()")
     pg.evaluate(f"settings.permission='auto'; closeAll(); window.__pS = upsertProfile({{id:'small', provider:'custom', baseUrl:'http://127.0.0.1:{MOCK}/small/v1', model:'m', key:'k', ctx:0}}, true).id; chat=newChat(); chat.messages={hist}; render()")
     n0 = len(REQS)
     pg.fill("#input", "làm tiếp"); pg.click("#btn-send")
@@ -1236,6 +1236,19 @@ with sync_playwright() as p:
     check("đã cắt" in r["clip"] and "z" * 60000 not in r["clip"], "nén xong vẫn đầy → tin quá dài chỉ gửi đầu + cuối (bản đủ vẫn lưu)")
     check("Vẫn đầy sau khi nén" in r["ev4"], "Kiểm tra ghi từng bước xử lý khi nén xong vẫn đầy")
     check(r["again"] == 0, "không nén lặp lại khi chưa có tin mới")
+    # "Số tin mới nhất giữ nguyên" là mức TỐI THIỂU: còn chỗ thì giữ thêm, không cố định
+    r = pg.evaluate("""(async () => {
+        function mk(){ var c = newChat(); for (var i=0;i<80;i++){ c.messages.push({role:'user', content:[{type:'text', text:'hỏi '+i+' '+'q'.repeat(120)}]}); c.messages.push({role:'assistant', content:[{type:'text', text:'đáp '+i+' '+'a'.repeat(120)}]}); } return c; }
+        var out = {};
+        for (var keep of [20, 60]) {
+          var c = mk(); var run = new AgentRun(c, {summarize:true, promptLimit:9000, compactKeep:keep}, {});
+          run._ccSummarize = async () => 'S';
+          await run.maybeCompact({maxTokens:4096}, 200000, 2000);
+          out['k' + keep] = c.messages.filter(m=>!m.summary && !m.folded).length;
+        }
+        return out; })()""")
+    check(r["k20"] > 20, f"đặt tối thiểu 20 tin mà còn chỗ → giữ thêm ({r['k20']} tin)")
+    check(r["k60"] >= 60, f"đặt tối thiểu 60 tin → giữ đủ ít nhất 60 ({r['k60']} tin)")
     pg.evaluate("chat=newChat(); render()")
 
     print("== Tự nhớ lại tin cũ (thiết kế lại)")
