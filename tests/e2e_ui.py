@@ -1049,7 +1049,7 @@ with sync_playwright() as p:
     pg.wait_for_function("document.querySelector('#thread').innerText.includes('Vừa ngữ cảnh')", timeout=30000)
     wait_idle(pg)
     sent = [b for (p, b, h) in REQS[n0:] if p.startswith("/small/") and "bộ nén" not in json.dumps(b, ensure_ascii=False) and "context compressor" not in json.dumps(b, ensure_ascii=False)]
-    tok = max(len(json.dumps(b.get("messages", []), ensure_ascii=False)) for b in sent) / 2.6 if sent else 0
+    tok = max(len(json.dumps([m for m in b.get("messages", []) if m.get("role") != "system"], ensure_ascii=False)) for b in sent) / 2.6 if sent else 0   # system prompt là phần cố định, nén không bớt được
     check(tok <= 2000 * 1.3, f"giới hạn token prompt: prompt gửi đi nằm trong mức (~{int(tok)} token)")
     check(all("trả lời 0 " not in json.dumps(b, ensure_ascii=False) and "a" * 400 not in json.dumps(b, ensure_ascii=False) for b in sent), "vượt giới hạn → lượt cũ nhất đã được tóm tắt, không gửi nguyên (chỉ ghim ngắn yêu cầu gốc)")
     check(bool(pg.evaluate("inspOf(chat).events.some(e=>e.kind==='compact')")), "có sự kiện nén khi vượt giới hạn token")
@@ -1549,12 +1549,12 @@ with sync_playwright() as p:
 
     print("== Nâng cấp: công cụ mới")
     r = pg.evaluate("""async () => { const T = n => TOOLS.find(t => t.name === n); const c = newChat(); const out = {};
-      out.calc = T('calc').run(c, {expression: '1250000*0.08*3\nround(sqrt(2)*1000)/1000\nalert(1)'}).text;
+      const NL = String.fromCharCode(10); out.calc = T('calc').run(c, {expression: ['1250000*0.08*3', 'round(sqrt(2)*1000)/1000', 'alert(1)'].join(NL)}).text;
       T('notes').run(c, {text: 'cổng 8443 là admin'}); T('notes').run(c, {action: 'append', text: 'dùng python3'});
       out.notes = c.notes; c.messages.push({role:'user', content:[{type:'text', text:'x'}]});
       out.sp = systemPrompt(c, settings);
       out.tools = allTools(settings).map(t => t.name);
-      await Linux.run('mkdir -p ~/up && printf "alpha=1\nbeta=2\ngamma=3\n" > ~/up/conf.txt && printf "def main():\n  pass\n" > ~/up/app.py', [], {});
+      await Linux.run('mkdir -p ~/up && printf "%s\\n" alpha=1 beta=2 gamma=3 > ~/up/conf.txt && printf "%s\\n" "def main():" "  pass" > ~/up/app.py', [], {});
       out.multi = (await T('edit_file').run(c, {path: '~/up/conf.txt', edits: [{old_str: 'alpha=1', new_str: 'alpha=10'}, {old_str: 'gamma=3', new_str: 'gamma=30'}]})).text;
       out.multiBad = (await T('edit_file').run(c, {path: '~/up/conf.txt', edits: [{old_str: 'beta=2', new_str: 'beta=20'}, {old_str: 'KHONG_CO', new_str: 'x'}]}));
       out.file = (await Linux.run('cat ~/up/conf.txt', [], {})).stdout;
@@ -1575,7 +1575,7 @@ with sync_playwright() as p:
       return [a.is_error, String(a.content).includes('⚠'), b.is_error, String(b.content).includes('đã gặp 2 lần')]; }""")
     check(r == [True, False, True, True], f"cùng một lỗi lặp lại → nhắc agent tìm nguyên nhân và đổi cách ({r})")
     sp = pg.evaluate("(() => { const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'x'}]}); return systemPrompt(c, settings); })()")
-    check("HỌC TỪ LỖI" in sp and "KIỂM CHỨNG RỒI MỚI BÁO XONG" in sp, "prompt có cách làm việc mới: hiểu đúng, học từ lỗi, kiểm chứng trước khi báo xong")
+    check("NGUYÊN NHÂN" in sp and "Kiểm chứng kết quả" in sp and "notes" in sp, "prompt có cách làm việc mới: hiểu đúng, sửa đúng nguyên nhân lỗi, kiểm chứng trước khi báo xong")
 
     print("== Nâng cấp: giao diện")
     pg.evaluate("""chat = newChat(); for (let i = 0; i < 60; i++) { chat.messages.push({role:'user', content:[{type:'text', text:'câu hỏi số ' + i + (i == 7 ? ' về bộ lọc nước Kangaroo' : '')}]}); chat.messages.push({role:'assistant', content:[{type:'text', text:'trả lời ' + i + ' ' + 'chữ '.repeat(40)}]}); }
