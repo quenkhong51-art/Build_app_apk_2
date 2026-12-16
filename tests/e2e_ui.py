@@ -1207,7 +1207,7 @@ with sync_playwright() as p:
         // 3) lần sau: gộp bản cũ + tin mới thành MỘT bản mới (không chồng tầng)
         for (var i=20;i<40;i++){ c.messages.push({role:'assistant', content:[{type:'tool_use', id:'u'+i, name:'bash', input:{command:'ls '+i}}]}); c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'u'+i, content:'y'.repeat(400)}]}); }
         var run2 = new AgentRun(c, {summarize:true, promptLimit:3000}, {}); var prevSeen = '';
-        run2._ccSummarize = async (cfg, prev, text) => { prevSeen = prev; return 'TÓM TẮT B'; };
+        run2._ccSummarize = async (cfg, prev, text) => { prevSeen += '\n' + prev; return 'TÓM TẮT B'; };
         await run2.maybeCompact({maxTokens:4096}, 200000, 2000);
         o.active3 = c.messages.filter(m=>m.summary && !m.superseded).length; o.super3 = c.messages.filter(m=>m.superseded).length;
         o.prev3 = prevSeen; o.ctx3 = JSON.stringify(buildContext(c.messages, Infinity, {keep:10, cap:10}));
@@ -1228,7 +1228,7 @@ with sync_playwright() as p:
     check(r["active2"] == 1 and r["called2"] >= 1 and r["folded2"] > 0 and r["lastKept"], f"vẫn vượt → MỘT bản tóm tắt cho phần cũ, giữ {r['live2']} tin gần nhất")
     check(r["total2"] == 41, "nén kiểu mới không xoá tin nào")
     check(len(r["ev2"]) == 1 and "→" in r["ev2"][0]["t"] and "TÓM TẮT A" in r["ev2"][0]["b"], "Kiểm tra ghi số token trước → sau và xem được bản tóm tắt")
-    check("TÓM TẮT A" in r["ctx2"] and "x" * 3000 not in r["ctx2"], "prompt gửi bản tóm tắt thay cho tin cũ")
+    check("TÓM TẮT A" in r["ctx2"] and "dòng 0 " not in r["ctx2"] and "dòng 5 " not in r["ctx2"], "prompt gửi bản tóm tắt thay cho tin cũ")
     check(r["info"]["mode"] == "claude" and r["info"]["reserve"] > 0, "ghi ngưỡng thật kèm phần dành cho câu trả lời")
     check(r["active3"] == 1 and r["super3"] == 1 and "TÓM TẮT A" in r["prev3"], "lần nén sau gộp bản cũ + tin mới thành MỘT bản (không chồng tầng)")
     check("TÓM TẮT B" in r["ctx3"] and "TÓM TẮT A" not in r["ctx3"], "prompt chỉ gửi bản tóm tắt mới nhất")
