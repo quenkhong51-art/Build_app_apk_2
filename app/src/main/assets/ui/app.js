@@ -929,8 +929,7 @@ $('#dr-q').oninput = () => { drawerMore = { pin: false, recent: false }; renderD
 function unfinishedWork(c) {
   if (!c || !c.messages || !c.messages.length) return '';
   if (runs[c.id]) return 'Octopus vẫn đang làm việc trong đoạn chat hiện tại (việc đó sẽ tiếp tục chạy nền).';
-  const left = c.plan && c.plan.steps ? c.plan.steps.filter(s => !s.done).length : 0;
-  if (left) return `Kế hoạch trong đoạn chat hiện tại còn ${left} bước chưa xong.`;
+  // bản 232: bỏ hộp hỏi khi kế hoạch còn bước chưa xong (theo yêu cầu) — tạo chat mới luôn
   return '';
 }
 $('#dr-new').onclick = $('#btn-new').onclick = async () => {

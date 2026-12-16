@@ -2788,13 +2788,13 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
         const left = chat.plan.steps.filter(s => !s.done).length, dropped = this._ctxDropped();
         this.h.onToolStart(call.id);
         let ok = false;
-        try { ok = await this.h.confirm(`Agent muốn lập KẾ HOẠCH MỚI trong khi kế hoạch cũ${chat.plan.title ? ' «' + clip(chat.plan.title, 80) + '»' : ''} còn ${left} bước chưa xong. Tiếp tục sẽ thay kế hoạch cũ.${dropped ? '\n\n⚠ Ngữ cảnh vừa tụt mạnh — có thể agent mất lịch sử nên tưởng là việc mới.' : ''}\n\nHủy = giữ kế hoạch cũ${dropped ? ' và dừng phiên' : ''}. Tiếp tục = dùng kế hoạch mới.`); } catch (e) {}
+        try { ok = await this.h.confirm(`Agent muốn lập KẾ HOẠCH MỚI trong khi kế hoạch cũ${chat.plan.title ? ' «' + clip(chat.plan.title, 80) + '»' : ''} còn ${left} bước chưa xong. Tiếp tục sẽ thay kế hoạch cũ.${dropped ? '\n\n⚠ Ngữ cảnh vừa tụt mạnh — có thể agent mất lịch sử nên tưởng là việc mới.' : ''}\n\nHủy = giữ kế hoạch cũ và DỪNG phiên ngay. Tiếp tục = dùng kế hoạch mới.`); } catch (e) {}
         this.h.onToolEnd(call.id, {});
         if (this.h.onDebug) this.h.onDebug('replan', ok ? '⚠ Lập kế hoạch mới — người dùng chọn Tiếp tục' : '⚠ Lập kế hoạch mới — người dùng chọn Hủy', `kế hoạch cũ còn ${left} bước`, '');
         if (!ok) {
-          const r = { text: dropped ? 'Người dùng đã HỦY kế hoạch mới và DỪNG phiên (nghi mất ngữ cảnh). Giữ nguyên kế hoạch cũ.' : 'Người dùng đã HỦY kế hoạch mới — GIỮ kế hoạch cũ. Làm tiếp kế hoạch cũ (hoặc trả lời đúng yêu cầu mới nhất của người dùng mà không thay kế hoạch).' };
+          const r = { text: 'Người dùng đã HỦY kế hoạch mới và DỪNG phiên ngay. Giữ nguyên kế hoạch cũ.' };   // bản 232: Hủy = DỪNG phiên ngay (kể cả khi không tụt ngữ cảnh)
           chat.views = chat.views || {}; chat.views[call.id] = { isError: false, text: clip(r.text, 400) };
-          if (dropped) this.stop();
+          this.stop();   // DỪNG HẲN phiên ngay lập tức
           return { type: 'tool_result', tool_use_id: call.id, content: r.text, is_error: false };
         }
       } else if (tool.name === 'plan_write' && chat.plan && chat.plan.steps && chat.plan.steps.length && this._asMode() !== 'off') {

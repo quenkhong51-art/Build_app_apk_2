@@ -476,6 +476,19 @@ with sync_playwright() as p:
     bodies = [b for (path, b, h) in REQS[n0:] if path.endswith("/v1/messages")]
     sysall = json.dumps([bd.get("system", "") for bd in bodies], ensure_ascii=False)
     check("[x] 1." in sysall and "[ ] 2." in sysall, "kế hoạch đưa vào ngữ cảnh (đánh số từ 1) để nối lại từ bước chưa xong")
+    # Hủy kế hoạch mới (kế hoạch cũ chưa xong) → DỪNG phiên ngay, giữ kế hoạch cũ — kể cả khi KHÔNG tụt ngữ cảnh
+    r = pg.evaluate("""(async () => { var c = newChat(); var asked = '';
+        c.plan = {title:'KH cũ', steps:[{text:'b1',done:true},{text:'b2',done:false}]};
+        var h = {confirm: async (m) => { asked = m; return false; }, onToolStart(){}, onToolEnd(){}, onDebug(){}};
+        var run = new AgentRun(c, settings, h); run._ctxDropped = () => false;
+        var res = await run.runTool({id:'pw', name:'plan_write', input:{title:'KH mới', steps:['x']}});
+        return {stopped: !!run.stopped, title: c.plan.title, asked: asked, res: JSON.stringify(res)}; })()""")
+    check(r["stopped"] and r["title"] == "KH cũ" and "DỪNG" in r["asked"], "Hủy kế hoạch mới → dừng phiên ngay, giữ kế hoạch cũ (không cần tụt ngữ cảnh)")
+    # tạo đoạn chat mới khi kế hoạch còn bước chưa xong → KHÔNG hỏi nữa
+    pg.evaluate("window.__oldPlan = chat.plan; chat.plan = {title:'KH', steps:[{text:'a',done:false},{text:'b',done:false}]}; window.__oldId = chat.id")
+    pg.evaluate("document.querySelector('#btn-new').click()"); pg.wait_for_timeout(300)
+    check(pg.locator(".cfm-mask").count() == 0 and pg.evaluate("chat.id") != pg.evaluate("window.__oldId"), "kế hoạch còn bước chưa xong → bấm tạo đoạn chat mới không hiện hộp hỏi")
+    pg.evaluate("chat = loadChat(window.__oldId) || chat; chat.plan = window.__oldPlan; saveChat(chat); render()")
     # lưu & tải lại đoạn chat → kế hoạch còn
     cid = pg.evaluate("chat.id")
     pg.evaluate(f"chat = loadChat('{cid}') || chat; render()")
