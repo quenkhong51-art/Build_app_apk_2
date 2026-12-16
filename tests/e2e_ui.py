@@ -1386,6 +1386,11 @@ with sync_playwright() as p:
     cnt = pg.evaluate("document.querySelectorAll('#inspect-body .aud').length")
     check(pg.evaluate("!!document.querySelector('#inspect-body [data-inspall=\"compact\"]')"), "mục có >5 sự kiện hiện nút 'Xem tất cả'")
     check(pg.evaluate("[...document.querySelectorAll('#inspect-body .ah b')].filter(x=>/^nén /.test(x.textContent)).length") == 5, "mặc định chỉ hiện 5 sự kiện mới nhất")
+    pg.evaluate("""chat._asLog=[{t:Date.now(), kind:'định kỳ', res:'ok', why:'ĐK-OK-XYZ'}, {t:Date.now(), kind:'định kỳ', res:'kẹt', why:'ĐK-KET-XYZ'},
+        {t:Date.now(), kind:'nghi kẹt', res:'ok', why:'NGHI-OK-XYZ'}]; openInspect()""")
+    it = pg.locator("#inspect-body").inner_text()
+    check("Chu kỳ kiểm tra" in it and "ĐK-OK-XYZ" not in it and "ĐK-KET-XYZ" in it and "NGHI-OK-XYZ" in it, "Chống kẹt: ẩn dòng định kỳ → không kẹt, vẫn hiện chu kỳ và lần có kẹt")
+    pg.evaluate("chat._asLog=[]")
     pg.evaluate("document.querySelector('#inspect-body [data-inspall=\"compact\"]').click()")
     check(pg.evaluate("[...document.querySelectorAll('#inspect-body .ah b')].filter(x=>/^nén /.test(x.textContent)).length") == 8, "bấm 'Xem tất cả' → hiện đủ 8")
     check("SYSTEM:" in pg.locator("#inspect-body").inner_text(), "bảng Kiểm tra hiện prompt đầy đủ")

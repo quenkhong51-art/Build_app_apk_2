@@ -1185,7 +1185,7 @@ function openInspect() {
   const asStatus = () => {   // bản 232: chu kỳ đã lưu + số lượt tới kỳ kiểm tra + lịch sử các lần hỏi
     const off = settings.antiStuckMode === 'off' || settings.antiStuck === false || (chat && chat.asOff === true);
     const every = Math.max(5, Math.round(+settings.stuckCheckEvery || 20)), since = (chat && chat._asSince) || 0;
-    const log = ((chat && chat._asLog) || []).slice(-8).reverse();
+    const log = ((chat && chat._asLog) || []).filter(x => !(x.kind === 'định kỳ' && x.res === 'ok')).slice(-8).reverse();   // bỏ dòng "định kỳ → không kẹt" (theo yêu cầu)
     const rows = log.map(x => `${esc(tmf(x.t))} · ${esc(x.kind)} → <b>${x.res === 'kẹt' ? 'CÓ kẹt' : x.res === 'ok' ? 'không kẹt' : 'không có kết quả'}</b>${x.why ? ' — ' + esc(x.why) : ''}`).join('<br>');
     return `<div class="aud"><div class="ao">${off ? 'Chống kẹt đang TẮT.' : `Chu kỳ kiểm tra: mỗi <b>${every}</b> lượt (đã lưu trong Cài đặt) · đã đếm <b>${since}</b> lượt, còn <b>${Math.max(0, every - since)}</b> lượt tới kỳ kiểm tra.`}${rows ? '<br>' + rows : ''}</div></div>`;
   };
