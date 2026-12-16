@@ -485,10 +485,13 @@ with sync_playwright() as p:
         return {stopped: !!run.stopped, title: c.plan.title, asked: asked, res: JSON.stringify(res)}; })()""")
     check(r["stopped"] and r["title"] == "KH cũ" and "DỪNG" in r["asked"], "Hủy kế hoạch mới → dừng phiên ngay, giữ kế hoạch cũ (không cần tụt ngữ cảnh)")
     # tạo đoạn chat mới khi kế hoạch còn bước chưa xong → KHÔNG hỏi nữa
-    pg.evaluate("window.__oldPlan = chat.plan; chat.plan = {title:'KH', steps:[{text:'a',done:false},{text:'b',done:false}]}; window.__oldId = chat.id")
+    pg.evaluate("""window.__oldId = chat.id; var pc = newChat(); pc.messages = [{role:'user', content:[{type:'text', text:'hi'}]}];
+        pc.plan = {title:'KH', steps:[{text:'a',done:false},{text:'b',done:false}]}; chat = pc; window.__pId = pc.id; render()""")
     pg.evaluate("document.querySelector('#btn-new').click()"); pg.wait_for_timeout(300)
-    check(pg.locator(".cfm-mask").count() == 0 and pg.evaluate("chat.id") != pg.evaluate("window.__oldId"), "kế hoạch còn bước chưa xong → bấm tạo đoạn chat mới không hiện hộp hỏi")
-    pg.evaluate("chat = loadChat(window.__oldId) || chat; chat.plan = window.__oldPlan; saveChat(chat); render()")
+    msk = pg.locator(".cfm-mask").count(); mtxt = pg.locator(".cfm-msg").inner_text() if msk else ""
+    check(msk == 0 and pg.evaluate("chat.id") != pg.evaluate("window.__pId"), f"kế hoạch còn bước chưa xong → bấm tạo đoạn chat mới không hiện hộp hỏi ({mtxt[:60]})")
+    if msk: pg.click("#cfm-cancel"); pg.wait_for_timeout(300)
+    pg.evaluate("chat = loadChat(window.__oldId) || chat; render()")
     # lưu & tải lại đoạn chat → kế hoạch còn
     cid = pg.evaluate("chat.id")
     pg.evaluate(f"chat = loadChat('{cid}') || chat; render()")
