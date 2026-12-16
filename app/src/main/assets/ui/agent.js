@@ -92,7 +92,7 @@ const History = {
     for (let t of this.norm(s).split(/[^a-z0-9_.\/:-]+/)) {
       t = t.replace(/^[.:\/-]+|[.:\/-]+$/g, ''); if (t.length < 2) continue;
       out.push(t);
-      if (/[.\/:-]/.test(t)) for (const p of t.split(/[.\/:-]+/)) if (p.length >= 2) out.push(p);   // 10.0.0.5, /etc/hosts → cả phần nhỏ
+      if (/[._\/:-]/.test(t)) for (const p of t.split(/[._\/:-]+/)) if (p.length >= 2) out.push(p);   // tên_có_gạch_dưới cũng tách   // 10.0.0.5, /etc/hosts → cả phần nhỏ
     }
     return out;
   },
@@ -105,70 +105,187 @@ const History = {
   },
   who(m) { return m.role === 'assistant' ? 'Agent' : (m.content || []).some(b => b.type === 'tool_result') ? 'Kết quả công cụ' : 'Người dùng'; },
   time(m) { if (!m.ts) return ''; const d = new Date(m.ts); return `${d.getDate()}/${d.getMonth() + 1} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; },
-  /** BM25 trên từng tin. Trả [{n, m, score, hit, rare}] đã xếp hạng. */
+  /** Tách truy vấn: "cụm trong ngoặc kép" = cụm phải khớp nguyên văn (không dấu); phần còn lại = từ khoá. */
+  parseQuery(query) {
+    const phrases = [];
+    const rest = String(query || '').replace(/["“”«»]([^"“”«»]{2,})["“”«»]/g, (_, p) => { phrases.push(this.norm(p).replace(/\s+/g, ' ').trim()); return ' ' + p + ' '; });
+    let terms = [...new Set(this.toks(rest))];
+    const kept = terms.filter(t => !STOP.has(t));
+    return { terms: kept.length ? kept : terms, phrases: phrases.filter(Boolean) };
+  },
+  _doc(m, raw) {   // token + chuỗi không dấu của một tin, có cache
+    const c = _tokCache.get(m);
+    if (c && c.len === raw.length && c.nr) return c;
+    const t = this.toks(raw), tf = {};
+    for (const x of t) tf[x] = (tf[x] || 0) + 1;
+    const d = { len: raw.length, t, tf, keys: Object.keys(tf), nr: this.norm(raw) };
+    _tokCache.set(m, d); return d;
+  },
+  /**
+   * Xếp hạng tin theo truy vấn. Trả [{n, m, raw, score, hit, rare, spec, hits}].
+   * - BM25 trên từng tin, KHÔNG dấu; tách cả phần nhỏ của đường dẫn/IP/tên_có_gạch (backend_pool → backend, pool)
+   * - khớp TIỀN TỐ cho từ ≥4 ký tự (config ↔ configuration), điểm thấp hơn khớp đủ
+   * - thưởng theo ĐỘ PHỦ (khớp nhiều từ khác nhau của truy vấn) và theo cụm "trong ngoặc kép"
+   * - lọc tuỳ chọn: role (user/agent/tool), from/to (#), errors (chỉ kết quả lỗi), onlyFolded, skip
+   */
   rank(list, query, opts) {
     opts = opts || {};
-    const q = [...new Set(this.toks(query))].filter(t => !STOP.has(t)); if (!q.length) return [];
-    const docs = list.map((m, i) => ({ n: i + 1, m, raw: this.text(m) })).filter(d => !d.m.hidden && d.raw && (!opts.onlyFolded || d.m.folded) && (!opts.skip || !opts.skip.has(d.n)));
+    const pq = typeof query === 'object' && query && query.terms ? query : this.parseQuery(query);
+    const q = pq.terms; if (!q.length && !pq.phrases.length) return [];
+    const roleOf = m => m.role === 'assistant' ? 'agent' : (m.content || []).some(b => b.type === 'tool_result') ? 'tool' : 'user';
+    const docs = list.map((m, i) => ({ n: i + 1, m, raw: this.text(m) })).filter(d => !d.m.hidden && d.raw
+      && (!opts.onlyFolded || d.m.folded) && (!opts.skip || !opts.skip.has(d.n))
+      && (!opts.role || opts.role === 'any' || roleOf(d.m) === opts.role)
+      && (!(+opts.from > 0) || d.n >= +opts.from) && (!(+opts.to > 0) || d.n <= +opts.to)
+      && (!opts.errors || (d.m.content || []).some(b => b.type === 'tool_result' && b.is_error) || /\b(error|lỗi|loi|failed|exception|traceback|denied|not found)\b/i.test(d.raw)));
     if (!docs.length) return [];
-    for (const d of docs) {
-      const c = _tokCache.get(d.m);
-      if (c && c.len === d.raw.length) { d.t = c.t; d.tf = c.tf; continue; }
-      d.t = this.toks(d.raw); d.tf = {}; for (const t of d.t) d.tf[t] = (d.tf[t] || 0) + 1;
-      _tokCache.set(d.m, { len: d.raw.length, t: d.t, tf: d.tf });
-    }
+    for (const d of docs) { const c = this._doc(d.m, d.raw); d.t = c.t; d.tf = c.tf; d.keys = c.keys; d.nr = c.nr; }
     const N = docs.length, avg = docs.reduce((a, d) => a + d.t.length, 0) / N || 1, df = {};
-    for (const t of q) df[t] = docs.filter(d => d.tf[t]).length;
-    const nq = this.norm(query).trim();
+    const pre = t => t.length >= 4 && !/^\d+$/.test(t);
+    const fOf = (d, t) => {   // tần suất khớp đủ, hoặc khớp tiền tố (×0.6)
+      if (d.tf[t]) return { f: d.tf[t], w: 1 };
+      if (!pre(t)) return null;
+      let f = 0; for (const k of d.keys) if (k.length > t.length && k.startsWith(t)) f += d.tf[k];
+      return f ? { f, w: 0.6 } : null;
+    };
+    for (const t of q) df[t] = docs.reduce((a, d) => a + (fOf(d, t) ? 1 : 0), 0);
+    const nq = this.norm(typeof query === 'string' ? query : '').replace(/\s+/g, ' ').trim();
     for (const d of docs) {
-      let sc = 0, hit = 0, rare = 0, spec = 0;
-      const hits = [];
+      let sc = 0, hit = 0, rare = 0, spec = 0; const hits = [];
       for (const t of q) {
-        const f = d.tf[t]; if (!f) continue;
+        const r = fOf(d, t); if (!r) continue;
         hit++; hits.push(t); if (df[t] / N < 0.35) rare++;
         if (df[t] / N < 0.35 || /[0-9._\/:-]/.test(t) || t.length >= 7) spec++;   // từ khoá "đặc trưng": hiếm, hoặc là số/đường dẫn/IP/tên dài
         const idf = Math.log(1 + (N - df[t] + 0.5) / (df[t] + 0.5));
-        sc += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * d.t.length / avg));
+        sc += r.w * idf * r.f * 2.2 / (r.f + 1.2 * (0.25 + 0.75 * d.t.length / avg));
       }
-      if (nq.length >= 4 && this.norm(d.raw).includes(nq)) sc += 3;   // khớp nguyên cụm
+      if (q.length > 1 && hit) sc *= 0.5 + hit / q.length;                       // độ phủ: khớp nhiều từ khác nhau xếp trên
+      if (nq.length >= 4 && d.nr.includes(nq)) sc += 3;                           // khớp nguyên câu truy vấn
+      let ph = 0; for (const p of pq.phrases) if (d.nr.replace(/\s+/g, ' ').includes(p)) ph++;
+      if (pq.phrases.length) { if (ph) sc += 3 * ph; else sc *= 0.2; }            // "cụm trong ngoặc kép" phải khớp
+      if (!q.length && ph) { hit = ph; spec = ph; }
       Object.assign(d, { score: sc, hit, rare, spec, hits });
     }
     return docs.filter(d => d.score > 0).sort((a, b) => b.score - a.score || b.n - a.n);
   },
+  /** Đoạn trích quanh chỗ DÀY từ khoá nhất (không chỉ chỗ khớp đầu tiên). */
   snippet(raw, query, len) {
     len = len || 260;
-    const nr = this.norm(raw); let pos = -1;
-    for (const t of this.toks(query).sort((a, b) => b.length - a.length)) { pos = nr.indexOf(t); if (pos >= 0) break; }
-    const st = Math.max(0, pos < 0 ? 0 : pos - Math.floor(len / 3));
+    const nr = this.norm(raw);
+    const pq = typeof query === 'object' && query && query.terms ? query : this.parseQuery(query);
+    const terms = [...pq.phrases, ...pq.terms].filter(t => t.length >= 2);
+    const pos = [];
+    for (const t of terms) { let i = -1, c = 0; while ((i = nr.indexOf(t, i + 1)) >= 0 && c++ < 50) pos.push({ i, t }); }
+    let st = 0;
+    if (pos.length) {
+      pos.sort((a, b) => a.i - b.i);
+      let best = -1, bi = pos[0].i, l = 0; const span = Math.floor(len * 0.8);
+      for (let r = 0; r < pos.length; r++) {
+        while (pos[r].i - pos[l].i > span) l++;
+        const k = new Set(pos.slice(l, r + 1).map(p => p.t)).size;
+        if (k > best) { best = k; bi = pos[l].i; }
+      }
+      st = Math.max(0, bi - Math.floor(len / 5));
+    }
     return (st > 0 ? '…' : '') + raw.slice(st, st + len).replace(/\s+/g, ' ').trim() + (st + len < raw.length ? '…' : '');
   },
-  /** chats: [{id,title,chat}] — chat hiện tại đứng đầu. */
-  search(chats, query, limit) {
-    limit = Math.max(1, Math.min(+limit || 6, 15));
-    const all = [];
-    chats.forEach((c, ci) => { for (const d of this.rank(this.list(c.chat), query)) all.push(Object.assign(d, { c, ci })); });
-    // điểm BM25 giữa các chat không cùng thang → ưu tiên chat hiện tại nhẹ
-    all.sort((a, b) => (b.score + (b.ci === 0 ? 0.5 : 0)) - (a.score + (a.ci === 0 ? 0.5 : 0)));
-    const top = all.slice(0, limit);
-    if (!top.length) return { text: `Không thấy tin nào khớp "${query}". Thử từ khoá khác (tên lệnh, đường dẫn, IP, tên file…).` };
+  /** Gợi ý sửa từ gõ sai: tìm từ trong lịch sử cách ≤1–2 ký tự. */
+  fuzzyFix(lists, terms) {
+    const vocab = new Map();
+    for (const list of lists) for (const m of list) { if (m.hidden) continue; const raw = this.text(m); if (!raw) continue; const c = this._doc(m, raw); for (const k of c.keys) vocab.set(k, (vocab.get(k) || 0) + c.tf[k]); }
+    const dist = (a, b, max) => {
+      if (Math.abs(a.length - b.length) > max) return max + 1;
+      let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+      for (let i = 1; i <= a.length; i++) {
+        const cur = [i]; let mn = i;
+        for (let j = 1; j <= b.length; j++) { cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); mn = Math.min(mn, cur[j]); }
+        if (mn > max) return max + 1; prev = cur;
+      }
+      return prev[b.length];
+    };
+    const fixes = {};
+    for (const t of terms) {
+      if (t.length < 4 || vocab.has(t)) continue;
+      const max = t.length >= 8 ? 2 : 1; let best = null, bd = 9, bc = 0;
+      for (const [k, c] of vocab) { if (Math.abs(k.length - t.length) > max) continue; const d = dist(t, k, max); if (d <= max && (d < bd || (d === bd && c > bc))) { best = k; bd = d; bc = c; } }
+      if (best) fixes[t] = best;
+    }
+    return fixes;
+  },
+  /** chats: [{id,title,chat}] — chat hiện tại đứng đầu. opts: role/from/to/errors. */
+  search(chats, query, limit, opts) {
+    limit = Math.max(1, Math.min(+limit || 8, 20)); opts = opts || {};
+    let pq = this.parseQuery(query), note = '';
+    const run = () => {
+      const all = [];
+      chats.forEach((c, ci) => {
+        const ranked = this.rank(this.list(c.chat), pq, ci === 0 ? opts : Object.assign({}, opts, { from: 0, to: 0 }));
+        const top = ranked.length ? ranked[0].score : 1;
+        for (const d of ranked) all.push(Object.assign(d, { c, ci, rel: d.score / top }));   // điểm BM25 giữa các chat không cùng thang → so theo tỉ lệ trong từng chat
+      });
+      all.sort((a, b) => (b.ci === 0 ? b.score + 0.5 : b.score * 0.8) - (a.ci === 0 ? a.score + 0.5 : a.score * 0.8));
+      return all;
+    };
+    let all = run();
+    if (!all.length && pq.terms.length) {   // không thấy → thử sửa từ gõ sai / gần đúng rồi tìm lại
+      const fx = this.fuzzyFix(chats.map(c => this.list(c.chat)), pq.terms);
+      if (Object.keys(fx).length) {
+        pq = { terms: [...new Set(pq.terms.map(t => fx[t] || t))], phrases: pq.phrases };
+        note = ` (không thấy đúng từ, đã tìm gần đúng: ${Object.entries(fx).map(([a, b]) => a + '→' + b).join(', ')})`;
+        all = run();
+      }
+    }
+    if (!all.length && pq.phrases.length) { pq = { terms: [...new Set([...pq.terms, ...this.toks(pq.phrases.join(' '))])], phrases: [] }; note = ' (không thấy nguyên cụm, đã tìm theo từng từ)'; all = run(); }
+    if (!all.length) return { text: `Không thấy tin nào khớp "${query}". Thử: từ khoá NGẮN, đặc trưng (tên lệnh, file, IP, số, tên biến); bỏ bớt từ thường; hoặc scope="all" để tìm cả các đoạn chat trước.` };
+    // gộp tin LIỀN NHAU của cùng chat (lệnh + kết quả) thành một mục để đỡ trùng
+    const top = [], owner = new Map();
+    for (const d of all) {
+      const key = n => d.ci + ':' + n;
+      const o = owner.get(key(d.n));
+      if (o) { if (o.near.length < 3) o.near.push(d.n); continue; }   // tin kề bên tin đã chọn → ghi kèm số # thay vì liệt kê riêng
+      if (top.length >= limit) continue;
+      d.near = [];
+      owner.set(key(d.n), d); owner.set(key(d.n - 1), d); owner.set(key(d.n + 1), d);
+      top.push(d);
+    }
+    const shown = top.reduce((a, d) => a + 1 + d.near.length, 0);
     const lines = top.map(d => {
       const where = d.ci === 0 ? '' : `[chat ${d.c.id} «${clip(d.c.title || 'không tên', 40).split('\n')[0]}»] `;
-      return `${where}#${d.n} · ${this.time(d.m)} · ${this.who(d.m)}${d.m.folded ? ' (đã nén)' : ''}: ${this.snippet(d.raw, query)}`;
+      const hl = d.hits && d.hits.length ? ` [khớp: ${d.hits.slice(0, 5).join(', ')}]` : '';
+      const nb = d.near.length ? ` (tin kề cũng khớp: ${d.near.sort((a, b) => a - b).map(n => '#' + n).join(', ')})` : '';
+      return `${where}#${d.n} · ${this.time(d.m)} · ${this.who(d.m)}${d.m.folded ? ' (đã nén)' : ''}${hl}${nb}: ${this.snippet(d.raw, pq, 300)}`;
     });
-    return { text: `${top.length} tin khớp "${query}" (đọc đầy đủ: history_read from=<số #>${chats.length > 1 ? ', thêm chat=<id> nếu ở chat khác' : ''}):\n` + lines.join('\n') };
+    const more = all.length > shown ? `\n(còn ${all.length - shown} tin khớp yếu hơn — thêm từ khoá, lọc role/from/to, hoặc tăng limit)` : '';
+    return { text: `${top.length} tin khớp nhất "${query}"${note} — đọc đủ: history_read from=<#> (đặt nhỏ hơn 1 để thấy cả lệnh đã chạy)${chats.length > 1 ? ', thêm chat=<id> nếu ở chat khác' : ''}; output dài thì thêm grep=<từ>:\n` + lines.join('\n') + more };
   },
-  read(chat, from, count) {
+  read(chat, from, count, grep) {
     const list = this.list(chat);
     if (!list.length) return { text: 'Đoạn chat này chưa có tin nào.', isError: true };
     let i = Math.max(1, Math.floor(+from) || 1); if (i > list.length) return { text: `Chỉ có ${list.length} tin (#1–#${list.length}).`, isError: true };
     const n = Math.max(1, Math.min(+count || 4, 20)), out = []; let total = 0, k = i;
+    const g = grep ? this.parseQuery(String(grep)) : null, gt = g ? [...g.phrases, ...g.terms] : [];
+    // grep: chỉ lấy các DÒNG chứa từ khoá (kèm 2 dòng trước/sau, có số dòng) — đọc được log/output rất dài mà không tràn ngữ cảnh
+    const filt = s => {
+      if (!gt.length) return null;
+      const ls = String(s).split('\n'), keepL = new Set();
+      ls.forEach((l, j) => { const nl = this.norm(l); if (gt.some(t => nl.includes(t))) for (let x = Math.max(0, j - 2); x <= Math.min(ls.length - 1, j + 2); x++) keepL.add(x); });
+      if (!keepL.size) return '';
+      const idx = [...keepL].sort((a, b) => a - b).slice(0, 120); let prev = -2; const res = [];
+      for (const x of idx) { if (x !== prev + 1) res.push('…'); res.push(`${x + 1}: ${clip(ls[x], 400)}`); prev = x; }
+      return res.join('\n');
+    };
+    const big = (s, lim) => s.length <= lim ? s : s.slice(0, Math.floor(lim * 0.7)) + `\n…[còn ${s.length - lim} ký tự ở giữa — thêm grep=<từ> để lọc đúng dòng cần]…\n` + s.slice(s.length - Math.floor(lim * 0.3));
     for (; k < i + n && k <= list.length; k++) {
       const m = list[k - 1]; if (m.hidden) continue;
-      let t = (m.content || []).map(b => b.type === 'text' ? b.text
-        : b.type === 'tool_use' ? `→ gọi ${b.name}(${clip(JSON.stringify(b.input || {}), 1500)})`
-        : b.type === 'tool_result' ? `⇐ ${b.is_error ? '[LỖI] ' : ''}${clip(textOf(b.content), 3000)}` : '').filter(Boolean).join('\n');
+      let t = (m.content || []).map(b => {
+        const s = b.type === 'text' ? b.text : b.type === 'tool_use' ? `→ gọi ${b.name}(${clip(JSON.stringify(b.input || {}), 1500)})` : b.type === 'tool_result' ? textOf(b.content) : '';
+        if (!s) return '';
+        if (gt.length && s.length > 600) { const f = filt(s); return f === '' ? '' : (b.type === 'tool_result' ? `⇐ ${b.is_error ? '[LỖI] ' : ''}[lọc theo "${grep}"]\n` : '') + f; }
+        return b.type === 'tool_result' ? `⇐ ${b.is_error ? '[LỖI] ' : ''}${big(s, 4000)}` : b.type === 'text' ? big(s, 6000) : s;
+      }).filter(Boolean).join('\n');
+      if (!t && gt.length) t = `(không có dòng nào chứa "${grep}")`;
       const block = `#${k} · ${this.time(m)} · ${this.who(m)}${m.folded ? ' (đã nén)' : ''}\n${t}`;
-      if (total && total + block.length > 12000) break;
+      if (total && total + block.length > 14000) break;
       out.push(block); total += block.length;
     }
     const more = k <= list.length ? `\n\n…còn tin #${k}–#${list.length}; gọi history_read from=${k} để đọc tiếp.` : '';
@@ -289,14 +406,14 @@ const TOOLS = [
   },
   {
     name: 'history_search', icon: '🧠',
-    description: 'Tìm lại TIN NHẮN CŨ (không tin nào bị xoá, kể cả phần đã nén thành tóm tắt). Dùng khi thiếu thông tin chính xác: lệnh đã chạy, kết quả/output, đường dẫn, IP, số liệu, điều người dùng đã nói. query: từ khoá (tên lệnh, file, IP…). scope: "chat" (mặc định, đoạn chat này) hoặc "all" (cả các đoạn chat trước). Trả về danh sách #số + đoạn trích; sau đó dùng history_read để đọc đầy đủ.',
-    input_schema: S({ query: { type: 'string' }, scope: { type: 'string', enum: ['chat', 'all'] }, limit: { type: 'number' } }, ['query']),
+    description: 'Tìm lại TIN NHẮN CŨ (không tin nào bị xoá, kể cả phần đã nén thành tóm tắt hoặc không còn gửi trong prompt). Dùng khi thiếu thông tin chính xác: lệnh đã chạy, kết quả/output, đường dẫn, IP, số liệu, điều người dùng đã nói. query: vài từ khoá NGẮN và ĐẶC TRƯNG (tên lệnh, file, IP, số, tên biến); có/không dấu đều được; khớp cả tiền tố (config ↔ configuration) và tự sửa từ gõ sai; "cụm trong ngoặc kép" = phải khớp nguyên cụm. Lọc thêm: role="user" (điều người dùng nói) / "agent" / "tool" (output lệnh); errors_only=true (chỉ lỗi); from/to = khoảng số tin #. scope: "chat" (mặc định) hoặc "all" (cả các đoạn chat trước). Trả về #số + đoạn trích quanh chỗ khớp nhiều nhất; sau đó dùng history_read để đọc đầy đủ.',
+    input_schema: S({ query: { type: 'string' }, scope: { type: 'string', enum: ['chat', 'all'] }, limit: { type: 'number' }, role: { type: 'string', enum: ['any', 'user', 'agent', 'tool'] }, errors_only: { type: 'boolean' }, from: { type: 'number' }, to: { type: 'number' } }, ['query']),
     label: i => `"${clip(i.query, 50)}"${i.scope === 'all' ? ' · mọi chat' : ''}`, verb: 'Tìm tin cũ', run: () => ({ text: '' }),
   },
   {
     name: 'history_read', icon: '🧠',
-    description: 'Đọc NGUYÊN VĂN các tin cũ theo số thứ tự (#n lấy từ history_search hoặc từ ghi chú tóm tắt "tin #a–#b"). from: số tin bắt đầu (đặt nhỏ hơn 1–2 để xem cả ngữ cảnh trước); count: số tin (mặc định 4, tối đa 20); chat: id đoạn chat khác (chỉ khi history_search trả về từ chat khác).',
-    input_schema: S({ from: { type: 'number' }, count: { type: 'number' }, chat: { type: 'string' } }, ['from']),
+    description: 'Đọc NGUYÊN VĂN các tin cũ theo số thứ tự (#n lấy từ history_search hoặc từ ghi chú tóm tắt "tin #a–#b"). from: số tin bắt đầu (đặt nhỏ hơn 1–2 để xem cả lệnh đã chạy trước kết quả); count: số tin (mặc định 4, tối đa 20); grep: chỉ lấy các DÒNG chứa từ này (kèm 2 dòng trước/sau, có số dòng) — dùng cho log/output rất dài; chat: id đoạn chat khác (chỉ khi history_search trả về từ chat khác).',
+    input_schema: S({ from: { type: 'number' }, count: { type: 'number' }, grep: { type: 'string' }, chat: { type: 'string' } }, ['from']),
     label: i => `#${i.from}${i.count ? '–#' + (+i.from + +i.count - 1) : ''}${i.chat ? ' · ' + i.chat : ''}`, verb: 'Đọc lại tin cũ', run: () => ({ text: '' }),
   },
   {
@@ -761,8 +878,8 @@ const TOOL_DESC_EN = {
   remove_self_patch: 'Delete a self-made patch by name.',
   plan_write: 'PLAN for a long/complex task: lay out a list of steps. Shown as a checklist for the user to follow and saved with the chat, so if interrupted, reopening shows how far you got so you can continue. Calling again = set a new plan. title: task name; steps: array of steps.',
   plan_step: 'Update plan progress: mark a step done/not done. index: step number (starts at 1). done: true when completed. note: short result note (optional). Update after each step so you don\'t lose track on long work.',
-  history_search: 'Find OLD MESSAGES again (none are ever deleted, including parts compacted into summaries). Use when you lack an exact detail: a command that was run, its result/output, a path, IP, number, or something the user said. query: keywords (command name, file, IP…). scope: "chat" (default, this chat) or "all" (previous chats too). Returns a list of #numbers + excerpts; then use history_read to read in full.',
-  history_read: 'Read OLD messages VERBATIM by their number (#n from history_search or from a summary note "messages #a–#b"). from: starting message number (set it 1–2 lower to see the preceding context); count: number of messages (default 4, max 20); chat: another chat\'s id (only when history_search returned from another chat).',
+  history_search: 'Find OLD MESSAGES again (none are ever deleted, including parts compacted into summaries or no longer sent in the prompt). Use when you lack an exact detail: a command that was run, its result/output, a path, IP, number, or something the user said. query: a few SHORT, DISTINCTIVE keywords (command, file, IP, number, variable name); accents optional; prefixes match (config ↔ configuration) and typos are auto-corrected; "quoted phrase" = must match that phrase. Filters: role="user" (what the user said) / "agent" / "tool" (command output); errors_only=true; from/to = range of message #. scope: "chat" (default) or "all" (previous chats too). Returns #numbers + excerpts around the densest match; then use history_read to read in full.',
+  history_read: 'Read OLD messages VERBATIM by their number (#n from history_search or from a summary note "messages #a–#b"). from: starting message number (set it 1–2 lower to also see the command before its result); count: number of messages (default 4, max 20); grep: keep only LINES containing this word (with 2 lines of context and line numbers) — for very long logs/output; chat: another chat\'s id (only when history_search returned from another chat).',
   memory_save: 'Store a LONG-TERM memory, usable in later chat sessions (unlike history_search which only covers one chat\'s history). Use when you encounter: a recurring user preference/requirement (kind="pref"), a stable fact worth keeping (kind="fact"), an approach that worked (kind="success"), or an error/lesson to avoid next time (kind="error"). text: short, SELF-CONTAINED content (a later reader has no context). tags: a few keywords to find it again.',
   memory_search: 'Search LONG-TERM MEMORY (notes from previous sessions) by keyword. Use to check what is already known about this task/user from before. Relevant memories are also auto-loaded at the start of each task, so only call this to look up more.',
   memory_forget: 'Delete a long-term memory: by id (from memory_search) or by query (delete every memory containing that string). Use when a memory is wrong or outdated.',
@@ -1386,7 +1503,7 @@ function systemPrompt(chat, settings) {
     settings.name ? (vi ? `Tên người dùng: ${settings.name}.` : `User's name: ${settings.name}.`) : '',
     settings.instructions ? (vi ? `Yêu cầu riêng của người dùng: ${settings.instructions}` : `User's custom instructions: ${settings.instructions}`) : '',
     chat && chat.plan && chat.plan.steps ? `\n${vi ? 'KẾ HOẠCH ĐANG CÓ (chỉ là bối cảnh: nếu YÊU CẦU MỚI NHẤT của người dùng nói về việc khác thì làm/trả lời yêu cầu đó TRƯỚC; chỉ làm tiếp kế hoạch khi người dùng muốn vậy; đánh dấu xong bằng plan_step, bước đánh số từ 1):' : 'EXISTING PLAN (context only: if the user\'s LATEST REQUEST is about something else, handle THAT first; continue the plan only when the user wants it; mark steps with plan_step, index starts at 1):'}\n${chat.plan.steps.map((s, i) => `${s.done ? '[x]' : '[ ]'} ${i + 1}. ${s.text}${s.note ? ' — ' + s.note : ''}`).join('\n')}` : '',
-    chat && (chat.messages || []).some(m => m.folded) ? `\n${vi ? 'BỘ NHỚ: các tin cũ của chat này đã nén thành tóm tắt, nhưng mọi tin gốc vẫn được lưu (đánh số #1..). Cần một chi tiết chính xác mà tóm tắt thiếu (một lệnh, output, đường dẫn, IP, số, hay điều người dùng nói) thì gọi history_search rồi history_read — đừng đoán và đừng làm lại việc đã xong chỉ để tìm lại. history_search scope="all" tìm cả các đoạn chat cũ của người dùng.' : 'MEMORY: older messages of this chat were compacted into summaries, but every original message is still stored (numbered #1..). If you need an exact detail the summaries lack (a command, its output, a path, IP, number, or what the user said), call history_search then history_read — never guess and never redo finished work just to recover it. history_search scope="all" also searches the user\'s previous chats.'}` : '',
+    chat && ((chat.messages || []).some(m => m.folded) || History.list(chat).length > 120) ? `\n${vi ? 'BỘ NHỚ: các tin cũ của chat này đã nén thành tóm tắt, nhưng mọi tin gốc vẫn được lưu (đánh số #1..). Cần một chi tiết chính xác mà tóm tắt thiếu (một lệnh, output, đường dẫn, IP, số, hay điều người dùng nói) thì gọi history_search rồi history_read — đừng đoán và đừng làm lại việc đã xong chỉ để tìm lại. history_search scope="all" tìm cả các đoạn chat cũ của người dùng. Mẹo tìm: 2–4 từ khoá ngắn, đặc trưng (tên file/lệnh/IP/số), không cần câu đầy đủ; role="user" để tìm điều người dùng đã dặn; errors_only=true để tìm lỗi cũ; output dài thì history_read kèm grep=<từ>.' : 'MEMORY: older messages of this chat were compacted into summaries, but every original message is still stored (numbered #1..). If you need an exact detail the summaries lack (a command, its output, a path, IP, number, or what the user said), call history_search then history_read — never guess and never redo finished work just to recover it. history_search scope="all" also searches the user\'s previous chats. Search tips: 2–4 short, distinctive keywords (file/command/IP/number), not a full sentence; role="user" to find what the user asked for; errors_only=true for past errors; for long output use history_read with grep=<word>.'}` : '',
     chat && chat._recall ? `\n${vi ? 'TIN CŨ LIÊN QUAN (tự nhớ lại từ lịch sử đã nén; history_read from=<#> để xem đủ):' : 'RELATED OLD MESSAGES (auto-recalled from compacted history; history_read from=<#> for full text):'}\n${chat._recall}` : '',
     settings.selfEdit ? (vi
       ? `\nTỰ SỬA APP: Bạn có TOÀN QUYỀN sửa mã nguồn của chính app này (app.js, agent.js, native.js, index.html, app.css). Khi người dùng muốn thêm/sửa/bớt tính năng, sửa prompt, mô tả tool, thêm nút, v.v. — hãy TỰ LÀM: dùng app_src_list/app_src_read để xem, app_src_edit/app_src_write/app_src_delete để sửa, rồi app_reload để áp dụng (gọi CUỐI CÙNG). Sửa cẩn thận, tự soát cú pháp; nếu lỡ hỏng, gọi app_reset_source để về bản gốc. app.js = giao diện/logic UI, agent.js = vòng lặp agent & công cụ & prompt, native.js = cầu nối Android, app.css = giao diện, index.html = khung.`
@@ -2559,17 +2676,17 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
     // bộ nhớ hội thoại: tìm / đọc lại tin cũ
     if (tool.name === 'history_search' || tool.name === 'history_read')
       return this.instant(call, () => {
-        const others = () => { try { return (this.h.chatList ? this.h.chatList() : []).filter(x => x.id !== chat.id).slice(0, 40); } catch (e) { return []; } };
+        const others = () => { try { return (this.h.chatList ? this.h.chatList() : []).filter(x => x.id !== chat.id).slice(0, 100); } catch (e) { return []; } };
         const load = id => { try { return this.h.loadChat ? this.h.loadChat(id) : null; } catch (e) { return null; } };
         if (tool.name === 'history_search') {
           const q = String(input.query || '').trim(); if (!q) return { text: 'Cần query (từ khoá).', isError: true };
           const chats = [{ id: chat.id, title: chat.title, chat }];
           if (input.scope === 'all') for (const x of others()) { const c = load(x.id); if (c && c.messages) chats.push({ id: x.id, title: x.title, chat: c }); }
-          return History.search(chats, q, input.limit);
+          return History.search(chats, q, input.limit, { role: input.role, errors: input.errors_only === true, from: input.from, to: input.to });
         }
         let c = chat;
         if (input.chat && input.chat !== chat.id) { c = load(String(input.chat)); if (!c) return { text: `Không tìm thấy đoạn chat ${input.chat}.`, isError: true }; }
-        return History.read(c, input.from, input.count);
+        return History.read(c, input.from, input.count, input.grep);
       });
     // trí nhớ xuyên phiên: ghi / tìm / quên
     if (tool.name === 'memory_save' || tool.name === 'memory_search' || tool.name === 'memory_forget')

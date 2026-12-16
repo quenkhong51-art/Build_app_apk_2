@@ -1295,6 +1295,30 @@ with sync_playwright() as p:
     check("nmap -Pn 192.168.7.1" in r["r"] and "8443/tcp" in r["r"], "history_read đọc nguyên văn lệnh + output cũ theo số #")
     check("8443/tcp" not in r["ctx"] and "Đã quét router" in r["ctx"], "tin đã nén không gửi vào prompt (chỉ gửi tóm tắt) nhưng vẫn lưu")
     check("Cam-Vang-2024" in pg.evaluate("History.search([{id:'x',chat:chat}], 'mat khau wifi').text"), "tìm không dấu vẫn khớp tiếng Việt có dấu")
+    print("== Tìm tin cũ (thiết kế lại)")
+    r = pg.evaluate("""(() => { var c=newChat(); var big=[];
+        for (var i=0;i<300;i++) big.push('line '+i+(i==150?' upstream backend_pool { server 10.0.0.9:9443; }':' filler text'));
+        c.messages=[{role:'user', content:[{type:'text', text:'Nhớ là đừng bao giờ restart server production lúc 9h sáng'}]},
+          {role:'assistant', content:[{type:'tool_use', id:'q1', name:'bash', input:{command:'cat /etc/nginx/conf.d/backend_pool.conf'}}]},
+          {role:'user', content:[{type:'tool_result', tool_use_id:'q1', is_error:true, content:big.join(String.fromCharCode(10))}]},
+          {role:'assistant', content:[{type:'text', text:'Đã đọc file configuration của nginx'}]}];
+        for (var j=0;j<130;j++) c.messages.push({role: j%2?'assistant':'user', content:[{type:'text', text:'việc khác '+j+' restart'}]});
+        var C=[{id:c.id,title:'t',chat:c}];
+        return {under: History.search(C,'backend').text, prefix: History.search(C,'config').text,
+                typo: History.search(C,'nginxx').text, user: History.search(C,'restart production',5,{role:'user'}).text,
+                err: History.search(C,'backend',5,{errors:true}).text, phrase: History.search(C,'"restart server production"').text,
+                snip: History.search(C,'10.0.0.9').text, grep: History.read(c,3,1,'backend_pool').text, nogrep: History.read(c,3,1).text,
+                sp: systemPrompt(c, settings)}; })()""")
+    check("#2" in r["under"], "tìm theo một phần tên có gạch dưới (backend_pool ← backend)")
+    check("#4" in r["prefix"], "tìm theo tiền tố (config ← configuration)")
+    check("gần đúng" in r["typo"] and "#2" in r["typo"], "gõ sai vẫn tìm gần đúng và báo đã sửa từ")
+    check(r["user"].split(chr(10))[1].startswith("#1 "), "lọc role=user, tin đủ từ khoá xếp đầu")
+    check("#3" in r["err"] and "#2 " not in r["err"].split(chr(10))[1], "errors_only chỉ trả tin lỗi")
+    check(r["phrase"].split(chr(10))[1].startswith("#1 "), "tìm nguyên cụm trong ngoặc kép")
+    check("10.0.0.9" in r["snip"], "đoạn trích lấy đúng chỗ khớp, không chỉ đầu tin")
+    check("151: line 150 upstream backend_pool" in r["grep"] and "line 10 filler" not in r["grep"], "history_read grep chỉ trả dòng khớp kèm số dòng")
+    check("grep" in r["nogrep"] and len(r["nogrep"]) < 6000, "output dài không grep thì rút gọn và gợi ý grep")
+    check("history_search" in r["sp"], "chat dài (>120 tin) dù chưa nén vẫn nhắc agent dùng history_search")
     # agent tự gọi history_search → history_read giữa nhiệm vụ
     ANTH[0:0] = [a_msg([a_tool(0, "hs1", "history_search", {"query": "mật khẩu wifi", "reason": "thiếu mật khẩu"})], "tool_use"),
                  a_msg([a_tool(0, "hr1", "history_read", {"from": 1, "count": 3, "reason": "đọc đủ"})], "tool_use"),
