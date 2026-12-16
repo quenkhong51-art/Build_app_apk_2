@@ -291,6 +291,7 @@ const RENDER_WIN = 150;   // số tin (không tính tin đã nén) dựng sẵn 
 let oldShown = 0, oldShownChat = null;
 function render() {
   const th = $('#thread');
+  try { if (typeof draftSwitch === 'function') draftSwitch(); } catch (e) {}
   try {
   const r = R();
   $('#chat-title').textContent = chat && chat.title ? chat.title : 'Octopus';
@@ -362,7 +363,9 @@ function render() {
   if (r) parts.push(`<div id="live">${liveHTML(r)}</div>`);   // phần ĐANG VIẾT gói riêng → stream chỉ cập nhật khối này, không dựng lại cả thread
   if (chat._error && !r) parts.push(`<div class="card err"><h4>Có lỗi xảy ra</h4><p>${esc(chat._error)}</p><div class="btns"><button class="btn pri" data-act="resume">Thử lại</button><button class="btn ghost" data-act="settings">Cài đặt</button></div></div>`);
   th.innerHTML = parts.join('');
-  if (stick) scrollBottom();
+  const _jl = chat.id + ':' + chat.messages.length;
+  if (stick) scrollBottom(); else { if (r || (jumpLen && jumpLen !== _jl && jumpLen.split(':')[0] === chat.id)) jumpNew = true; jumpSync(); }
+  jumpLen = _jl;
   updateComposer();
   } catch (e) { if (th) th.innerHTML = '<div style="padding:18px;color:#b00020;font:13px/1.5 monospace;white-space:pre-wrap">Lỗi hiển thị (gửi ảnh này cho dev):\n' + esc(String((e && e.stack) || (e && e.message) || e)) + '</div>'; }
 }
@@ -428,7 +431,18 @@ function askHTML(a) {
 }
 const sc = $('#scroll');
 const nearBottom = () => sc.scrollHeight - sc.scrollTop - sc.clientHeight < 140;
-const scrollBottom = () => { sc.scrollTop = sc.scrollHeight; };
+const scrollBottom = () => { sc.scrollTop = sc.scrollHeight; jumpSync(); };
+// bản 232 · nâng cấp: nút ↓ khi đang cuộn lên xem tin cũ; có chấm "mới" nếu có nội dung mới trong lúc đó
+let jumpNew = false, jumpLen = '';
+function jumpSync() {
+  const b = document.getElementById('btn-jump'); if (!b) return;
+  const away = !nearBottom() && sc.scrollHeight > sc.clientHeight + 200;
+  if (!away) jumpNew = false;
+  b.style.display = away ? 'flex' : 'none';
+  document.getElementById('jump-new').style.display = away && jumpNew ? '' : 'none';
+}
+sc.addEventListener('scroll', () => jumpSync(), { passive: true });
+document.getElementById('btn-jump').onclick = () => { jumpNew = false; sc.scrollTo ? sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }) : scrollBottom(); setTimeout(jumpSync, 400); };
 let rafPending = false;
 function renderSoon() { if (rafPending) return; rafPending = true; requestAnimationFrame(() => { rafPending = false; render(); syncOverlay(); }); }
 
@@ -450,7 +464,7 @@ function patchLive() {
   CODES.length = _codesBase;   // cắt CODES về mốc tin đã xong, tránh phình và lệch chỉ số
   el.innerHTML = liveHTML(r);
   syncOverlay();
-  if (stick) scrollBottom();
+  if (stick) scrollBottom(); else { jumpNew = true; jumpSync(); }
 }
 let patchPending = false;
 function patchLiveSoon() { if (patchPending || rafPending) return; patchPending = true; requestAnimationFrame(() => { patchPending = false; patchLive(); }); }
@@ -687,7 +701,19 @@ function updateComposer() {
   const cm = ap && ap.provider === 'anthropic' && CLAUDE_MODELS.find(m => m.id === ap.model);
   $('#model-name').textContent = !ap ? 'Thêm mô hình' : cm && !(ap.name || '').trim() ? cm.name : profileName(ap).slice(0, 26);
 }
-inp.addEventListener('input', () => { autosize(); updateComposer(); });
+inp.addEventListener('input', () => { autosize(); updateComposer(); draftSave(); });
+// bản 232 · nâng cấp: GIỮ BẢN NHÁP từng đoạn chat (chuyển chat / thoát app không mất chữ đang gõ)
+let draftChat = undefined, draftT = 0;
+const draftKey = id => 'octo-draft:' + (id || 'new');
+function draftSave() { if (draftChat === undefined) draftChat = chat ? chat.id : null; clearTimeout(draftT); const id = draftChat, v = inp.value; draftT = setTimeout(() => { try { v.trim() ? localStorage.setItem(draftKey(id), v) : localStorage.removeItem(draftKey(id)); } catch (e) {} }, 400); }
+function draftSwitch() {
+  const id = chat ? chat.id : null;
+  if (draftChat === id) return;
+  if (draftChat !== undefined) { clearTimeout(draftT); try { inp.value.trim() ? localStorage.setItem(draftKey(draftChat), inp.value) : localStorage.removeItem(draftKey(draftChat)); } catch (e) {} }
+  draftChat = id;
+  let v = ''; try { v = localStorage.getItem(draftKey(id)) || ''; } catch (e) {}
+  if (v || inp.value) { inp.value = v; autosize(); updateComposer(); }
+}
 inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); $('#btn-send').click(); } });
 $('#thread').addEventListener('keydown', e => { if (e.target.id === 'ask-in' && e.key === 'Enter') { e.preventDefault(); const b = document.querySelector('[data-ask-send]'); if (b) b.click(); } });
 $('#btn-send').onclick = async () => {
@@ -697,7 +723,7 @@ $('#btn-send').onclick = async () => {
     r.run.stop(); toast('Đã dừng');
     return;
   }
-  const t = inp.value; inp.value = ''; autosize(); send(t);
+  const t = inp.value; inp.value = ''; autosize(); clearTimeout(draftT); try { localStorage.removeItem(draftKey(chat ? chat.id : null)); } catch (e) {} send(t);
 };
 $('#btn-mic').onclick = () => { if (!Host.native) return toast('Chỉ có trong app'); Host.call('listen', 'vi-VN'); };
 window.__speech = t => { if (!t) return; inp.value = (inp.value ? inp.value + ' ' : '') + t; autosize(); updateComposer(); if (settings.voice) $('#btn-send').click(); };
@@ -999,12 +1025,45 @@ $('#btn-more').onclick = () => {
   const asGlobalOn = (settings.antiStuckMode || 'llm') !== 'off' && settings.antiStuck !== false;
   const asOn = asGlobalOn && !(chat && chat.asOff);   // hiệu lực cho phiên hiện tại
   dropdown($('#btn-more'), [
+    { icon: MI.eye, label: 'Tìm trong đoạn chat', sub: 'Theo từ khoá, cả tin đã nén', onClick: () => openFind() },
     { icon: MI.folder, label: 'Tệp', sub: 'Duyệt /root, /sdcard', onClick: openFiles },
     { icon: MI.chart, label: 'Kiểm tra', sub: 'Prompt & nén/lưu', onClick: () => $('#btn-inspect').click() },
     { icon: MI.bolt, label: 'Tự chạy mọi lệnh', sub: auto ? 'Đang BẬT — không hỏi lại' : 'Đang tắt — hỏi trước', checked: auto, onClick: () => $('#btn-auto').click() },
     { icon: MI.gear, label: 'Chống kẹt (phiên này)', sub: !asGlobalOn ? 'Đang tắt trong Cài đặt' : asOn ? 'Đang bật' : 'Đã tắt cho phiên này', checked: asOn, onClick: () => { if (!chat) return; chat.asOff = asOn; saveChat(chat); toast(asOn ? 'Chống kẹt: TẮT cho phiên này' : (asGlobalOn ? 'Chống kẹt: BẬT cho phiên này' : 'Đang tắt trong Cài đặt — bật ở Cài đặt trước')); } },
   ]);
 };
+
+/* ───── bản 232 · nâng cấp: TÌM TRONG ĐOẠN CHAT (dùng chung bộ tìm của agent: không dấu, tiền tố, gõ sai) ───── */
+async function openFind(q0) {
+  if (!chat || !chat.messages.length) return toast('Đoạn chat đang trống');
+  const q = q0 != null ? q0 : await uiPrompt('Tìm trong đoạn chat', '', { ok: 'Tìm', placeholder: 'từ khoá, tên file, "cụm từ"…' });
+  if (!q || !String(q).trim()) return;
+  const list = History.list(chat);
+  let pq = History.parseQuery(q), ranked = History.rank(list, pq, {}), note = '';
+  if (!ranked.length && pq.terms.length) {
+    const fx = History.fuzzyFix([list], pq.terms);
+    if (Object.keys(fx).length) { pq = { terms: [...new Set(pq.terms.map(t => fx[t] || t))], phrases: pq.phrases }; ranked = History.rank(list, pq, {}); note = ' · tìm gần đúng: ' + Object.entries(fx).map(([a, b]) => a + '→' + b).join(', '); }
+  }
+  if (!ranked.length) return toast(`Không thấy tin nào khớp "${q}"`);
+  const words = String(q).replace(/"/g, ' ').split(/\s+/).filter(w => w.length > 1).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const mark = t => words.length ? t.replace(new RegExp('(' + words.join('|') + ')', 'gi'), '<mark>$1</mark>') : t;
+  const top = ranked.slice(0, 30);
+  sheet(`<h3>“${esc(q)}” · ${ranked.length} tin${esc(note)}</h3><div class="find-list">${top.map(d => `<button class="find-res" data-s="${chat.messages.indexOf(d.m)}"><small>#${d.n} · ${esc(History.who(d.m))}${d.m.folded ? ' · đã nén' : ''}</small>${mark(esc(History.snippet(d.raw, pq, 200)))}</button>`).join('')}</div>`, v => jumpToMsg(+v));
+}
+function jumpToMsg(idx) {
+  const m = chat && chat.messages[idx]; if (!m) return;
+  const sel = () => { for (let k = idx; k >= Math.max(0, idx - 2); k--) { const el = document.querySelector(`[data-ui="${k}"],[data-mi="${k}"]`); if (el) return el; } return null; };
+  let el = sel(), guard = 0;
+  while (!el && guard++ < 60 && document.querySelector('[data-act="more-old"]')) { oldShown += RENDER_WIN; render(); el = sel(); }
+  if (!el) return toast(m.folded ? `Tin #${History.list(chat).indexOf(m) + 1} đã được nén — mở mục tóm tắt tương ứng để xem nguyên văn` : 'Không mở được tin này');
+  el.scrollIntoView({ block: 'center' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1800); jumpSync();
+}
+/* ───── bản 232 · nâng cấp: báo MẤT MẠNG (agent tự chờ có mạng rồi gửi tiếp) ───── */
+function netSync() { const b = document.getElementById('net-bar'); if (b) b.style.display = navigator.onLine === false ? '' : 'none'; }
+window.addEventListener('offline', () => { netSync(); });
+window.addEventListener('online', () => { const was = document.getElementById('net-bar').style.display !== 'none'; netSync(); if (was) toast('Đã có mạng lại'); });
+netSync();
 
 /* ───── Trình quản lý tệp (chạy trong Linux tích hợp — thấy đúng /root/ext, /root/ff… mà agent dùng) ───── */
 const files = { cwd: '/root', clip: null, vt: '' };
@@ -1206,6 +1265,7 @@ function openInspect() {
   $('#inspect-body').innerHTML = status
     + '<div class="insp-h">🗜 Nén lịch sử (tóm tắt)</div>' + section(compacts, 'Chưa có lần nén nào. Chỉ nén khi prompt gần chạm giới hạn ngữ cảnh — đặt "Giới hạn token prompt" ở Cài đặt để nén sớm hơn.', 'compact')
     + '<div class="insp-h">🔁 Chống kẹt (phát hiện lặp)</div>' + asStatus() + section(stucks, 'Chưa phát hiện lần kẹt/lặp nào. Hệ thống chống kẹt chủ động liên tục so sánh mục tiêu mỗi lượt và băm kết quả để xem có lặp lại hay đọc lại thứ đã biết không; khi nghi kẹt sẽ ghi lại ở đây.', 'stuck')
+    + '<div class="insp-h">📝 Ghi chú công việc (agent tự ghi, giữ qua nén)</div>' + (chat && chat.notes ? `<div class="aud"><div class="ao" style="white-space:pre-wrap">${esc(chat.notes)}</div></div>` : '<div class="aud"><div class="ao">Chưa có ghi chú. Agent dùng công cụ notes để ghi lại phát hiện quan trọng; ghi chú luôn được đưa vào prompt kể cả sau khi nén.</div></div>')
     + `<div class="insp-h">🧠 Trí nhớ lâu dài <span class="insp-note">(tổng ${(settings.memory || []).length} ghi nhớ xuyên phiên)</span></div>` + section(mems, 'Chưa ghi/dùng ghi nhớ lâu dài nào trong phiên này. Agent tự ghi lỗi khi lệnh thất bại và có thể gọi memory_save để nhớ sở thích/sự thật/bài học — xem & xoá trong Cài đặt › Trí nhớ.', 'memory')
     + '<div class="insp-h">🧠 Tự nhớ lại tin cũ</div>' + section(recalls, 'Chưa lần nào (chỉ chạy khi đã có tin bị nén và tìm thấy tin cũ khớp từ khoá đặc trưng). Trong lúc agent làm, app tự tìm các tin cũ liên quan tới yêu cầu của bạn; ngoài ra agent còn tự gọi history_search / history_read khi thiếu thông tin.', 'recall')
     + '<div class="insp-h">💾 Lưu kết quả lớn ra file</div>' + section(offloads, 'Chưa có kết quả lớn nào được lưu ra file.', 'offload')

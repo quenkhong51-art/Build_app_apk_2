@@ -698,7 +698,7 @@ esac`;
   {
     name: 'edit_file', icon: '✏️', approve: true,
     description: 'Sửa file bằng cách thay old_str (phải khớp chính xác và duy nhất) bằng new_str. Dùng replace_all=true để thay mọi chỗ.',
-    input_schema: S({ path: { type: 'string' }, old_str: { type: 'string' }, new_str: { type: 'string' }, replace_all: { type: 'boolean' } }, ['path', 'old_str', 'new_str']),
+    input_schema: S({ path: { type: 'string' }, old_str: { type: 'string' }, new_str: { type: 'string' }, replace_all: { type: 'boolean' }, edits: { type: 'array', description: 'Nhiều chỗ sửa trong CÙNG file, áp dụng lần lượt, tất cả hoặc không: [{old_str, new_str, replace_all}]', items: { type: 'object', properties: { old_str: { type: 'string' }, new_str: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['old_str', 'new_str'] } } }, ['path']),
     label: i => i.path, verb: 'Sửa',
     async run(chat, i) {
       const p = Linux.resolve(chat, i.path);
@@ -706,13 +706,86 @@ esac`;
       if (r.exitCode) return { text: (r.stderr || 'Không đọc được file').trim(), isError: true };
       if (r.truncated) return { text: 'File quá lớn để sửa bằng edit_file (>180KB). Dùng bash (sed/python) thay thế.', isError: true };
       const src = b64decode(r.stdout || '');
-      const count = i.old_str ? src.split(i.old_str).length - 1 : 0;
-      if (!count) return { text: 'Không tìm thấy old_str trong file. Hãy read_file để lấy đúng nội dung (kể cả khoảng trắng).', isError: true };
-      if (count > 1 && !i.replace_all) return { text: `old_str xuất hiện ${count} lần. Thêm ngữ cảnh để duy nhất, hoặc đặt replace_all=true.`, isError: true };
-      const out = i.replace_all ? src.split(i.old_str).join(i.new_str) : src.replace(i.old_str, () => i.new_str);
+      // bản 232 · nâng cấp: nhận nhiều chỗ sửa (edits[]) trong một lần, áp dụng tất cả hoặc không gì cả
+      const list = Array.isArray(i.edits) && i.edits.length ? i.edits : [{ old_str: i.old_str, new_str: i.new_str, replace_all: i.replace_all }];
+      let out = src;
+      for (let k = 0; k < list.length; k++) {
+        const e = list[k] || {}, tag = list.length > 1 ? `Sửa #${k + 1}: ` : '';
+        if (typeof e.old_str !== 'string' || typeof e.new_str !== 'string') return { text: tag + 'Thiếu old_str/new_str.', isError: true };
+        const count = e.old_str ? out.split(e.old_str).length - 1 : 0;
+        if (!count) return { text: tag + 'Không tìm thấy old_str trong file (chưa sửa gì). Hãy read_file để lấy đúng nội dung (kể cả khoảng trắng).', isError: true };
+        if (count > 1 && !e.replace_all) return { text: tag + `old_str xuất hiện ${count} lần (chưa sửa gì). Thêm ngữ cảnh để duy nhất, hoặc đặt replace_all=true.`, isError: true };
+        out = e.replace_all ? out.split(e.old_str).join(e.new_str) : out.replace(e.old_str, () => e.new_str);
+      }
       const w = await Linux.run('base64 -d > "$1"', [p], { owner: chat.id, timeoutSec: 60, stdin: b64encode(out) });
       if (w.exitCode) return { text: (w.stderr || 'Ghi thất bại').trim(), isError: true };
       return { text: `Đã sửa ${p} (${count} chỗ).`, view: { kind: 'diff', path: p, old: i.old_str, new: i.new_str } };
+    },
+  },
+  // ── bản 232 · nâng cấp: công cụ giúp agent làm việc tốt hơn ──
+  {
+    name: 'notes', icon: '📝',
+    description: 'GHI CHÚ CÔNG VIỆC của đoạn chat này (bộ nhớ làm việc): ghi lại điều quan trọng đã phát hiện (đường dẫn, lệnh đúng, giá trị, quyết định, việc còn dở). Ghi chú LUÔN được đưa vào đầu prompt mỗi lượt và KHÔNG mất khi lịch sử bị nén. action: "append" (thêm dòng, mặc định), "write" (thay toàn bộ), "read", "clear". Giữ ngắn gọn, tối đa ~4000 ký tự.',
+    input_schema: S({ action: { type: 'string', enum: ['append', 'write', 'read', 'clear'] }, text: { type: 'string' } }),
+    label: i => (i.action || 'append') + (i.text ? ': ' + clip(i.text, 40) : ''), verb: 'Ghi chú',
+    run(chat, i) {
+      const a = i.action || (i.text ? 'append' : 'read'), cur = String(chat.notes || '');
+      if (a === 'read') return { text: cur ? cur : '(chưa có ghi chú)' };
+      if (a === 'clear') { chat.notes = ''; return { text: 'Đã xoá ghi chú.' }; }
+      const t = String(i.text || '').trim(); if (!t) return { text: 'Thiếu text.', isError: true };
+      let next = a === 'write' ? t : (cur ? cur + '\n' : '') + (/^[-•*]/.test(t) ? t : '- ' + t);
+      let cut = '';
+      if (next.length > 4000) { next = next.slice(next.length - 4000); next = next.slice(next.indexOf('\n') + 1); cut = ' (đã bỏ bớt phần cũ nhất để giữ dưới 4000 ký tự — hãy write lại bản gọn)'; }
+      chat.notes = next;
+      return { text: `Đã lưu ghi chú (${next.length} ký tự)${cut}.` };
+    },
+  },
+  {
+    name: 'think', icon: '💭',
+    description: 'Suy nghĩ thành tiếng trước một bước khó: phân tích kết quả vừa có, so sánh cách làm, kiểm tra giả định, lên bước tiếp theo. Không chạy gì, không đổi gì. Dùng khi kết quả bất ngờ, khi sắp làm việc khó đảo ngược, hoặc khi đã thử 2 cách không được.',
+    input_schema: S({ thought: { type: 'string' } }, ['thought']),
+    label: i => clip(i.thought, 50), verb: 'Suy nghĩ',
+    run: () => ({ text: 'Đã ghi nhận. Làm bước tiếp theo theo suy nghĩ trên.' }),
+  },
+  {
+    name: 'calc', icon: '🧮',
+    description: 'Tính toán CHÍNH XÁC một biểu thức số (đừng tự nhẩm): + - * / % ** ( ), và hàm Math: sqrt, pow, abs, round, floor, ceil, min, max, log, log10, log2, exp, sin, cos, tan, PI, E. Ví dụ "1250000*0.08*3", "round(sqrt(2)*1000)/1000". Có thể truyền nhiều biểu thức, mỗi dòng một biểu thức.',
+    input_schema: S({ expression: { type: 'string' } }, ['expression']),
+    label: i => clip(i.expression, 50), verb: 'Tính',
+    run(chat, i) {
+      const lines = String(i.expression || '').split(/\n|;/).map(x => x.trim()).filter(Boolean).slice(0, 30);
+      if (!lines.length) return { text: 'Thiếu biểu thức.', isError: true };
+      const out = []; let bad = false;
+      for (const ex of lines) {
+        const e = ex.replace(/[,_](?=\d{3}\b)/g, '').replace(/\^/g, '**').replace(/×/g, '*').replace(/÷/g, '/');
+        if (!/^[\d\s+\-*/%().eE]*$/.test(e.replace(/\b(sqrt|pow|abs|round|floor|ceil|min|max|log|log10|log2|exp|sin|cos|tan|PI|E)\b/g, '').replace(/,/g, ''))) { out.push(`${ex} → lỗi: chỉ nhận số, toán tử và hàm Math`); bad = true; continue; }
+        try {
+          const v = Function('M', `"use strict"; const {sqrt,pow,abs,round,floor,ceil,min,max,log,log10,log2,exp,sin,cos,tan,PI,E}=M; return (${e});`)(Math);
+          out.push(`${ex} = ${typeof v === 'number' ? (Number.isInteger(v) ? String(v) : String(+v.toPrecision(12))) : String(v)}`);
+        } catch (x) { out.push(`${ex} → lỗi: ${x.message}`); bad = true; }
+      }
+      return { text: out.join('\n'), isError: bad && out.length === 1 };
+    },
+  },
+  {
+    name: 'find_files', icon: '🔍',
+    description: 'Tìm trong FILE ở Linux tích hợp (chỉ đọc, an toàn): theo nội dung (pattern = chữ hoặc regex, trả về file:dòng:nội dung) và/hoặc theo tên (name = mẫu như "*.py", "config*"). path = thư mục gốc (mặc định thư mục hiện tại). Bỏ qua .git, node_modules. Kết quả tối đa ~200 dòng — dùng thay cho grep/find dài dòng trong bash.',
+    input_schema: S({ pattern: { type: 'string' }, name: { type: 'string' }, path: { type: 'string' }, ignore_case: { type: 'boolean' }, limit: { type: 'number' } }),
+    label: i => [i.pattern && `"${clip(i.pattern, 30)}"`, i.name, i.path].filter(Boolean).join(' · '), verb: 'Tìm file',
+    async run(chat, i) {
+      if (!i.pattern && !i.name) return { text: 'Cần pattern (nội dung) hoặc name (tên file).', isError: true };
+      const p = Linux.resolve(chat, i.path || '.'), lim = Math.max(10, Math.min(+i.limit || 200, 500));
+      const ex = "-path '*/.git' -prune -o -path '*/node_modules' -prune -o -path '/proc' -prune -o -path '/sys' -prune -o";
+      let script;
+      if (i.pattern) script = `cd "$1" 2>/dev/null || { echo "Không có thư mục: $1" >&2; exit 2; }; ` + (i.name
+        ? `find . ${ex} -type f -name "$3" -print0 2>/dev/null | xargs -0 -r grep -nI ${i.ignore_case ? '-i' : ''} -E -- "$2" 2>/dev/null | head -n "$4"`
+        : `grep -rnI ${i.ignore_case ? '-i' : ''} -E --exclude-dir=.git --exclude-dir=node_modules -- "$2" . 2>/dev/null | head -n "$4"`);
+      else script = `cd "$1" 2>/dev/null || { echo "Không có thư mục: $1" >&2; exit 2; }; find . ${ex} -${i.ignore_case ? 'iname' : 'name'} "$3" -print 2>/dev/null | head -n "$4"`;
+      const r = await Linux.run(script, [p, i.pattern || '', i.name || '*', String(lim)], { owner: chat.id, timeoutSec: 60 });
+      if (r.exitCode === 2) return { text: (r.stderr || '').trim(), isError: true };
+      const lines = String(r.stdout || '').split('\n').filter(Boolean).map(l => clip(l, 300));
+      if (!lines.length) return { text: `Không thấy kết quả trong ${p}. Thử bỏ bớt điều kiện, ignore_case=true, hoặc path khác.` };
+      return { text: `${p} — ${lines.length}${lines.length >= lim ? '+' : ''} kết quả:\n` + lines.join('\n') + (lines.length >= lim ? `\n…(đã cắt ở ${lim}; thu hẹp pattern/name/path)` : '') };
     },
   },
   {
@@ -852,6 +925,10 @@ const PARALLEL_SAFE = new Set(['web_search', 'web_fetch', 'read_file', 'list_dir
 
 // Mô tả công cụ bằng TIẾNG ANH — dùng khi promptLang='en' (mô tả gốc trong TOOLS là tiếng Việt).
 const TOOL_DESC_EN = {
+  notes: 'WORKING NOTES for this chat: record what matters (paths, the command that worked, values, decisions, what is left). Notes are ALWAYS put at the top of the prompt and survive history compaction. action: "append" (default), "write" (replace all), "read", "clear". Keep them short (~4000 chars max).',
+  think: 'Think out loud before a hard step: analyse the last result, compare approaches, check assumptions, plan the next step. Runs nothing, changes nothing. Use it after a surprising result, before something hard to undo, or after 2 failed attempts.',
+  calc: 'Compute a numeric expression EXACTLY (do not do mental math): + - * / % ** ( ) and Math functions sqrt, pow, abs, round, floor, ceil, min, max, log, log10, log2, exp, sin, cos, tan, PI, E. One expression per line.',
+  find_files: 'Search FILES in the integrated Linux (read-only): by content (pattern = text or regex, returns file:line:text) and/or by name (name = glob like "*.py"). path = root dir (default current dir). Skips .git and node_modules. Up to ~200 lines — use instead of long grep/find in bash.',
   define_tool: 'Create a NEW reusable tool that runs a Linux (bash) script inside the app. Once created it appears immediately and you (or later chats) can call it directly like a built-in tool — no need to repeat the whole command chain. Use it when an operation will be done many times. name: lowercase a-z0-9_ (must not clash with a built-in tool). params: list of parameters, each {name, type:"string|number|boolean", required, description}; reference them in the script via $ARG_<name>. script: bash, print the result to stdout. Example: name="weather", params=[{name:"city",required:true}], script=`curl -s "wttr.in/$ARG_city?format=3"`. Next time just call weather{city:"Hanoi"}.',
   remove_tool: 'Delete a self-made tool by name.',
   app_src_list: 'List the app\'s own SOURCE files (app.js, agent.js, native.js, index.html, app.css…) to prepare to read/edit. This is the app\'s real (writable) source; after editing call app_reload to apply.',
@@ -1415,10 +1492,16 @@ function systemPrompt(chat, settings) {
     '2. If a result is the same as last time, or a step did not move you forward, CHANGE approach — never run the same command again. After reading what you need, act on it (write/modify/decide); do not keep re-reading.',
     '3. Use the right tool for each step. Do not say you did something — call the tool and use its result.',
     '4. If something fails, read the error and try another way. If you truly need info only the user has (a choice, an account, a code), call ask_user.',
+    '5. UNDERSTAND FIRST: before acting, be clear what the user actually wants as the end result; when the ask is ambiguous and a wrong guess would waste work or be hard to undo, ask ONE short question with ask_user, otherwise pick the sensible default and say which.',
+    '6. LEARN FROM ERRORS: when a tool fails, find the CAUSE in the error text (missing package, wrong path, permission, syntax) and fix that cause; never retry the same failing call unchanged. After 2 failures on one step, use think to list causes and choose a different approach.',
+    '7. VERIFY BEFORE SAYING DONE: check the result against the goal (run it, read the file back, test the output). Report only what you verified, and say plainly what is not done or not verified.',
+    '8. Save key findings with notes as you go (paths, the command that worked, values, decisions), so nothing is lost when old history is compacted.',
     '',
     'TOOLS:',
     `- bash: run commands in a built-in Linux (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, you appear as root). $HOME=${home}, current dir ${chat.cwd || home} (persists in this chat). Install with \`apk add <pkg>\`. Non-interactive (no stdin); for long jobs use \`nohup … >log 2>&1 &\`. Has full phone network (nmap runs unprivileged: use -Pn -sT, not -sS/-O).`,
-    '- read_file / write_file / edit_file / list_dir: work on the Linux files. Use write_file for big content (not huge heredocs).',
+    '- read_file / write_file / edit_file / list_dir: work on the Linux files. Use write_file for big content (not huge heredocs). edit_file takes edits[] to change several places in one call.',
+    '- find_files: search file contents/names (faster and cleaner than long grep/find). calc: exact arithmetic — never do math in your head. think: reason before a hard or irreversible step.',
+    '- notes: your WORKING NOTES for this chat — save key findings (paths, working commands, values, decisions, what is left) as you go; they stay in your prompt even after old history is compacted.',
     lx.storage ? '- Phone storage is at /sdcard (Download, DCIM, Pictures, Movies, Documents).' : '- Phone storage not mounted (user can allow in Settings › Linux).',
     `- android_shell: the phone's Android shell (pm, am, cmd, settings, dumpsys, input, getprop…). ${rs.granted ? 'root=true runs as root (su) with full access to /system, /data and other apps; ask first before risky system changes.' : rs.rooted ? 'Root not granted yet (Settings › Root).' : 'Phone not rooted; root=true unavailable.'}`,
     '- Browser (in-app, user can watch): browser_navigate → browser_read → browser_click/browser_type → browser_read to check. For quick facts prefer web_search / web_fetch. browser_download saves a file (returns its path); browser_upload attaches an image/video/file (on Facebook/Zalo click the Photo button first, upload, then click Post). Tabs: browser_tab (list/new/switch/close, up to 10 tabs) — tab #1 is yours; you can NEVER read/close/switch to a LOCKED 🔒 tab (the user\'s private tab).',
@@ -1442,10 +1525,16 @@ function systemPrompt(chat, settings) {
     '2. Nếu kết quả giống hệt lần trước, hoặc một bước không đưa bạn tiến thêm, hãy ĐỔI cách — đừng chạy lại y hệt lệnh cũ. Đọc xong thứ cần đọc thì HÀNH ĐỘNG (ghi/sửa/quyết định); đừng đọc đi đọc lại.',
     '3. Dùng đúng công cụ cho mỗi bước. Đừng nói là đã làm — hãy gọi công cụ và dùng kết quả của nó.',
     '4. Nếu có lỗi, đọc lỗi rồi thử cách khác. Nếu thật sự cần thông tin chỉ người dùng có (một lựa chọn, tài khoản, mã), hãy gọi ask_user.',
+    '5. HIỂU ĐÚNG TRƯỚC: trước khi làm, xác định rõ người dùng muốn KẾT QUẢ CUỐI là gì; nếu yêu cầu mơ hồ và đoán sai sẽ phí công hoặc khó hoàn tác thì hỏi MỘT câu ngắn bằng ask_user, còn lại chọn cách hợp lý nhất và nói rõ đã chọn gì.',
+    '6. HỌC TỪ LỖI: khi công cụ lỗi, tìm NGUYÊN NHÂN trong nội dung lỗi (thiếu gói, sai đường dẫn, quyền, cú pháp) rồi sửa đúng nguyên nhân đó; không bao giờ chạy lại y nguyên lệnh vừa lỗi. Một bước lỗi 2 lần → dùng think liệt kê nguyên nhân và chọn cách khác.',
+    '7. KIỂM CHỨNG RỒI MỚI BÁO XONG: đối chiếu kết quả với mục tiêu (chạy thử, đọc lại file, kiểm tra đầu ra). Chỉ báo những gì đã kiểm chứng, nói rõ phần nào chưa xong hoặc chưa kiểm được.',
+    '8. Ghi phát hiện quan trọng bằng notes ngay khi có (đường dẫn, lệnh chạy được, giá trị, quyết định) để không mất khi lịch sử cũ bị nén.',
     '',
     'CÔNG CỤ:',
     `- bash: chạy lệnh trong Linux tích hợp (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, bạn là root). $HOME=${home}, thư mục hiện tại ${chat.cwd || home} (giữ qua các lần trong chat này). Cài bằng \`apk add <gói>\`. Không có stdin; việc lâu dùng \`nohup … >log 2>&1 &\`. Có đủ mạng điện thoại (nmap chạy không đặc quyền: dùng -Pn -sT, không -sS/-O).`,
-    '- read_file / write_file / edit_file / list_dir: thao tác file trong Linux. Nội dung lớn dùng write_file (đừng heredoc khổng lồ).',
+    '- read_file / write_file / edit_file / list_dir: thao tác file trong Linux. Nội dung lớn dùng write_file (đừng heredoc khổng lồ). edit_file nhận edits[] để sửa nhiều chỗ trong một lần.',
+    '- find_files: tìm theo nội dung/tên file (gọn hơn grep/find dài). calc: tính toán chính xác — đừng tự nhẩm. think: suy nghĩ trước bước khó hoặc khó đảo ngược.',
+    '- notes: GHI CHÚ CÔNG VIỆC của đoạn chat — ghi lại phát hiện quan trọng (đường dẫn, lệnh đúng, giá trị, quyết định, việc còn dở) ngay khi có; ghi chú luôn nằm trong prompt kể cả khi lịch sử cũ đã nén.',
     lx.storage ? '- Bộ nhớ điện thoại ở /sdcard (Download, DCIM, Pictures, Movies, Documents).' : '- Bộ nhớ điện thoại chưa gắn (người dùng bật ở Cài đặt › Linux).',
     `- android_shell: shell Android của máy (pm, am, cmd, settings, dumpsys, input, getprop…). ${rs.granted ? 'root=true chạy bằng su với toàn quyền /system, /data và app khác; hỏi trước khi thay đổi hệ thống rủi ro.' : rs.rooted ? 'Chưa cấp root (Cài đặt › Root).' : 'Máy chưa root; root=true không dùng được.'}`,
     '- Trình duyệt (trong app, người dùng xem được): browser_navigate → browser_read → browser_click/browser_type → browser_read để kiểm. Tra cứu nhanh thì ưu tiên web_search / web_fetch. browser_download lưu file (trả đường dẫn); browser_upload đính ảnh/video/file (trên Facebook/Zalo bấm nút Ảnh trước, upload, rồi bấm Đăng). Nhiều THẺ: browser_tab (list/new/switch/close, tối đa 10 thẻ) — thẻ #1 là của bạn; TUYỆT ĐỐI không đọc/đóng/chuyển sang thẻ KHOÁ 🔒 (thẻ riêng tư của người dùng).',
@@ -1470,7 +1559,7 @@ function systemPrompt(chat, settings) {
     '',
     'TOOLS:',
     `- bash: run commands in a built-in Linux (Alpine, you are root). $HOME=${home}, cwd ${chat.cwd || home}. Install: apk add <pkg>. No stdin; for long jobs use nohup …>log 2>&1 &.`,
-    '- read_file / write_file / edit_file / list_dir: work on Linux files.',
+    '- read_file / write_file / edit_file / list_dir: work on Linux files. find_files: search files. calc: exact math. notes: working notes kept across compaction.',
     lx.storage ? '- Phone storage at /sdcard (Download, DCIM, Pictures…).' : '- Phone storage not mounted (Settings › Linux).',
     `- android_shell: the phone's Android shell (pm, am, settings, dumpsys, input…). ${rs.granted ? 'root available (su).' : rs.rooted ? 'root not granted yet.' : 'phone not rooted.'}`,
     '- Browser: browser_navigate → browser_read → browser_click/browser_type. For quick facts use web_search / web_fetch. browser_download saves a file, browser_upload attaches one. Tabs: browser_tab (list/new/switch/close, max 10); never touch LOCKED 🔒 tabs.',
@@ -1492,7 +1581,7 @@ function systemPrompt(chat, settings) {
     '',
     'CÔNG CỤ:',
     `- bash: chạy lệnh trong Linux tích hợp (Alpine, bạn là root). $HOME=${home}, thư mục ${chat.cwd || home}. Cài: apk add <gói>. Không stdin; việc lâu dùng nohup …>log 2>&1 &.`,
-    '- read_file / write_file / edit_file / list_dir: thao tác file Linux.',
+    '- read_file / write_file / edit_file / list_dir: thao tác file Linux. find_files: tìm trong file. calc: tính chính xác. notes: ghi chú công việc giữ qua nén.',
     lx.storage ? '- Bộ nhớ máy ở /sdcard (Download, DCIM, Pictures…).' : '- Bộ nhớ máy chưa gắn (Cài đặt › Linux).',
     `- android_shell: shell Android (pm, am, settings, dumpsys, input…). ${rs.granted ? 'có root (su).' : rs.rooted ? 'chưa cấp root.' : 'máy chưa root.'}`,
     '- Trình duyệt: browser_navigate → browser_read → browser_click/browser_type. Tra cứu nhanh: web_search / web_fetch. browser_download tải file, browser_upload đính kèm. Nhiều thẻ: browser_tab (list/new/switch/close, tối đa 10); không đụng thẻ KHOÁ 🔒.',
@@ -1510,6 +1599,7 @@ function systemPrompt(chat, settings) {
       : `\nPRINCIPLES:\n- NO FABRICATION: assert only what you are sure of or have VERIFIED (via tools/memory/history). If unsure, SAY "not sure" and go check — don't guess as if it were fact.\n- SELF-CHECK before finishing: re-verify numbers, paths, and RUN code before reporting done.\n- STAY ON TRACK on long tasks: keep the goal & plan in view (plan_step after each step); for old details use history_search/memory — don't drift or redo finished work.\n- BE AUTONOMOUS: do what you can YOURSELF (use tools, offload subtasks via spawn_agent), don't ask trivial questions; only STOP TO ASK for an IRREVERSIBLE decision or info only the user has.`,
     settings.name ? (vi ? `Tên người dùng: ${settings.name}.` : `User's name: ${settings.name}.`) : '',
     settings.instructions ? (vi ? `Yêu cầu riêng của người dùng: ${settings.instructions}` : `User's custom instructions: ${settings.instructions}`) : '',
+    chat && chat.notes ? `\n${vi ? 'GHI CHÚ CÔNG VIỆC (do bạn ghi bằng notes; giữ nguyên qua nén — cập nhật khi có điều mới, xoá dòng đã lỗi thời):' : 'WORKING NOTES (written by you with notes; kept across compaction — update when something changes, drop stale lines):'}\n${clip(chat.notes, 4000)}` : '',
     chat && chat.plan && chat.plan.steps ? `\n${vi ? 'KẾ HOẠCH ĐANG CÓ (chỉ là bối cảnh: nếu YÊU CẦU MỚI NHẤT của người dùng nói về việc khác thì làm/trả lời yêu cầu đó TRƯỚC; chỉ làm tiếp kế hoạch khi người dùng muốn vậy; đánh dấu xong bằng plan_step, bước đánh số từ 1):' : 'EXISTING PLAN (context only: if the user\'s LATEST REQUEST is about something else, handle THAT first; continue the plan only when the user wants it; mark steps with plan_step, index starts at 1):'}\n${chat.plan.steps.map((s, i) => `${s.done ? '[x]' : '[ ]'} ${i + 1}. ${s.text}${s.note ? ' — ' + s.note : ''}`).join('\n')}` : '',
     chat && ((chat.messages || []).some(m => m.folded) || History.list(chat).length > 120) ? `\n${vi ? 'BỘ NHỚ: các tin cũ của chat này đã nén thành tóm tắt, nhưng mọi tin gốc vẫn được lưu (đánh số #1..). Cần một chi tiết chính xác mà tóm tắt thiếu (một lệnh, output, đường dẫn, IP, số, hay điều người dùng nói) thì gọi history_search rồi history_read — đừng đoán và đừng làm lại việc đã xong chỉ để tìm lại. history_search scope="all" tìm cả các đoạn chat cũ của người dùng. Mẹo tìm: 2–4 từ khoá ngắn, đặc trưng (tên file/lệnh/IP/số), không cần câu đầy đủ; role="user" để tìm điều người dùng đã dặn; errors_only=true để tìm lỗi cũ; output dài thì history_read kèm grep=<từ>.' : 'MEMORY: older messages of this chat were compacted into summaries, but every original message is still stored (numbered #1..). If you need an exact detail the summaries lack (a command, its output, a path, IP, number, or what the user said), call history_search then history_read — never guess and never redo finished work just to recover it. history_search scope="all" also searches the user\'s previous chats. Search tips: 2–4 short, distinctive keywords (file/command/IP/number), not a full sentence; role="user" to find what the user asked for; errors_only=true for past errors; for long output use history_read with grep=<word>.'}` : '',
     chat && chat._recall ? `\n${vi ? 'TIN CŨ LIÊN QUAN (tự nhớ lại từ lịch sử đã nén; history_read from=<#> để xem đủ):' : 'RELATED OLD MESSAGES (auto-recalled from compacted history; history_read from=<#> for full text):'}\n${chat._recall}` : '',
@@ -2404,7 +2494,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       if (this.stopped) return;
       if (step > 0) this.buildRecall();   // nhớ lại cả TRONG lượt: sau mỗi lần nén và theo việc agent đang làm
       const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
-      let res, overflowTries = 0, transientTries = 0;
+      let res, overflowTries = 0, transientTries = 0, offlineWaits = 0;
       for (;;) {
         // ngân sách ký tự ≈ (ngữ cảnh − phần trả lời − system/tools) × ~2.6 ký tự/token × hệ số học được
         const sys = systemPrompt(chat, this.settings);
@@ -2469,10 +2559,23 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
             try { await this.ocrFallback(); } catch (x) {}   // bản 232: tự OCR ảnh của tin người dùng gần nhất (thay công tắc "luôn OCR")
             continue;
           }
-          if (transientError(e) && transientTries < 4) {   // 429 / 5xx / mất mạng → chờ rồi thử lại
+          if (transientError(e) && !e.status && typeof navigator !== 'undefined' && navigator.onLine === false && offlineWaits < 3) {
+            // bản 232 · nâng cấp: MẤT MẠNG hẳn → chờ có mạng lại (tối đa 10 phút) rồi gửi tiếp, KHÔNG tính vào số lần thử
+            offlineWaits++;
+            if (this.h.onRetry) this.h.onRetry('Mất mạng — đang chờ có mạng lại để gửi tiếp…');
+            await new Promise(res => {
+              const t0 = Date.now();
+              const done = () => { clearInterval(iv); try { window.removeEventListener('online', done); } catch (x) {} res(); };
+              const iv = setInterval(() => { if (this.stopped || navigator.onLine !== false || Date.now() - t0 > 600000) done(); }, 1000);
+              try { window.addEventListener('online', done); } catch (x) {}
+            });
+            if (this.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
+            continue;
+          }
+          if (transientError(e) && transientTries < 6) {   // 429 / 5xx / mất mạng → chờ rồi thử lại (bản 232: 6 lần, chờ tối đa 60s, có độ lệch ngẫu nhiên)
             transientTries++;
-            const wait = Math.min(30, 2 ** transientTries) * 1000;
-            if (this.h.onRetry) this.h.onRetry(`${e.status === 429 ? 'Bị giới hạn tốc độ' : e.status ? 'Máy chủ lỗi ' + e.status : 'Mất kết nối'} — thử lại sau ${wait / 1000}s (${transientTries}/4)…`);
+            const wait = Math.round(Math.min(60, 2 ** transientTries) * (0.85 + Math.random() * 0.3) * 1000);
+            if (this.h.onRetry) this.h.onRetry(`${e.status === 429 ? 'Bị giới hạn tốc độ' : e.status ? 'Máy chủ lỗi ' + e.status : 'Mất kết nối'} — thử lại sau ${Math.round(wait / 1000)}s (${transientTries}/6)…`);
             await new Promise(r => setTimeout(r, wait));
             if (this.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
             continue;
@@ -2906,6 +3009,15 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
     let r;
     try { r = await tool.run(chat, call.input || {}); }
     catch (e) { r = { text: 'Lỗi: ' + (e.message || e), isError: true }; }
+    if (r && r.isError) {   // bản 232 · nâng cấp: cùng một lỗi lặp lại → nhắc agent phân tích nguyên nhân và đổi cách, đừng thử y nguyên
+      const k = tool.name + '|' + normTxt(String(r.text || '')).replace(/\d+/g, '#').slice(0, 160);
+      this._errSeen = this._errSeen || new Map(); const n = (this._errSeen.get(k) || 0) + 1; this._errSeen.set(k, n);
+      if (n >= 2) {
+        const vi = (this.settings.promptLang || 'vi') === 'vi';
+        r = Object.assign({}, r, { text: String(r.text || '') + (vi ? `\n\n⚠ Lỗi này đã gặp ${n} lần trong lượt này. Đừng thử lại y nguyên: đọc kỹ nguyên nhân trong lỗi, dùng think để liệt kê nguyên nhân có thể, rồi đổi cách (công cụ khác, lệnh khác, cài gói thiếu, sửa đường dẫn) hoặc hỏi người dùng nếu cần thông tin chỉ họ có.`
+          : `\n\n⚠ This same error has happened ${n} times this turn. Do not retry unchanged: read the cause in the error, use think to list possible causes, then change approach (another tool/command, install the missing package, fix the path) or ask the user if only they have the info.`) });
+      }
+    }
     chat.views = chat.views || {};
     chat.views[call.id] = Object.assign({ isError: !!r.isError, text: clip(r.text, 6000) }, r.view && r.view.kind !== 'image' ? { view: r.view } : {}, r.image ? { image: true } : {});
     this.h.onToolEnd(call.id, r);

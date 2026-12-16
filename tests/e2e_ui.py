@@ -1547,6 +1547,61 @@ with sync_playwright() as p:
     check(gate == [True, True], "TẮT → runTool(screen_tap/screen_shot) bị từ chối ở lớp thực thi")
     pg.evaluate("settings.a11yControl=false; settings.screenCap=false; saveSettings();")
 
+    print("== Nâng cấp: công cụ mới")
+    r = pg.evaluate("""async () => { const T = n => TOOLS.find(t => t.name === n); const c = newChat(); const out = {};
+      out.calc = T('calc').run(c, {expression: '1250000*0.08*3\nround(sqrt(2)*1000)/1000\nalert(1)'}).text;
+      T('notes').run(c, {text: 'cổng 8443 là admin'}); T('notes').run(c, {action: 'append', text: 'dùng python3'});
+      out.notes = c.notes; c.messages.push({role:'user', content:[{type:'text', text:'x'}]});
+      out.sp = systemPrompt(c, settings);
+      out.tools = allTools(settings).map(t => t.name);
+      await Linux.run('mkdir -p ~/up && printf "alpha=1\nbeta=2\ngamma=3\n" > ~/up/conf.txt && printf "def main():\n  pass\n" > ~/up/app.py', [], {});
+      out.multi = (await T('edit_file').run(c, {path: '~/up/conf.txt', edits: [{old_str: 'alpha=1', new_str: 'alpha=10'}, {old_str: 'gamma=3', new_str: 'gamma=30'}]})).text;
+      out.multiBad = (await T('edit_file').run(c, {path: '~/up/conf.txt', edits: [{old_str: 'beta=2', new_str: 'beta=20'}, {old_str: 'KHONG_CO', new_str: 'x'}]}));
+      out.file = (await Linux.run('cat ~/up/conf.txt', [], {})).stdout;
+      out.findC = (await T('find_files').run(c, {pattern: 'gamma', path: '~/up'})).text;
+      out.findN = (await T('find_files').run(c, {name: '*.py', path: '~/up'})).text;
+      return out; }""")
+    check("= 300000" in r["calc"] and "= 1.414" in r["calc"] and "lỗi" in r["calc"], "calc tính chính xác và từ chối biểu thức không phải số")
+    check(r["notes"] == "- cổng 8443 là admin\n- dùng python3" and "GHI CHÚ CÔNG VIỆC" in r["sp"] and "cổng 8443" in r["sp"], "notes lưu ghi chú công việc và luôn đưa vào prompt")
+    check(all(x in r["tools"] for x in ["notes", "think", "calc", "find_files"]), "có đủ công cụ mới notes/think/calc/find_files")
+    check("alpha=10" in r["file"] and "gamma=30" in r["file"] and "beta=2" in r["file"] and "beta=20" not in r["file"], f"edit_file edits[]: sửa nhiều chỗ một lần; lỗi một chỗ thì không sửa gì ({r['file']!r})")
+    check(r["multiBad"]["isError"] and "Sửa #2" in r["multiBad"]["text"], "edit_file edits[] báo đúng chỗ sửa bị lỗi")
+    check("conf.txt:3:gamma=30" in r["findC"] and "app.py" in r["findN"], f"find_files tìm theo nội dung và theo tên ({r['findC'][:120]!r})")
+
+    r = pg.evaluate("""async () => { const c = newChat(); const h = {onToolStart(){},onToolEnd(){},onTool(){},onChange(){},onStream(){},onPrompt(){},onDebug(){},onRetry(){}};
+      const run = new AgentRun(c, settings, h);
+      const a = await run.runTool({id:'e1', name:'read_file', input:{path:'~/khong_co_file_nay_1.txt'}});
+      const b = await run.runTool({id:'e2', name:'read_file', input:{path:'~/khong_co_file_nay_2.txt'}});
+      return [a.is_error, String(a.content).includes('⚠'), b.is_error, String(b.content).includes('đã gặp 2 lần')]; }""")
+    check(r == [True, False, True, True], f"cùng một lỗi lặp lại → nhắc agent tìm nguyên nhân và đổi cách ({r})")
+    sp = pg.evaluate("(() => { const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'x'}]}); return systemPrompt(c, settings); })()")
+    check("HỌC TỪ LỖI" in sp and "KIỂM CHỨNG RỒI MỚI BÁO XONG" in sp, "prompt có cách làm việc mới: hiểu đúng, học từ lỗi, kiểm chứng trước khi báo xong")
+
+    print("== Nâng cấp: giao diện")
+    pg.evaluate("""chat = newChat(); for (let i = 0; i < 60; i++) { chat.messages.push({role:'user', content:[{type:'text', text:'câu hỏi số ' + i + (i == 7 ? ' về bộ lọc nước Kangaroo' : '')}]}); chat.messages.push({role:'assistant', content:[{type:'text', text:'trả lời ' + i + ' ' + 'chữ '.repeat(40)}]}); }
+      saveChat(chat); render(); document.querySelector('#scroll').scrollTop = 0; document.querySelector('#scroll').dispatchEvent(new Event('scroll'));""")
+    pg.wait_for_timeout(200)
+    check(pg.evaluate("getComputedStyle(document.querySelector('#btn-jump')).display") != "none", "cuộn lên xem tin cũ → hiện nút ↓ xuống cuối")
+    pg.evaluate("document.querySelector('#btn-jump').click()"); pg.wait_for_timeout(700)
+    check(pg.evaluate("getComputedStyle(document.querySelector('#btn-jump')).display") == "none", "bấm ↓ → xuống cuối, nút ẩn")
+    pg.evaluate("openFind('loc nuoc kangaro')"); pg.wait_for_timeout(300)
+    check(pg.locator("#sheet .find-res").count() >= 1 and "Kangaroo" in pg.locator("#sheet").inner_text(), "Tìm trong đoạn chat: không dấu + gõ sai vẫn ra đúng tin")
+    pg.evaluate("document.querySelector('#sheet .find-res').click()"); pg.wait_for_timeout(400)
+    check(pg.evaluate("!!document.querySelector('[data-ui=\"14\"].flash, [data-mi=\"14\"].flash')"), "bấm kết quả → nhảy tới đúng tin và làm nổi bật")
+    # bản nháp giữ riêng từng đoạn chat
+    a_id = pg.evaluate("chat.id")
+    pg.fill("#input", "nháp đang gõ dở"); pg.wait_for_timeout(600)
+    pg.evaluate("window.__dA = chat; chat = newChat(); chat.messages.push({role:'user', content:[{type:'text', text:'k'}]}); saveChat(chat); render()")
+    check(pg.input_value("#input") == "", "chuyển sang đoạn chat khác → ô nhập trống")
+    pg.evaluate("chat = window.__dA; render()")
+    check(pg.input_value("#input") == "nháp đang gõ dở", "quay lại → bản nháp còn nguyên")
+    pg.fill("#input", ""); pg.evaluate("document.querySelector('#input').dispatchEvent(new Event('input'))"); pg.wait_for_timeout(500)
+    # mất mạng → thanh báo
+    pg.evaluate("Object.defineProperty(navigator, 'onLine', {configurable: true, get: () => false}); window.dispatchEvent(new Event('offline'))")
+    check(pg.evaluate("getComputedStyle(document.querySelector('#net-bar')).display") != "none", "mất mạng → hiện thanh báo")
+    pg.evaluate("Object.defineProperty(navigator, 'onLine', {configurable: true, get: () => true}); window.dispatchEvent(new Event('online'))")
+    check(pg.evaluate("getComputedStyle(document.querySelector('#net-bar')).display") == "none", "có mạng lại → ẩn thanh báo")
+
     browser.close()
 
 real = [e for e in errors if "Failed to load resource" not in e]
