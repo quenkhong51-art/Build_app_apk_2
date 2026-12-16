@@ -1682,7 +1682,11 @@ with sync_playwright() as p:
     pg.evaluate("document.querySelector('#f-sort').click()"); pg.wait_for_timeout(800)
     check(pg.evaluate("settings.fsSort") == "name" and "Tên" in pg.inner_text("#f-sort"), "nút ⇅ đổi sang xếp theo tên")
     pg.evaluate("settings.fsSort = 'size'")
-    pg.evaluate("window.__uc = uiConfirm; uiConfirm = async () => true; fsTidyWork()"); pg.wait_for_timeout(1500)
+    pg.evaluate("window.__uc = uiConfirm; uiConfirm = async () => true; window.__tidy = 'run'; fsTidyWork().then(() => { window.__tidy = 'ok'; }, e => { window.__tidy = 'err ' + e; }); 0")
+    for _ in range(60):
+        if pg.evaluate("window.__tidy") != "run": break
+        pg.wait_for_timeout(500)
+    print("    gom tệp:", pg.evaluate("window.__tidy"))
     pg.evaluate("uiConfirm = window.__uc")
     r = [os.path.isdir(os.path.join(HOME, "work", "fs_big_job")), not os.path.exists(os.path.join(HOME, "fs_big_job")), os.path.isfile(os.path.join(HOME, "apps", "android-sdk", "platform.bin")), os.path.islink(os.path.join(HOME, "android-sdk"))]
     check(r == [True, True, True, True], f"gom tệp làm việc vào work, công cụ trong apps giữ nguyên ({r})")
