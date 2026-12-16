@@ -1162,8 +1162,11 @@ function findMarkCur() {
   // tô theo thứ tự xuất hiện trên trang
   const all = []; areas.forEach(a => all.push(...findMarkIn(a, FIND.terms)));
   all.sort((x, y) => (x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
-  FIND.marks = all;
-  return all.length;
+  // dòng tiêu đề thu gọn của công cụ ĐANG MỞ bị cắt "…" → chữ ở đó có thể không thấy; thân dòng đã hiện đủ nên bỏ chỗ ở tiêu đề
+  const keep = all.filter(m => { const h = m.closest('.trh'), tr = h && h.closest('.tr'); return !(tr && tr.classList.contains('open') && tr.querySelector('.trb mark.find-hit')); });
+  all.filter(m => !keep.includes(m)).forEach(m => m.replaceWith(...m.childNodes));
+  FIND.marks = keep;
+  return keep.length;
 }
 /** dir 0 = mở tin hiện tại; ±1 = chỗ khớp kế tiếp / trước (hết chỗ trong tin thì sang tin kế tiếp; tin không hiện được chữ thì bỏ qua) */
 function findGo(dir) {
@@ -1188,10 +1191,19 @@ function findShow() {
     mk.classList.add('cur');
     const go = () => {
       if (!mk.isConnected) return;
+      // 1) cuộn mọi khung con có thanh cuộn riêng (khối lệnh, đầu ra, code: cao tối đa 360px) để chữ nằm giữa khung đó
+      for (let p = mk.parentElement; p && p.id !== 'scroll'; p = p.parentElement) {
+        const cs = getComputedStyle(p);
+        if (p.scrollHeight > p.clientHeight + 4 && /auto|scroll/.test(cs.overflowY)) { const r = mk.getBoundingClientRect(), pr = p.getBoundingClientRect(); p.scrollTop += (r.top - pr.top) - (p.clientHeight / 2 - r.height / 2); }
+        if (p.scrollWidth > p.clientWidth + 4 && /auto|scroll/.test(cs.overflowX)) { const r = mk.getBoundingClientRect(), pr = p.getBoundingClientRect(); p.scrollLeft += (r.left - pr.left) - (p.clientWidth / 2 - r.width / 2); }
+      }
+      // 2) cuộn khung chat để chữ nằm giữa phần NHÌN THẤY (trên thanh tìm và ô nhập, dưới đầu trang)
       const sc = document.getElementById('scroll');
-      if (sc) { const r = mk.getBoundingClientRect(), s = sc.getBoundingClientRect(); sc.scrollTop += (r.top - s.top) - (sc.clientHeight / 2 - r.height / 2); }
-      else mk.scrollIntoView({ block: 'center' });
-      for (let p = mk.parentElement; p && p.id !== 'scroll'; p = p.parentElement) if (p.scrollWidth > p.clientWidth + 4 && /auto|scroll/.test(getComputedStyle(p).overflowX)) { const r = mk.getBoundingClientRect(), pr = p.getBoundingClientRect(); p.scrollLeft += (r.left - pr.left) - p.clientWidth / 3; }
+      if (!sc) return mk.scrollIntoView({ block: 'center' });
+      const s = sc.getBoundingClientRect(), bar = document.getElementById('find-bar');
+      const bottom = Math.min(s.bottom, bar ? bar.getBoundingClientRect().top : s.bottom), top = s.top;
+      const r = mk.getBoundingClientRect();
+      sc.scrollTop += (r.top + r.height / 2) - (top + (bottom - top) / 2);
     };
     go(); requestAnimationFrame(go); setTimeout(go, 120);   // chờ trang dựng xong rồi cuộn lại cho đúng chữ
   }

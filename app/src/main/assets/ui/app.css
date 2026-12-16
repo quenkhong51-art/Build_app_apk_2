@@ -463,8 +463,8 @@ img.zoomable{cursor:zoom-in}
 .sf-days{display:flex;flex-wrap:wrap;gap:6px}
 .sf-days label{display:flex;align-items:center;gap:3px;font-size:13px}
 /* bản 232 · tìm trong chat: chữ khớp + thanh ↑/↓ */
-mark.find-hit{background:rgba(217,119,87,.30);color:inherit;border-radius:3px;padding:0 1px}
-mark.find-hit.cur{background:#D97757;color:#fff;box-shadow:0 0 0 2px rgba(217,119,87,.35)}
+mark.find-hit{background:#FFE36E !important;color:#1a1918 !important;border-radius:3px;padding:0 1px;-webkit-text-fill-color:#1a1918}
+mark.find-hit.cur{background:#FF7A1A !important;color:#fff !important;-webkit-text-fill-color:#fff;outline:2px solid #FF7A1A;box-shadow:0 0 0 4px rgba(255,122,26,.35),0 0 10px 2px rgba(255,227,110,.9)}
 #find-bar{position:absolute;top:-50px;left:12px;right:64px;z-index:6;height:38px;display:flex;align-items:center;gap:4px;padding:0 4px 0 12px;border-radius:19px;border:1px solid var(--line);background:var(--surface);color:var(--text);box-shadow:0 2px 10px rgba(0,0,0,.18);font-size:12.5px}
 #find-bar .fb-q{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 #find-bar .fb-n{color:var(--muted);white-space:nowrap;margin-right:2px}

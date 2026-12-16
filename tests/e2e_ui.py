@@ -1645,6 +1645,36 @@ with sync_playwright() as p:
     r = pg.evaluate("(() => { const m = document.querySelector('mark.find-hit.cur'), sc = document.querySelector('#scroll'); return m ? Math.round(m.getBoundingClientRect().top + sc.scrollTop) : null; })()")
     check(r == seen[-1][1], f"nút ↑ quay lại đúng chỗ khớp trước ({r} vs {seen[-1][1]})")
     pg.evaluate("findClear(); FIND = null; findBarSync()")
+    # chữ khớp nằm trong khối lệnh nền tối (bash, đầu ra dài) → phải tô nền rõ và cuộn khung lệnh tới đúng chữ
+    pg.evaluate(r"""(() => { chat = newChat(); chat.views = {};
+      const cmd = 'cd /tmp/il2cppdump && curl -sL -o Il2CppDumper-net7-v6.7.46.zip "https://example.com/v6.7.46/Il2CppDumper-net7-v6.7.46.zip" 2>&1 | tail -n 3; ls -lh *.zip';
+      const out = Array.from({length: 60}, (_, i) => '  0      0    0     0    0     0  ' + i).join('\n') + '\nIl2CppDumper-net7-v6.7.46.zip  3.1M';
+      for (let i = 0; i < 6; i++) {
+        const id = 'tz' + i;
+        chat.messages.push({role:'user', content:[{type:'text', text:'bước ' + i}]});
+        chat.messages.push({role:'assistant', content:[{type:'text', text:'Bản dumper cần .NET 7'}, {type:'tool_use', id, name:'bash', input:{command: i === 3 ? cmd : 'echo ' + i}}]});
+        chat.messages.push({role:'user', content:[{type:'tool_result', tool_use_id: id, content: i === 3 ? out : 'ok'}]});
+        chat.views[id] = { isError: false, text: i === 3 ? out : 'ok', view: {kind:'term', cwd:'/tmp/il2cppdump', cmd: i === 3 ? cmd : 'echo ' + i, out: i === 3 ? out : 'ok'} };
+      }
+      saveChat(chat); render(); })()""")
+    pg.evaluate("openFind('Zip')"); pg.wait_for_timeout(400)
+    pg.evaluate("document.querySelector('#sheet .find-res').click()"); pg.wait_for_timeout(500)
+    got = []
+    for k in range(4):
+        r = pg.evaluate("""(() => { const m = document.querySelector('mark.find-hit.cur'); if (!m) return null;
+          const sc = document.querySelector('#scroll'), bar = document.querySelector('#find-bar'), t = m.closest('.term');
+          const r = m.getBoundingClientRect(), s = sc.getBoundingClientRect(), b = bar.getBoundingClientRect();
+          const inView = r.top >= s.top - 2 && r.bottom <= b.top + 2;
+          const inTerm = !t || (() => { const tr = t.getBoundingClientRect(); return r.top >= tr.top - 2 && r.bottom <= tr.bottom + 2; })();
+          const others = [...document.querySelectorAll('mark.find-hit:not(.cur)')].map(x => getComputedStyle(x).backgroundColor);
+          return [m.textContent, !!t, inView, inTerm, getComputedStyle(m).backgroundColor, others[0] || null]; })()""")
+        got.append(r)
+        pg.evaluate("document.querySelector('#find-bar [data-f=\"next\"]').click()"); pg.wait_for_timeout(350)
+    inTerm = [x for x in got if x and x[1]]
+    ok = bool(inTerm) and all(x[0].lower() == 'zip' and x[2] and x[3] and x[4] == 'rgb(255, 122, 26)' for x in got if x) and any(x[5] == 'rgb(255, 227, 110)' for x in got if x)
+    check(ok, f"chữ khớp trong khối lệnh nền tối: tô nền rõ (chỗ đang chọn cam, chỗ khác vàng), khung lệnh tự cuộn tới chữ, không bị thanh tìm che ({got})")
+    pg.screenshot(path=os.path.join(SHOTS, "find_in_term.png"))
+    pg.evaluate("findClear(); FIND = null; findBarSync()")
     # bản nháp giữ riêng từng đoạn chat
     a_id = pg.evaluate("chat.id")
     pg.fill("#input", "nháp đang gõ dở"); pg.wait_for_timeout(600)
