@@ -1689,7 +1689,7 @@ with sync_playwright() as p:
         if pg.evaluate("window.__tidy") != "run": break
         pg.wait_for_timeout(500)
     print("    gom tệp:", pg.evaluate("window.__tidy"), flush=True)
-    pg.evaluate("uiConfirm = window.__uc"); print("    gom tệp: đã trả uiConfirm", flush=True)
+    pg.evaluate("uiConfirm = window.__uc; 0"); print("    gom tệp: đã trả uiConfirm", flush=True)
     r = [os.path.isdir(os.path.join(HOME, "work", "fs_big_job")), not os.path.exists(os.path.join(HOME, "fs_big_job")), os.path.isfile(os.path.join(HOME, "apps", "android-sdk", "platform.bin")), os.path.islink(os.path.join(HOME, "android-sdk"))]
     check(r == [True, True, True, True], f"gom tệp làm việc vào work, công cụ trong apps giữ nguyên ({r})")
     sp = pg.evaluate("(() => { const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'x'}]}); return systemPrompt(c, settings); })()")
