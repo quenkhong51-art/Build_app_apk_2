@@ -996,7 +996,7 @@ esac`;
   },
   {
     name: 'think', icon: '💭',
-    description: 'Suy nghĩ thành tiếng trước một bước khó: phân tích kết quả vừa có, so sánh cách làm, kiểm tra giả định, lên bước tiếp theo. Không chạy gì, không đổi gì. Dùng khi kết quả bất ngờ, khi sắp làm việc khó đảo ngược, hoặc khi đã thử 2 cách không được.',
+    description: 'Suy nghĩ thành tiếng cho MỘT bước khó: phân tích kết quả vừa có, so sánh cách làm, kiểm tra giả định. Không chạy gì, không đổi gì. KHÔNG phải kế hoạch: việc nhiều bước vẫn bắt đầu bằng plan_write. Dùng khi kết quả bất ngờ, khi sắp làm việc khó đảo ngược, hoặc khi đã thử 2 cách không được.',
     input_schema: S({ thought: { type: 'string' } }, ['thought']),
     label: i => clip(i.thought, 50), verb: 'Suy nghĩ',
     run: () => ({ text: 'Đã ghi nhận. Làm bước tiếp theo theo suy nghĩ trên.' }),
@@ -1175,6 +1175,7 @@ const TOOL = Object.fromEntries(TOOLS.map(t => [t.name, t]));
 const BUILTIN_NAMES = new Set(TOOLS.map(t => t.name));
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{1,39}$/;
 // Các tool CHỈ-ĐỌC, không cần duyệt, không đổi trạng thái dùng chung (cwd/plan/settings/trình duyệt) → an toàn chạy song song.
+const PLAN_FREE = new Set(['plan_write', 'plan_step', 'think', 'notes', 'calc', 'ask_user']);   // không tính là "bước làm việc" khi nhắc lập kế hoạch
 const PARALLEL_SAFE = new Set(['web_search', 'web_fetch', 'read_file', 'list_dir', 'view_image', 'history_search', 'history_read', 'memory_search']);
 
 // Mô tả công cụ bằng TIẾNG ANH — dùng khi promptLang='en' (mô tả gốc trong TOOLS là tiếng Việt).
@@ -1185,7 +1186,7 @@ const TOOL_DESC_EN = {
   schedule: 'SCHEDULE work for yourself later. action="create": kind "once" (at="YYYY-MM-DD HH:MM" device time, or in_minutes), "interval" (every every_min minutes), "daily" (at time="HH:MM"; days=[1..7], 1=Mon … 7=Sun, for some days only). At that time the app sends the prompt into THIS chat (target="chat", default — you see its history) or a NEW chat (target="new") and runs the agent. Write a complete, self-contained prompt. action="list" shows schedules, "update" edits by id (send only fields to change; enabled=false pauses), "delete" removes by id. Only create schedules when the user asks. If the app is fully closed, Android still shows a notification on time; tapping it runs the task (repeats at least every 15 min while closed).',
   chart: 'Draw a CHART or DIAGRAM shown right in the chat. type="bar", "line", "pie": labels, series=[{name, data:[numbers…]}] (bar/line can have several series; pie uses the first). type="flow" (flowchart/process): nodes=[{id,label}], edges=[{from,to,label?}], direction "TB" (default) or "LR". type="svg": svg = plain SVG you write (shown as an image, no scripts run). Optional title, unit. Use only real data; after drawing, still say briefly what it shows.',
   notes: 'WORKING NOTES for this chat: record what matters (paths, the command that worked, values, decisions, what is left). Notes are ALWAYS put at the top of the prompt and survive history compaction. action: "append" (default), "write" (replace all), "read", "clear". Keep them short (~4000 chars max).',
-  think: 'Think out loud before a hard step: analyse the last result, compare approaches, check assumptions, plan the next step. Runs nothing, changes nothing. Use it after a surprising result, before something hard to undo, or after 2 failed attempts.',
+  think: 'Think out loud about ONE hard step: analyse the last result, compare approaches, check assumptions. Runs nothing, changes nothing. NOT a plan: a multi-step task still starts with plan_write. Use it after a surprising result, before something hard to undo, or after 2 failed attempts.',
   calc: 'Compute a numeric expression EXACTLY (do not do mental math): + - * / % ** ( ) and Math functions sqrt, pow, abs, round, floor, ceil, min, max, log, log10, log2, exp, sin, cos, tan, PI, E. One expression per line.',
   find_files: 'Search FILES in the integrated Linux (read-only): by content (pattern = text or regex, returns file:line:text) and/or by name (name = glob like "*.py"). path = root dir (default current dir). Skips .git and node_modules. Up to ~200 lines — use instead of long grep/find in bash.',
   define_tool: 'Create a NEW reusable tool that runs a Linux (bash) script inside the app. Once created it appears immediately and you (or later chats) can call it directly like a built-in tool — no need to repeat the whole command chain. Use it when an operation will be done many times. name: lowercase a-z0-9_ (must not clash with a built-in tool). params: list of parameters, each {name, type:"string|number|boolean", required, description}; reference them in the script via $ARG_<name>. script: bash, print the result to stdout. Example: name="weather", params=[{name:"city",required:true}], script=`curl -s "wttr.in/$ARG_city?format=3"`. Next time just call weather{city:"Hanoi"}.',
@@ -1747,16 +1748,16 @@ function systemPrompt(chat, settings) {
     'SCOPE: match effort to the request. Answer a simple question — including "what is in this attached image" — directly in ONE turn: no plan, no installing, no browser, no screenshots. An image the user ATTACHED in chat is already visible to you, so just look and answer; never render or screenshot to "see" it, and if you truly cannot see it, say so plainly instead of guessing.',
     '',
     'HOW TO WORK:',
-    '1. PLAN FIRST: for a real multi-step task, your VERY FIRST action MUST be to call plan_write with a short numbered list of steps. Do not start running other tools before the plan exists. Work the steps IN ORDER, and the MOMENT you finish a step call plan_step(index, done=true) for THAT step before moving to the next — do not batch them, do not skip, do not jump ahead. The user watches this checklist to see progress, so keep it in sync with what you actually did.',
+    '1. PLAN FIRST: for a real multi-step task, your VERY FIRST action MUST be to call plan_write with a short numbered list of steps. Do not start running other tools (not even think, notes or find_files) before the plan exists; think/notes never replace the plan. Work the steps IN ORDER, and the MOMENT you finish a step call plan_step(index, done=true) for THAT step before moving to the next — do not batch them, do not skip, do not jump ahead. The user watches this checklist to see progress, so keep it in sync with what you actually did.',
     '2. If a result is the same as last time, or a step did not move you forward, CHANGE approach — never run the same command again. After reading what you need, act on it (write/modify/decide); do not keep re-reading.',
     '3. Use the right tool for each step. Do not say you did something — call the tool and use its result.',
     '4. If something fails, read the error and try another way. If you truly need info only the user has (a choice, an account, a code), call ask_user.',
-    '5. Be clear on the end result the user wants first (ask ONE short question only if a wrong guess is costly). On an error, fix its CAUSE; never rerun a failing call unchanged. Verify the result against the goal before saying done. Save key findings with notes.',
+    '5. Read the request for the end result the user wants, and put it in the plan of rule 1 (ask ONE short question only if a wrong guess is costly). On an error, fix its CAUSE; never rerun a failing call unchanged. Verify the result against the goal before saying done. Save key findings with notes.',
     '',
     'TOOLS:',
     `- bash: run commands in a built-in Linux (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, you appear as root). $HOME=${home}, current dir ${chat.cwd || home} (persists in this chat). Install with \`apk add <pkg>\`. Non-interactive (no stdin); for long jobs use \`nohup … >log 2>&1 &\`. Has full phone network (nmap runs unprivileged: use -Pn -sT, not -sS/-O).`,
     '- read_file / write_file / edit_file / list_dir: work on the Linux files. Use write_file for big content (not huge heredocs).',
-    '- find_files: search files. calc: exact math. think: reason before a hard step. notes: working notes kept in your prompt across compaction.',
+    '- find_files: search files. calc: exact math. think: reason about ONE hard step (never instead of plan_write). notes: working notes kept in your prompt across compaction.',
     '- bg_run: long command in the background, you are told when it ends. schedule: run work later / on repeat. chart: draw a chart or diagram in the chat.',
     lx.storage ? '- Phone storage is at /sdcard (Download, DCIM, Pictures, Movies, Documents).' : '- Phone storage not mounted (user can allow in Settings › Linux).',
     `- android_shell: the phone's Android shell (pm, am, cmd, settings, dumpsys, input, getprop…). ${rs.granted ? 'root=true runs as root (su) with full access to /system, /data and other apps; ask first before risky system changes.' : rs.rooted ? 'Root not granted yet (Settings › Root).' : 'Phone not rooted; root=true unavailable.'}`,
@@ -1777,16 +1778,16 @@ function systemPrompt(chat, settings) {
     'PHẠM VI: cân sức với yêu cầu. Câu hỏi đơn giản — kể cả "ảnh này có gì" với ảnh đã đính kèm — trả lời THẲNG trong MỘT lượt: không kế hoạch, không cài đặt, không trình duyệt, không chụp màn hình. Ảnh người dùng ĐÍNH KÈM trong chat là bạn ĐÃ nhìn thấy, nên cứ xem và trả lời; đừng render hay chụp màn hình để "thấy" nó, và nếu thật sự không thấy thì nói thẳng chứ đừng đoán.',
     '',
     'CÁCH LÀM VIỆC:',
-    '1. LẬP KẾ HOẠCH TRƯỚC: với việc thật sự nhiều bước, hành động ĐẦU TIÊN phải là gọi plan_write với danh sách bước ngắn đánh số. Đừng chạy công cụ khác trước khi có kế hoạch. Làm theo ĐÚNG THỨ TỰ, và NGAY khi xong một bước thì gọi plan_step(index, done=true) cho bước đó rồi mới sang bước sau — đừng gộp, đừng bỏ, đừng nhảy cóc. Người dùng nhìn checklist này để theo tiến độ, nên giữ nó khớp với việc bạn thực sự đã làm.',
+    '1. LẬP KẾ HOẠCH TRƯỚC: với việc thật sự nhiều bước, hành động ĐẦU TIÊN phải là gọi plan_write với danh sách bước ngắn đánh số. Đừng chạy công cụ khác (kể cả think, notes, find_files) trước khi có kế hoạch; think/notes KHÔNG thay cho kế hoạch. Làm theo ĐÚNG THỨ TỰ, và NGAY khi xong một bước thì gọi plan_step(index, done=true) cho bước đó rồi mới sang bước sau — đừng gộp, đừng bỏ, đừng nhảy cóc. Người dùng nhìn checklist này để theo tiến độ, nên giữ nó khớp với việc bạn thực sự đã làm.',
     '2. Nếu kết quả giống hệt lần trước, hoặc một bước không đưa bạn tiến thêm, hãy ĐỔI cách — đừng chạy lại y hệt lệnh cũ. Đọc xong thứ cần đọc thì HÀNH ĐỘNG (ghi/sửa/quyết định); đừng đọc đi đọc lại.',
     '3. Dùng đúng công cụ cho mỗi bước. Đừng nói là đã làm — hãy gọi công cụ và dùng kết quả của nó.',
     '4. Nếu có lỗi, đọc lỗi rồi thử cách khác. Nếu thật sự cần thông tin chỉ người dùng có (một lựa chọn, tài khoản, mã), hãy gọi ask_user.',
-    '5. Hiểu rõ KẾT QUẢ CUỐI người dùng muốn trước khi làm (chỉ hỏi MỘT câu ngắn nếu đoán sai sẽ tốn kém). Gặp lỗi → sửa đúng NGUYÊN NHÂN, không chạy lại y nguyên lệnh vừa lỗi. Kiểm chứng kết quả với mục tiêu rồi mới báo xong. Ghi phát hiện quan trọng bằng notes.',
+    '5. Đọc kỹ yêu cầu để biết KẾT QUẢ CUỐI người dùng muốn và đưa nó vào kế hoạch ở mục 1 (chỉ hỏi MỘT câu ngắn nếu đoán sai sẽ tốn kém). Gặp lỗi → sửa đúng NGUYÊN NHÂN, không chạy lại y nguyên lệnh vừa lỗi. Kiểm chứng kết quả với mục tiêu rồi mới báo xong. Ghi phát hiện quan trọng bằng notes.',
     '',
     'CÔNG CỤ:',
     `- bash: chạy lệnh trong Linux tích hợp (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, bạn là root). $HOME=${home}, thư mục hiện tại ${chat.cwd || home} (giữ qua các lần trong chat này). Cài bằng \`apk add <gói>\`. Không có stdin; việc lâu dùng \`nohup … >log 2>&1 &\`. Có đủ mạng điện thoại (nmap chạy không đặc quyền: dùng -Pn -sT, không -sS/-O).`,
     '- read_file / write_file / edit_file / list_dir: thao tác file trong Linux. Nội dung lớn dùng write_file (đừng heredoc khổng lồ).',
-    '- find_files: tìm trong file. calc: tính chính xác, đừng nhẩm. think: suy nghĩ trước bước khó. notes: ghi chú công việc, luôn nằm trong prompt kể cả sau khi nén.',
+    '- find_files: tìm trong file. calc: tính chính xác, đừng nhẩm. think: suy nghĩ cho MỘT bước khó (không thay plan_write). notes: ghi chú công việc, luôn nằm trong prompt kể cả sau khi nén.',
     '- bg_run: lệnh lâu chạy nền, tự được báo khi xong. schedule: hẹn giờ làm việc sau/lặp lại. chart: vẽ biểu đồ, sơ đồ ngay trong chat.',
     lx.storage ? '- Bộ nhớ điện thoại ở /sdcard (Download, DCIM, Pictures, Movies, Documents).' : '- Bộ nhớ điện thoại chưa gắn (người dùng bật ở Cài đặt › Linux).',
     `- android_shell: shell Android của máy (pm, am, cmd, settings, dumpsys, input, getprop…). ${rs.granted ? 'root=true chạy bằng su với toàn quyền /system, /data và app khác; hỏi trước khi thay đổi hệ thống rủi ro.' : rs.rooted ? 'Chưa cấp root (Cài đặt › Root).' : 'Máy chưa root; root=true không dùng được.'}`,
@@ -2881,6 +2882,20 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
           i = j;
         } else { results[i] = await this.runTool(calls[i]); i++; }
       }
+      // bản 232 · LẬP KẾ HOẠCH TRƯỚC: đã làm ≥3 bước thật trong lượt mà chưa có kế hoạch → nhắc 1 lần gọi plan_write
+      try {
+        for (const c of calls) { if (c.name === 'plan_write') this._planned = true; else if (!PLAN_FREE.has(c.name)) this._workCalls = (this._workCalls || 0) + 1; }
+        const openPlan = chat.plan && chat.plan.steps && chat.plan.steps.some(s => !s.done);
+        if (!this._planned && !this._planNudged && !openPlan && (this._workCalls || 0) >= 3 && results.length) {
+          this._planNudged = true;
+          const vi = (this.settings.promptLang || 'vi') === 'vi';
+          const hint = vi ? '\n\n📋 Việc này đã cần nhiều bước mà CHƯA có kế hoạch. Nếu còn từ 2 bước trở lên, hãy gọi plan_write NGAY (ghi cả các bước đã làm, đánh dấu xong bằng plan_step) rồi làm tiếp theo thứ tự.'
+            : '\n\n📋 This task already took several steps and there is NO plan yet. If 2 or more steps remain, call plan_write NOW (include the steps already done and tick them with plan_step), then continue in order.';
+          const last = results[results.length - 1];
+          if (typeof last.content === 'string') last.content += hint; else if (Array.isArray(last.content)) last.content.push({ type: 'text', text: hint.trim() });
+          if (this.h.onDebug) this.h.onDebug('plan', '📋 Nhắc lập kế hoạch', `${this._workCalls} bước chưa có kế hoạch`, '');
+        }
+      } catch (e) {}
       chat.messages.push({ role: 'user', content: results, ts: Date.now() });   // lưu kết quả TRƯỚC để cơ chế mới chèn tin nhắc đúng thứ tự
       // TỰ GHI NHỚ LỖI (xuyên phiên): lệnh thực thi/ghi file thất bại → lưu bài học để phiên sau không lặp (khử trùng trong memSave).
       if (this.settings.memoryOff !== true) for (let k = 0; k < calls.length; k++) {
