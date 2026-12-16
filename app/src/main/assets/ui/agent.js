@@ -61,6 +61,130 @@ const Linux = {
   cancelOwner(owner) { for (const [id, r] of this.running) if (r.owner === owner) r.cancel(); },
 };
 
+/* ───── bản 232 · LỆNH CHẠY NỀN: lệnh lâu chạy riêng, agent làm việc khác, TỰ ĐƯỢC BÁO khi xong ───── */
+const cut1 = (s, n) => { s = String(s == null ? '' : s); return s.length <= n ? s : s.slice(0, n - 1) + '…'; };   // cắt gọn cho nhãn/tên
+const fmtDur = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + ' giây' : s < 3600 ? Math.floor(s / 60) + ' phút ' + (s % 60) + ' giây' : Math.floor(s / 3600) + ' giờ ' + Math.floor((s % 3600) / 60) + ' phút'; };
+const BG = {
+  jobs: new Map(), seq: 0,
+  onDone: null, onChange: null,   // app.js gắn: báo agent/người dùng khi xong, vẽ lại giao diện
+  dir() { return String(Linux.home || '/root').replace(/\/$/, '') + '/.octo-bg'; },
+  list(chatId) { return [...this.jobs.values()].filter(j => !chatId || j.chatId === chatId); },
+  running() { let n = 0; for (const j of this.jobs.values()) if (j.status === 'running') n++; return n; },
+  snap(j) { return { id: j.id, name: j.name, cmd: cut1(j.cmd, 300), status: j.status, code: j.code, start: j.start, end: j.end || 0, log: j.log, timeoutMin: j.timeoutMin }; },
+  statusTxt(j) {
+    const d = fmtDur((j.end || Date.now()) - j.start);
+    if (j.status === 'running') return `đang chạy (${d})`;
+    if (j.status === 'done') return `đã xong (exit 0) sau ${d}`;
+    if (j.status === 'failed') return `bị lỗi (exit ${j.code == null ? '?' : j.code}) sau ${d}${j.err ? ' — ' + clip(j.err, 200) : ''}`;
+    if (j.status === 'timeout') return `bị dừng vì quá giới hạn ${j.timeoutMin} phút`;
+    if (j.status === 'stopped') return `đã bị dừng sau ${d}`;
+    if (j.status === 'lost') return 'không còn chạy (app đã khởi động lại khi lệnh đang chạy)';
+    return j.status;
+  },
+  async tail(j, n) {
+    try { const r = await Linux.run('tail -n "$2" -- "$1" 2>/dev/null', [j.log, String(n || 30)], { owner: 'bg-tail', timeoutSec: 20 }); return String(r.stdout || '').replace(/\n$/, ''); }
+    catch (e) { return ''; }
+  },
+  save(j) {
+    const c = this.chatOf ? this.chatOf(j.chatId) : null;
+    if (c) c.bgJobs = [...(c.bgJobs || []).filter(x => x.id !== j.id), this.snap(j)].slice(-20);
+  },
+  start(chat, cmd, o) {
+    o = o || {};
+    const id = 'bg' + (++this.seq) + Date.now().toString(36).slice(-3);
+    const mins = Math.max(1, Math.min(Math.round(+o.timeout_min || 120), 720));
+    const j = { id, chatId: chat.id, name: cut1(String(o.name || cmd.split('\n')[0]).trim(), 60), cmd, cwd: chat.cwd || Linux.home, start: Date.now(), status: 'running', code: null, log: this.dir() + '/' + id + '.log', notify: o.notify !== false, timeoutMin: mins };
+    this.jobs.set(id, j);
+    chat.bgJobs = [...(chat.bgJobs || []).filter(x => x.id !== id), this.snap(j)].slice(-20);
+    // đầu ra ghi vào file log (đọc được trong lúc chạy); exit code ghi ra .code khi xong
+    const script = 'mkdir -p "$(dirname "$4")"; cd -- "$1" 2>/dev/null || cd "$HOME"; timeout -k 5 "$2" "$OCTO_SH" -c "$3" > "$4" 2>&1 < /dev/null; rc=$?; echo "$rc" > "$4.code"; exit $rc';
+    Linux.run(script, [j.cwd, String(mins * 60), cmd, j.log], { owner: 'bg:' + id, timeoutSec: mins * 60 + 30 })
+      .then(r => this.finish(j, r.cancelled ? 'stopped' : r.exitCode === 0 ? 'done' : (r.exitCode === 124 || r.timedOut) ? 'timeout' : 'failed', r.exitCode))
+      .catch(e => this.finish(j, 'failed', null, e && e.message || String(e)));
+    if (this.onChange) this.onChange(j);
+    return j;
+  },
+  finish(j, status, code, err) {
+    if (j.status !== 'running') { j.end = j.end || Date.now(); this.save(j); if (this.onChange) this.onChange(j); return; }   // đã dừng tay → không báo lại
+    j.status = status; j.code = code == null ? null : code; j.end = Date.now(); if (err) j.err = err;
+    this.save(j);
+    if (this.onDone) { try { this.onDone(j); } catch (e) {} }
+    if (this.onChange) this.onChange(j);
+  },
+  stop(id) {
+    const j = this.jobs.get(id); if (!j || j.status !== 'running') return false;
+    j.status = 'stopped'; j.end = Date.now(); this.save(j);
+    Linux.cancelOwner('bg:' + id);
+    if (this.onChange) this.onChange(j);
+    return true;
+  },
+  /** Lệnh ghi trong đoạn chat nhưng không còn trong bộ nhớ (app đã khởi động lại) → coi là đã mất. */
+  stale(chat, id) {
+    const s = (chat.bgJobs || []).find(x => x.id === id); if (!s) return null;
+    const j = Object.assign({ chatId: chat.id }, s); if (j.status === 'running') j.status = 'lost';
+    return j;
+  },
+};
+
+/* ───── bản 232 · HẸN GIỜ: tính lần chạy kế tiếp (dùng chung cho công cụ schedule và giao diện) ───── */
+function schedNext(s, now) {
+  now = now || Date.now();
+  if (!s || s.enabled === false) return 0;
+  if (s.kind === 'once') return s.lastRun ? 0 : (+s.at || 0);
+  if (s.kind === 'interval') return (s.lastRun || now) + Math.max(1, +s.everyMin || 60) * 60000;
+  if (s.kind === 'daily') {
+    const [hh, mm] = String(s.hhmm || '08:00').split(':').map(x => +x || 0);
+    const days = Array.isArray(s.days) && s.days.length ? s.days : null;
+    for (let k = 0; k < 8; k++) {
+      const d = new Date(now); d.setDate(d.getDate() + k); d.setHours(hh, mm, 0, 0);
+      if (d.getTime() < now - 60000) continue;
+      if (k === 0 && s._day === new Date(now).toDateString()) continue;
+      const dow = d.getDay() || 7;
+      if (days && !days.includes(dow)) continue;
+      return d.getTime();
+    }
+  }
+  return 0;
+}
+const SCHED_DOW = ['', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+function schedDesc(s) {
+  if (s.kind === 'interval') return `mỗi ${s.everyMin || 60} phút`;
+  if (s.kind === 'daily') return (Array.isArray(s.days) && s.days.length && s.days.length < 7 ? s.days.map(d => SCHED_DOW[d] || d).join(', ') + ' ' : 'hằng ngày ') + 'lúc ' + (s.hhmm || '08:00');
+  if (s.kind === 'once') return 'một lần' + (s.at ? ' · ' + new Date(s.at).toLocaleString('vi-VN') : '');
+  if (s.kind === 'open') return 'mỗi khi mở app';
+  return s.kind || '?';
+}
+const Sched = { onChange: null, settings: null };   // app.js gắn: lưu cài đặt + đặt báo thức Android + vẽ lại danh sách
+
+/* ───── bản 232 · BIỂU ĐỒ & SƠ ĐỒ trong khung chat: kiểm tra và chuẩn hoá dữ liệu (giao diện vẽ bằng SVG, không chạy script) ───── */
+function chartSpec(i) {
+  const type = String(i.type || (i.svg ? 'svg' : (i.nodes ? 'flow' : 'bar'))).toLowerCase();
+  const title = cut1(String(i.title || ''), 120), unit = cut1(String(i.unit || ''), 20);
+  const num = x => { const v = typeof x === 'number' ? x : parseFloat(String(x).replace(/,/g, '')); return Number.isFinite(v) ? v : null; };
+  if (type === 'svg') {
+    const svg = String(i.svg || '').trim();
+    if (!/^<svg[\s>]/i.test(svg.replace(/^<\?xml[^>]*>\s*/i, ''))) return { error: 'svg phải là mã SVG bắt đầu bằng <svg …>.' };
+    if (svg.length > 100000) return { error: 'svg quá lớn (tối đa 100 KB).' };
+    return { type, title, svg };
+  }
+  if (type === 'flow') {
+    const nodes = (Array.isArray(i.nodes) ? i.nodes : []).slice(0, 60).map((n, k) => typeof n === 'string' ? { id: n, label: n } : { id: String(n.id != null ? n.id : 'n' + k), label: cut1(String(n.label != null ? n.label : n.id), 80) });
+    if (!nodes.length) return { error: 'Sơ đồ cần nodes = [{id, label}].' };
+    const ids = new Set(nodes.map(n => n.id));
+    const edges = (Array.isArray(i.edges) ? i.edges : []).slice(0, 120).map(e => ({ from: String(e.from), to: String(e.to), label: e.label ? cut1(String(e.label), 40) : '' })).filter(e => ids.has(e.from) && ids.has(e.to));
+    return { type, title, nodes, edges, dir: String(i.direction || 'TB').toUpperCase() === 'LR' ? 'LR' : 'TB' };
+  }
+  if (!['bar', 'line', 'pie'].includes(type)) return { error: 'type phải là bar, line, pie, flow hoặc svg.' };
+  const labels = (Array.isArray(i.labels) ? i.labels : []).slice(0, 200).map(x => cut1(String(x), 40));
+  let series = Array.isArray(i.series) ? i.series : (Array.isArray(i.data) ? [{ name: '', data: i.data }] : []);
+  series = series.slice(0, type === 'pie' ? 1 : 12).map((s, k) => ({ name: cut1(String(s && s.name || (series.length > 1 ? 'Dãy ' + (k + 1) : '')), 40), data: (Array.isArray(s && s.data) ? s.data : []).slice(0, 200).map(num) }));
+  if (!series.length || !series.some(s => s.data.some(v => v != null))) return { error: 'Cần series = [{name, data:[số…]}] có ít nhất một số.' };
+  const n = Math.max(labels.length, ...series.map(s => s.data.length));
+  while (labels.length < n) labels.push(String(labels.length + 1));
+  if (type === 'pie' && series[0].data.some(v => v != null && v < 0)) return { error: 'Biểu đồ tròn không nhận số âm.' };
+  return { type, title, unit, labels, series };
+}
+
 /* ───────────── công cụ ───────────── */
 const S = (props, req) => ({ type: 'object', properties: props, required: req || [] });
 let SETTINGS = {};   // trỏ tới settings của lượt đang chạy (để công cụ đọc, vd thời gian chờ mặc định)
@@ -723,6 +847,135 @@ esac`;
       return { text: `Đã sửa ${p} (${total} chỗ${list.length > 1 ? ', ' + list.length + ' lần sửa' : ''}).`, view: { kind: 'diff', path: p, old: list.map(e => e.old_str).join('\n⋯\n'), new: list.map(e => e.new_str).join('\n⋯\n') } };
     },
   },
+  // ── bản 232 · lệnh chạy nền ──
+  {
+    name: 'bg_run', icon: '⏳', approve: true, approveKey: () => 'bash',
+    description: 'Chạy một lệnh bash LÂU (build, tải lớn, huấn luyện, nén/giải nén nặng, server…) ở NỀN trong Linux tích hợp: trả về NGAY một mã (vd bg1abc) để bạn làm việc khác. ' +
+      'Khi lệnh xong bạn TỰ ĐỘNG được báo (trạng thái, exit code, các dòng cuối) — đừng gọi bg_status liên tục để chờ. Xem tiến độ: bg_status; dừng: bg_stop. Đầu ra ghi vào file log. Lệnh ngắn (dưới ~1 phút) thì dùng bash.',
+    input_schema: S({ command: { type: 'string', description: 'Lệnh bash' }, name: { type: 'string', description: 'Tên ngắn để nhận ra' }, timeout_min: { type: 'integer', description: 'Giới hạn phút (mặc định 120, tối đa 720)' }, notify: { type: 'boolean', description: 'Báo khi xong (mặc định true)' } }, ['command']),
+    label: i => i.name || (i.command ? String(i.command).split('\n')[0] : ''), verb: 'Chạy nền',
+    async run(chat, i) {
+      const cmd = String(i.command || '').trim();
+      if (!cmd) return { text: 'Thiếu command.', isError: true };
+      if (!Host.linux().installed) return { text: 'Môi trường Linux chưa được cài.', isError: true };
+      const j = BG.start(chat, cmd, i);
+      return { text: `Đã chạy nền #${j.id} («${j.name}»), giới hạn ${j.timeoutMin} phút. Log: ${j.log}. ` + (j.notify ? 'Bạn sẽ được báo tự động khi lệnh xong — trong lúc chờ hãy làm việc khác (hoặc kết thúc lượt nếu không còn gì để làm).' : 'Không tự báo khi xong (notify=false) — dùng bg_status để xem.') };
+    },
+  },
+  {
+    name: 'bg_status', icon: '⏳',
+    description: 'Xem lệnh chạy nền: không có id → liệt kê các lệnh nền của đoạn chat này; có id → trạng thái, thời gian chạy, exit code và các dòng cuối của đầu ra (tail_lines, mặc định 30, tối đa 300).',
+    input_schema: S({ id: { type: 'string' }, tail_lines: { type: 'integer' } }),
+    label: i => i.id ? '#' + i.id : 'tất cả', verb: 'Tiến độ nền',
+    async run(chat, i) {
+      if (!i.id) {
+        const mem = BG.list(chat.id), seen = new Set(mem.map(j => j.id));
+        const all = [...mem, ...(chat.bgJobs || []).filter(x => !seen.has(x.id)).map(x => BG.stale(chat, x.id))];
+        if (!all.length) return { text: 'Chưa có lệnh chạy nền nào trong đoạn chat này.' };
+        return { text: all.map(j => `#${j.id} «${j.name}» — ${BG.statusTxt(j)}`).join('\n') };
+      }
+      const id = String(i.id).replace(/^#/, '');
+      const j = BG.jobs.get(id) || BG.stale(chat, id);
+      if (!j) return { text: `Không có lệnh nền #${id}. Gọi bg_status không kèm id để xem danh sách.`, isError: true };
+      const n = Math.max(1, Math.min(+i.tail_lines || 30, 300));
+      const t = await BG.tail(j, n);
+      return { text: `#${j.id} «${j.name}» — ${BG.statusTxt(j)}\nLog: ${j.log}\n--- ${n} dòng cuối ---\n${t || '(chưa có đầu ra)'}` };
+    },
+  },
+  {
+    name: 'bg_stop', icon: '⏹',
+    description: 'Dừng một lệnh chạy nền theo id (mã mà bg_run trả về).',
+    input_schema: S({ id: { type: 'string' } }, ['id']),
+    label: i => '#' + (i.id || ''), verb: 'Dừng lệnh nền',
+    run(chat, i) {
+      const id = String(i.id || '').replace(/^#/, ''), j = BG.jobs.get(id);
+      if (!j) { const s = BG.stale(chat, id); return s ? { text: `#${id} ${BG.statusTxt(s)}.` } : { text: `Không có lệnh nền #${id}.`, isError: true }; }
+      if (j.status !== 'running') return { text: `#${id} ${BG.statusTxt(j)} — không cần dừng.` };
+      BG.stop(id);
+      return { text: `Đã dừng lệnh nền #${id} («${j.name}»).` };
+    },
+  },
+  // ── bản 232 · hẹn giờ cho agent ──
+  {
+    name: 'schedule', icon: '⏰', approve: true,
+    needsApproval: (i, s) => ['create', 'update', 'delete'].includes(i.action || 'create') && s.permission !== 'auto',
+    description: 'HẸN GIỜ để bạn tự làm việc sau. action="create": kind "once" (một lần — at="YYYY-MM-DD HH:MM" theo giờ máy, hoặc in_minutes), "interval" (lặp mỗi every_min phút), "daily" (lúc time="HH:MM" hằng ngày; days=[1..7] với 1=Thứ 2 … 7=Chủ nhật nếu chỉ một số ngày). ' +
+      'Tới giờ app gửi prompt vào ĐOẠN CHAT NÀY (target="chat", mặc định — bạn thấy được lịch sử) hoặc một đoạn chat MỚI (target="new") rồi chạy agent. ' +
+      'Viết prompt đầy đủ, tự đứng được. action="list" xem các lịch, "update" sửa theo id (chỉ gửi trường cần đổi, enabled=false để tạm tắt), "delete" xoá theo id. Chỉ tạo lịch khi người dùng yêu cầu. ' +
+      'App đóng hẳn: Android vẫn hiện thông báo đúng giờ, chạm vào để chạy (lặp tối thiểu 15 phút khi app đóng).',
+    input_schema: S({
+      action: { type: 'string', enum: ['create', 'list', 'update', 'delete'] }, id: { type: 'string' }, name: { type: 'string' }, prompt: { type: 'string' },
+      kind: { type: 'string', enum: ['once', 'interval', 'daily'] }, at: { type: 'string', description: 'YYYY-MM-DD HH:MM' }, in_minutes: { type: 'number' },
+      every_min: { type: 'integer' }, time: { type: 'string', description: 'HH:MM' }, days: { type: 'array', items: { type: 'integer' } },
+      target: { type: 'string', enum: ['chat', 'new'] }, enabled: { type: 'boolean' },
+    }, ['action']),
+    label: i => (i.action || 'create') + (i.name ? ': ' + clip(i.name, 40) : i.id ? ' ' + i.id : ''), verb: 'Hẹn giờ',
+    run(chat, i) {
+      const st = Sched.settings ? Sched.settings() : SETTINGS; st.schedules = st.schedules || [];
+      const a = i.action || 'create', now = Date.now();
+      const line = s => `${s.id} «${s.name}» — ${schedDesc(s)}${s.enabled === false ? ' (đang tắt)' : ''} · ${s.chatId ? (s.chatId === chat.id ? 'chạy trong đoạn chat này' : 'chạy trong một đoạn chat khác') : 'chạy trong đoạn chat mới'}` + (schedNext(s, now) ? ` · lần tới ${new Date(schedNext(s, now)).toLocaleString('vi-VN')}` : '') + `\n   prompt: ${cut1(s.prompt || '', 160)}`;
+      if (a === 'list') return { text: st.schedules.length ? st.schedules.map(line).join('\n') : 'Chưa có lịch hẹn giờ nào.' };
+      const find = () => st.schedules.find(x => x.id === String(i.id || ''));
+      if (a === 'delete') {
+        const s = find(); if (!s) return { text: `Không có lịch ${i.id || '(thiếu id)'}. Dùng action="list" để xem.`, isError: true };
+        st.schedules = st.schedules.filter(x => x !== s); if (Sched.onChange) Sched.onChange();
+        return { text: `Đã xoá lịch ${s.id} «${s.name}».` };
+      }
+      const s = a === 'update' ? find() : { id: 's' + now.toString(36) + Math.random().toString(36).slice(2, 4), enabled: true };
+      if (!s) return { text: `Không có lịch ${i.id || '(thiếu id)'}. Dùng action="list" để xem.`, isError: true };
+      const draft = Object.assign({}, s);
+      if (i.prompt != null) draft.prompt = String(i.prompt).trim();
+      if (i.name != null) draft.name = cut1(String(i.name).trim(), 60);
+      let kind = i.kind || (a === 'update' ? draft.kind : (i.at || i.in_minutes ? 'once' : i.every_min ? 'interval' : i.time ? 'daily' : ''));
+      if (!['once', 'interval', 'daily'].includes(kind)) return { text: 'Cần kind: once (kèm at hoặc in_minutes), interval (kèm every_min) hoặc daily (kèm time).', isError: true };
+      draft.kind = kind;
+      if (kind === 'once' && (i.at != null || i.in_minutes != null || a === 'create')) {
+        let at = 0;
+        if (i.in_minutes != null) at = now + Math.max(0.1, +i.in_minutes || 0) * 60000;
+        else if (i.at) { const m = String(i.at).trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})/); at = m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime() : Date.parse(i.at); }
+        if (!Number.isFinite(at) || at <= now) return { text: 'Thời điểm (at/in_minutes) không hợp lệ hoặc đã qua. Dạng đúng: at="2026-12-20 07:30" (giờ máy) hoặc in_minutes=30.', isError: true };
+        draft.at = Math.round(at); draft.lastRun = 0;
+      }
+      if (kind === 'interval' && (i.every_min != null || a === 'create')) {
+        const e = Math.round(+i.every_min); if (!(e >= 1)) return { text: 'every_min phải là số phút ≥ 1.', isError: true };
+        draft.everyMin = e; if (a === 'create' || s.kind !== 'interval') draft.lastRun = now;   // không chạy ngay, chờ đủ chu kỳ
+      }
+      if (kind === 'daily') {
+        if (i.time != null || a === 'create') { const m = String(i.time || '').trim().match(/^(\d{1,2}):(\d{2})$/); if (!m || +m[1] > 23 || +m[2] > 59) return { text: 'time phải dạng HH:MM, vd "07:30".', isError: true }; draft.hhmm = m[1].padStart(2, '0') + ':' + m[2]; }
+        if (i.days != null) { const d = [...new Set((Array.isArray(i.days) ? i.days : []).map(x => Math.round(+x)).filter(x => x >= 1 && x <= 7))].sort(); draft.days = d.length && d.length < 7 ? d : undefined; }
+      }
+      if (i.target != null || a === 'create') draft.chatId = (i.target || 'chat') === 'new' ? undefined : chat.id;
+      if (i.enabled != null) draft.enabled = !!i.enabled;
+      if (!draft.prompt) return { text: 'Thiếu prompt — việc agent sẽ làm khi tới giờ.', isError: true };
+      if (!draft.name) draft.name = cut1(draft.prompt.replace(/\s+/g, ' '), 30);
+      Object.keys(s).forEach(k => delete s[k]); Object.assign(s, draft);
+      if (a === 'create') st.schedules.push(s);
+      if (Sched.onChange) Sched.onChange();
+      const warn = kind === 'interval' && s.everyMin < 15 ? ' Lưu ý: khi app đóng hẳn, Android chỉ báo tối thiểu mỗi 15 phút; lặp ngắn hơn chỉ chạy đúng khi app đang mở.' : '';
+      return { text: (a === 'create' ? 'Đã tạo lịch: ' : 'Đã cập nhật lịch: ') + line(s) + warn };
+    },
+  },
+  // ── bản 232 · biểu đồ / sơ đồ trong khung chat ──
+  {
+    name: 'chart', icon: '📊',
+    description: 'Vẽ BIỂU ĐỒ hoặc SƠ ĐỒ hiện ngay trong khung chat cho người dùng xem. type="bar" (cột), "line" (đường), "pie" (tròn): labels = nhãn, series = [{name, data:[số…]}] (bar/line nhiều dãy được; pie dùng dãy đầu). ' +
+      'type="flow" (sơ đồ khối / quy trình): nodes=[{id,label}], edges=[{from,to,label?}], direction "TB" (trên xuống, mặc định) hoặc "LR" (trái sang phải). type="svg": svg = mã SVG thuần do bạn viết (hiển thị như ảnh, không chạy script). ' +
+      'title, unit (đơn vị) tuỳ chọn. Chỉ dùng số liệu thật đã có; vẽ xong vẫn nói ngắn gọn điều biểu đồ cho thấy.',
+    input_schema: S({
+      type: { type: 'string', enum: ['bar', 'line', 'pie', 'flow', 'svg'] }, title: { type: 'string' }, unit: { type: 'string' },
+      labels: { type: 'array', items: { type: 'string' } }, series: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, data: { type: 'array', items: { type: 'number' } } } } },
+      nodes: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, label: { type: 'string' } } } }, edges: { type: 'array', items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' }, label: { type: 'string' } } } },
+      direction: { type: 'string', enum: ['TB', 'LR'] }, svg: { type: 'string' },
+    }, ['type']),
+    label: i => i.title || i.type || '', verb: 'Vẽ',
+    run(chat, i) {
+      const v = chartSpec(i || {});
+      if (v.error) return { text: v.error, isError: true };
+      const what = { bar: 'biểu đồ cột', line: 'biểu đồ đường', pie: 'biểu đồ tròn', flow: 'sơ đồ', svg: 'hình SVG' }[v.type];
+      const sum = v.type === 'flow' ? `${v.nodes.length} khối, ${v.edges.length} mũi tên` : v.type === 'svg' ? `${v.svg.length} ký tự` : `${v.labels.length} nhãn, ${v.series.length} dãy`;
+      return { text: `Đã vẽ ${what}${v.title ? ' «' + v.title + '»' : ''} (${sum}) — người dùng thấy ngay trong khung chat.`, view: Object.assign({ kind: 'chart' }, v) };
+    },
+  },
   // ── bản 232 · nâng cấp: công cụ giúp agent làm việc tốt hơn ──
   {
     name: 'notes', icon: '📝',
@@ -926,6 +1179,11 @@ const PARALLEL_SAFE = new Set(['web_search', 'web_fetch', 'read_file', 'list_dir
 
 // Mô tả công cụ bằng TIẾNG ANH — dùng khi promptLang='en' (mô tả gốc trong TOOLS là tiếng Việt).
 const TOOL_DESC_EN = {
+  bg_run: 'Run a LONG bash command (build, big download, training, heavy install, server…) in the BACKGROUND in the built-in Linux: returns an id at once so you can keep working. When it finishes you are AUTOMATICALLY notified (status, exit code, last lines) — do not poll bg_status in a loop. Progress: bg_status; stop: bg_stop. Output goes to a log file. For short commands use bash.',
+  bg_status: 'Background commands: no id → list this chat\'s background commands; with id → status, run time, exit code and the last lines of output (tail_lines, default 30, max 300).',
+  bg_stop: 'Stop a background command by its id (from bg_run).',
+  schedule: 'SCHEDULE work for yourself later. action="create": kind "once" (at="YYYY-MM-DD HH:MM" device time, or in_minutes), "interval" (every every_min minutes), "daily" (at time="HH:MM"; days=[1..7], 1=Mon … 7=Sun, for some days only). At that time the app sends the prompt into THIS chat (target="chat", default — you see its history) or a NEW chat (target="new") and runs the agent. Write a complete, self-contained prompt. action="list" shows schedules, "update" edits by id (send only fields to change; enabled=false pauses), "delete" removes by id. Only create schedules when the user asks. If the app is fully closed, Android still shows a notification on time; tapping it runs the task (repeats at least every 15 min while closed).',
+  chart: 'Draw a CHART or DIAGRAM shown right in the chat. type="bar", "line", "pie": labels, series=[{name, data:[numbers…]}] (bar/line can have several series; pie uses the first). type="flow" (flowchart/process): nodes=[{id,label}], edges=[{from,to,label?}], direction "TB" (default) or "LR". type="svg": svg = plain SVG you write (shown as an image, no scripts run). Optional title, unit. Use only real data; after drawing, still say briefly what it shows.',
   notes: 'WORKING NOTES for this chat: record what matters (paths, the command that worked, values, decisions, what is left). Notes are ALWAYS put at the top of the prompt and survive history compaction. action: "append" (default), "write" (replace all), "read", "clear". Keep them short (~4000 chars max).',
   think: 'Think out loud before a hard step: analyse the last result, compare approaches, check assumptions, plan the next step. Runs nothing, changes nothing. Use it after a surprising result, before something hard to undo, or after 2 failed attempts.',
   calc: 'Compute a numeric expression EXACTLY (do not do mental math): + - * / % ** ( ) and Math functions sqrt, pow, abs, round, floor, ceil, min, max, log, log10, log2, exp, sin, cos, tan, PI, E. One expression per line.',
@@ -1499,6 +1757,7 @@ function systemPrompt(chat, settings) {
     `- bash: run commands in a built-in Linux (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, you appear as root). $HOME=${home}, current dir ${chat.cwd || home} (persists in this chat). Install with \`apk add <pkg>\`. Non-interactive (no stdin); for long jobs use \`nohup … >log 2>&1 &\`. Has full phone network (nmap runs unprivileged: use -Pn -sT, not -sS/-O).`,
     '- read_file / write_file / edit_file / list_dir: work on the Linux files. Use write_file for big content (not huge heredocs).',
     '- find_files: search files. calc: exact math. think: reason before a hard step. notes: working notes kept in your prompt across compaction.',
+    '- bg_run: long command in the background, you are told when it ends. schedule: run work later / on repeat. chart: draw a chart or diagram in the chat.',
     lx.storage ? '- Phone storage is at /sdcard (Download, DCIM, Pictures, Movies, Documents).' : '- Phone storage not mounted (user can allow in Settings › Linux).',
     `- android_shell: the phone's Android shell (pm, am, cmd, settings, dumpsys, input, getprop…). ${rs.granted ? 'root=true runs as root (su) with full access to /system, /data and other apps; ask first before risky system changes.' : rs.rooted ? 'Root not granted yet (Settings › Root).' : 'Phone not rooted; root=true unavailable.'}`,
     '- Browser (in-app, user can watch): browser_navigate → browser_read → browser_click/browser_type → browser_read to check. For quick facts prefer web_search / web_fetch. browser_download saves a file (returns its path); browser_upload attaches an image/video/file (on Facebook/Zalo click the Photo button first, upload, then click Post). Tabs: browser_tab (list/new/switch/close, up to 10 tabs) — tab #1 is yours; you can NEVER read/close/switch to a LOCKED 🔒 tab (the user\'s private tab).',
@@ -1528,6 +1787,7 @@ function systemPrompt(chat, settings) {
     `- bash: chạy lệnh trong Linux tích hợp (Alpine ${lx.release || ''} ${lx.arch || ''}, PRoot, bạn là root). $HOME=${home}, thư mục hiện tại ${chat.cwd || home} (giữ qua các lần trong chat này). Cài bằng \`apk add <gói>\`. Không có stdin; việc lâu dùng \`nohup … >log 2>&1 &\`. Có đủ mạng điện thoại (nmap chạy không đặc quyền: dùng -Pn -sT, không -sS/-O).`,
     '- read_file / write_file / edit_file / list_dir: thao tác file trong Linux. Nội dung lớn dùng write_file (đừng heredoc khổng lồ).',
     '- find_files: tìm trong file. calc: tính chính xác, đừng nhẩm. think: suy nghĩ trước bước khó. notes: ghi chú công việc, luôn nằm trong prompt kể cả sau khi nén.',
+    '- bg_run: lệnh lâu chạy nền, tự được báo khi xong. schedule: hẹn giờ làm việc sau/lặp lại. chart: vẽ biểu đồ, sơ đồ ngay trong chat.',
     lx.storage ? '- Bộ nhớ điện thoại ở /sdcard (Download, DCIM, Pictures, Movies, Documents).' : '- Bộ nhớ điện thoại chưa gắn (người dùng bật ở Cài đặt › Linux).',
     `- android_shell: shell Android của máy (pm, am, cmd, settings, dumpsys, input, getprop…). ${rs.granted ? 'root=true chạy bằng su với toàn quyền /system, /data và app khác; hỏi trước khi thay đổi hệ thống rủi ro.' : rs.rooted ? 'Chưa cấp root (Cài đặt › Root).' : 'Máy chưa root; root=true không dùng được.'}`,
     '- Trình duyệt (trong app, người dùng xem được): browser_navigate → browser_read → browser_click/browser_type → browser_read để kiểm. Tra cứu nhanh thì ưu tiên web_search / web_fetch. browser_download lưu file (trả đường dẫn); browser_upload đính ảnh/video/file (trên Facebook/Zalo bấm nút Ảnh trước, upload, rồi bấm Đăng). Nhiều THẺ: browser_tab (list/new/switch/close, tối đa 10 thẻ) — thẻ #1 là của bạn; TUYỆT ĐỐI không đọc/đóng/chuyển sang thẻ KHOÁ 🔒 (thẻ riêng tư của người dùng).',
@@ -2629,6 +2889,12 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
           const what = c.name + (c.input && c.input.command ? (': ' + clip(String(c.input.command), 120)) : (c.input && c.input.path ? (' ' + c.input.path) : ''));
           this.memSave('error', `Lỗi khi ${what} → ${clip(textOf(r.content), 160)}`, [c.name], true);
         }
+      }
+      // bản 232: thông báo chờ sẵn (lệnh chạy nền vừa xong, việc hẹn giờ tới lúc agent đang bận) → chèn như tin tự động
+      if (chat._inbox && chat._inbox.length) {
+        const t = chat._inbox.splice(0).join('\n\n');
+        chat.messages.push({ role: 'user', auto: true, ts: Date.now(), content: [{ type: 'text', text: t }] });
+        if (this.h.onChange) this.h.onChange();
       }
       // CHỐNG KẸT: chọn cơ chế trong Cài đặt — 'heuristic' (cũ: phát hiện + leo thang) hoặc 'llm' (mới: hỏi model tự kiểm tra).
       const aText = blocks.filter(b => b.type === 'text').map(b => b.text).join(' ');

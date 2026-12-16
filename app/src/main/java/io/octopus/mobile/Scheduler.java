@@ -79,6 +79,18 @@ class Scheduler {
             cal.set(Calendar.SECOND, 0);
             cal.set(Calendar.MILLISECOND, 0);
             if (cal.getTimeInMillis() <= now) cal.add(Calendar.DAY_OF_YEAR, 1);
+            // bản 232: chỉ một số ngày trong tuần (1=Thứ 2 … 7=Chủ nhật)
+            JSONArray days = s.optJSONArray("days");
+            if (days != null && days.length() > 0) {
+                for (int k = 0; k < 8; k++) {
+                    int dow = cal.get(Calendar.DAY_OF_WEEK);            // 1=CN … 7=T7
+                    int d = dow == Calendar.SUNDAY ? 7 : dow - 1;       // → 1=T2 … 7=CN
+                    boolean ok = false;
+                    for (int i = 0; i < days.length(); i++) if (days.optInt(i) == d) ok = true;
+                    if (ok) break;
+                    cal.add(Calendar.DAY_OF_YEAR, 1);
+                }
+            }
             return cal.getTimeInMillis();
         }
         return 0;
@@ -117,6 +129,16 @@ class Scheduler {
         }
     }
 
+    /** bản 232: máy khởi động lại → Android xoá mọi báo thức; đặt lại theo danh sách đã lưu. */
+    public static class BootReceiver extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context c, Intent intent) {
+            String a = intent == null ? null : intent.getAction();
+            if (!Intent.ACTION_BOOT_COMPLETED.equals(a) && !"android.intent.action.MY_PACKAGE_REPLACED".equals(a)) return;
+            try { sync(c, c.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString("list", "[]")); } catch (Exception ignored) { }
+        }
+    }
+
     public static class AlarmReceiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context c, Intent intent) {
@@ -129,11 +151,11 @@ class Scheduler {
             // mở app chạy việc: nếu app đang sống sẽ chạy ngay; nếu không, thông báo để người dùng chạm mở
             Intent run = new Intent(c, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra("sched_name", name).putExtra("sched_prompt", prompt);
+                    .putExtra("sched_name", name).putExtra("sched_prompt", prompt).putExtra("sched_id", id);
             // Android 10+ chặn mở Activity từ nền (không ném lỗi) → không thể chắc đã mở; chạm thông báo để chạy
             try { c.startActivity(run); } catch (Exception ignored) { }
-            // luôn kèm thông báo (chạm để mở app và chạy nếu chưa mở được)
-            try {
+            // kèm thông báo (chạm để mở app và chạy nếu chưa mở được) — bỏ qua khi app đang mở trên màn hình (đã chạy ngay)
+            if (!MainActivity.FG) try {
                 android.app.NotificationManager nm = (android.app.NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
                 if (nm != null) {
                     String ch = "octopus-alerts";

@@ -441,3 +441,32 @@ img.zoomable{cursor:zoom-in}
 .find-res mark{background:rgba(217,119,87,.28);color:inherit;border-radius:3px;padding:0 1px}
 .flash{animation:flash 1.6s ease}
 @keyframes flash{0%,40%{background:rgba(217,119,87,.25)}100%{background:transparent}}
+/* bản 232 · biểu đồ & sơ đồ trong khung chat */
+.chartbox{margin:6px 0 10px;padding:10px 10px 6px;border:1px solid var(--line);border-radius:14px;background:var(--surface);overflow-x:auto}
+.chartbox .chart{display:block;width:100%;height:auto}
+.chartbox .ch-flow{margin:0 auto}
+.ch-title{font-weight:600;font-size:14px;margin:0 2px 6px;color:var(--text)}
+.chart text{font:11px var(--sans);fill:var(--text2)}
+.chart .ch-ax{fill:var(--muted)}
+.chart .ch-grid{stroke:var(--line);stroke-width:1}
+.chart .ch-axis{stroke:var(--muted);stroke-width:1}
+.chart .ch-edge{stroke:var(--muted);stroke-width:1.6}
+.chart .ch-arrh{fill:var(--muted)}
+.chart .ch-elab{font-size:10.5px;fill:var(--muted)}
+.chart .ch-ntext{font-size:12px;fill:var(--text)}
+.ch-leg{display:flex;flex-wrap:wrap;gap:4px 12px;margin:6px 2px 2px;font-size:12px;color:var(--text2)}
+.ch-leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.ch-legv{flex-direction:column;gap:3px}
+.ch-pie{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.ch-pie .chart{flex:0 0 160px;width:160px}
+.ch-img{display:block;max-width:100%;height:auto;margin:0 auto;background:#fff;border-radius:8px}
+.sf-days{display:flex;flex-wrap:wrap;gap:6px}
+.sf-days label{display:flex;align-items:center;gap:3px;font-size:13px}
+/* bản 232 · tìm trong chat: chữ khớp + thanh ↑/↓ */
+mark.find-hit{background:rgba(217,119,87,.30);color:inherit;border-radius:3px;padding:0 1px}
+mark.find-hit.cur{background:#D97757;color:#fff;box-shadow:0 0 0 2px rgba(217,119,87,.35)}
+#find-bar{position:absolute;top:-50px;left:12px;right:64px;z-index:6;height:38px;display:flex;align-items:center;gap:4px;padding:0 4px 0 12px;border-radius:19px;border:1px solid var(--line);background:var(--surface);color:var(--text);box-shadow:0 2px 10px rgba(0,0,0,.18);font-size:12.5px}
+#find-bar .fb-q{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+#find-bar .fb-n{color:var(--muted);white-space:nowrap;margin-right:2px}
+#find-bar button{border:none;background:transparent;color:inherit;font-size:17px;min-width:32px;height:32px;border-radius:16px;cursor:pointer}
+#find-bar button:active{background:var(--line)}

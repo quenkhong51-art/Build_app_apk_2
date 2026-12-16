@@ -1588,6 +1588,24 @@ with sync_playwright() as p:
     check(pg.locator("#sheet .find-res").count() >= 1 and "Kangaroo" in pg.locator("#sheet").inner_text(), "Tìm trong đoạn chat: không dấu + gõ sai vẫn ra đúng tin")
     pg.evaluate("document.querySelector('#sheet .find-res').click()"); pg.wait_for_timeout(400)
     check(pg.evaluate("!!document.querySelector('[data-ui=\"14\"].flash, [data-mi=\"14\"].flash')"), "bấm kết quả → nhảy tới đúng tin và làm nổi bật")
+    check(pg.evaluate("(() => { const m = document.querySelector('mark.find-hit.cur'); return !!m && /kangaro/i.test(m.textContent) && !!document.querySelector('#find-bar'); })()"), "kết quả tìm: tô đúng chữ đã tìm và hiện thanh ↑/↓")
+    pg.evaluate(r"""(() => { findClear(); FIND = null; findBarSync(); const filler = Array.from({length: 400}, (_, i) => 'dòng đệm số ' + i).join(String.fromCharCode(10));
+      chat.messages.push({role:'user', content:[{type:'text', text:'mở đầu'}]});
+      chat.messages.push({role:'assistant', content:[{type:'text', text: filler + String.fromCharCode(10) + 'chỗ cần tìm là Xương Rồng Đỏ ở cuối tin' + String.fromCharCode(10) + filler + String.fromCharCode(10) + 'nhắc lại xương rồng đỏ lần hai'}]});
+      saveChat(chat); render(); })()""")
+    pg.evaluate("openFind('xuong rong do')"); pg.wait_for_timeout(300)
+    pg.evaluate("document.querySelector('#sheet .find-res').click()"); pg.wait_for_timeout(500)
+    r = pg.evaluate("""(() => { const m = document.querySelector('mark.find-hit.cur'), sc = document.querySelector('#scroll');
+      if (!m) return 'không có chữ được tô'; const r = m.getBoundingClientRect(), s = sc.getBoundingClientRect();
+      return [r.top >= s.top - 2 && r.bottom <= s.bottom + 2, m.textContent, document.querySelectorAll('mark.find-hit').length >= 2, document.querySelector('#find-bar .fb-n').textContent]; })()""")
+    check(isinstance(r, list) and r[0] and 'X' in r[1] and r[2], f"tin rất dài: bấm kết quả → cuộn tới đúng chữ trong tin, không chỉ đầu tin ({r})")
+    top1 = pg.evaluate("document.querySelector('mark.find-hit.cur').getBoundingClientRect().top + document.querySelector('#scroll').scrollTop")
+    pg.evaluate("document.querySelector('#find-bar [data-f=\"next\"]').click()"); pg.wait_for_timeout(300)
+    r = pg.evaluate("""(() => { const m = document.querySelector('mark.find-hit.cur'), sc = document.querySelector('#scroll'); const r = m.getBoundingClientRect(), s = sc.getBoundingClientRect();
+      return [r.top >= s.top - 2 && r.bottom <= s.bottom + 2, r.top + sc.scrollTop, m.textContent.toLowerCase()]; })()""")
+    check(r[0] and r[1] > top1 + 200 and 'x' in r[2], f"nút ↓ → sang chỗ khớp tiếp theo trong cùng tin và cuộn tới đó ({r})")
+    pg.evaluate("document.querySelector('#find-bar [data-f=\"close\"]').click()"); pg.wait_for_timeout(100)
+    check(pg.evaluate("!document.querySelector('#find-bar') && !document.querySelector('mark.find-hit')"), "đóng thanh tìm → bỏ tô sáng")
     # bản nháp giữ riêng từng đoạn chat
     a_id = pg.evaluate("chat.id")
     pg.fill("#input", "nháp đang gõ dở"); pg.wait_for_timeout(600)
@@ -1601,6 +1619,76 @@ with sync_playwright() as p:
     check(pg.evaluate("getComputedStyle(document.querySelector('#net-bar')).display") != "none", "mất mạng → hiện thanh báo")
     pg.evaluate("Object.defineProperty(navigator, 'onLine', {configurable: true, get: () => true}); window.dispatchEvent(new Event('online'))")
     check(pg.evaluate("getComputedStyle(document.querySelector('#net-bar')).display") == "none", "có mạng lại → ẩn thanh báo")
+
+    print("== Hẹn giờ cho agent")
+    r = pg.evaluate("""() => { const T = n => TOOLS.find(t => t.name === n); const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'đặt lịch'}]}); saveChat(c); chat = c; render(); const out = {};
+      out.tools = allTools(settings).map(t => t.name);
+      out.c1 = T('schedule').run(c, {action:'create', name:'Báo cáo sáng', prompt:'Tóm tắt tin', kind:'daily', time:'7:05', days:[1,3,5]}).text;
+      const s1 = settings.schedules[settings.schedules.length-1];
+      out.s1 = [s1.chatId === c.id, s1.hhmm, (s1.days || []).join(','), schedNext(s1) > Date.now()];
+      out.native = (window.__sched || []).some(x => x.id === s1.id && x.hh === 7 && x.mm === 5 && (x.days || []).join(',') === '1,3,5');
+      out.bad = !!T('schedule').run(c, {action:'create', prompt:'x', kind:'once', at:'2001-01-01 10:00'}).isError;
+      out.c2 = T('schedule').run(c, {action:'create', prompt:'Kiểm tra máy chủ', in_minutes: 30}).text;
+      const s2 = settings.schedules[settings.schedules.length-1];
+      out.list = T('schedule').run(c, {action:'list'}).text;
+      T('schedule').run(c, {action:'update', id: s1.id, enabled: false}); out.dis = s1.enabled === false;
+      const realRun = runAgent; let ran = null; runAgent = x => { ran = x; };
+      s2.at = Date.now() - 1000; tickSchedules();
+      runAgent = realRun;
+      const last = c.messages[c.messages.length-1];
+      out.fired = !!ran && ran.id === c.id && last.role === 'user' && last.content[0].text.includes('Kiểm tra máy chủ');
+      out.once = s2.enabled === false;
+      T('schedule').run(c, {action:'delete', id: s1.id}); out.gone = !settings.schedules.some(x => x.id === s1.id);
+      settings.schedules = settings.schedules.filter(x => x.id !== s2.id); saveSettings();
+      return out; }""")
+    check(all(x in r["tools"] for x in ["schedule", "bg_run", "bg_status", "bg_stop", "chart"]), "có đủ công cụ mới schedule/bg_run/bg_status/bg_stop/chart")
+    check("Đã tạo lịch" in r["c1"] and r["s1"] == [True, "07:05", "1,3,5", True], f"schedule tạo lịch hằng ngày theo thứ, chạy trong đúng đoạn chat ({r['s1']})")
+    check(r["native"], "lịch được đặt báo thức Android (kể cả khi app đóng)")
+    check(r["bad"], "thời điểm đã qua → báo lỗi rõ")
+    check("Báo cáo sáng" in r["list"] and "Kiểm tra máy chủ" in r["list"], "schedule list liệt kê các lịch")
+    check(r["dis"], "schedule update tạm tắt lịch")
+    check(r["fired"] and r["once"], "tới giờ: gửi prompt vào đúng đoạn chat đã tạo lịch và chạy agent; lịch một lần tự tắt")
+    check(r["gone"], "schedule delete xoá lịch")
+
+    print("== Lệnh chạy nền")
+    r = pg.evaluate("""async () => { const T = n => TOOLS.find(t => t.name === n); const c = chat; const out = {};
+      settings.bgAutoTurn = false;
+      out.start = (await T('bg_run').run(c, {command: 'echo bat dau; sleep 1; echo xong roi; exit 3', name: 'thử nền'})).text;
+      const id = (out.start.match(/#(bg[0-9a-z]+)/) || [])[1]; out.id = id || '';
+      out.st1 = (await T('bg_status').run(c, {id})).text;
+      for (let k = 0; k < 60 && BG.jobs.get(id).status === 'running'; k++) await new Promise(r => setTimeout(r, 200));
+      await new Promise(r => setTimeout(r, 800));
+      out.status = BG.jobs.get(id).status; out.code = BG.jobs.get(id).code;
+      const last = c.messages[c.messages.length - 1]; out.notice = last.auto === true ? last.content[0].text : '';
+      out.st2 = (await T('bg_status').run(c, {id})).text;
+      out.list = (await T('bg_status').run(c, {})).text;
+      const s = (await T('bg_run').run(c, {command: 'sleep 4', name: 'chờ lâu'})).text; const id2 = (s.match(/#(bg[0-9a-z]+)/) || [])[1];
+      out.stop = T('bg_stop').run(c, {id: id2}).text; out.stopped = BG.jobs.get(id2).status;
+      settings.bgAutoTurn = true;
+      return out; }""")
+    check(r["id"] and "đang chạy" in r["st1"], f"bg_run trả mã ngay, bg_status thấy đang chạy ({r['start'][:80]!r})")
+    check(r["status"] == "failed" and r["code"] == 3, f"lệnh nền xong được ghi nhận trạng thái và exit code ({r['status']}, {r['code']})")
+    check(r["id"] in r["notice"] and "xong roi" in r["notice"] and "exit 3" in r["notice"], f"xong → agent tự được báo kèm các dòng cuối ({r['notice'][:120]!r})")
+    check("xong roi" in r["st2"] and r["id"] in r["list"], "bg_status đọc được đầu ra và liệt kê lệnh nền")
+    check(r["stopped"] == "stopped" and "Đã dừng" in r["stop"], "bg_stop dừng lệnh nền")
+
+    print("== Biểu đồ trong chat")
+    r = pg.evaluate("""() => { const T = n => TOOLS.find(t => t.name === n); const c = chat; const out = {};
+      const mk = (id, input) => { const res = T('chart').run(c, input); c.messages.push({role:'assistant', content:[{type:'tool_use', id, name:'chart', input}]}); c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id: id, content: res.text}]}); c.views = c.views || {}; c.views[id] = {isError: !!res.isError, text: res.text, view: res.view}; return res; };
+      out.bar = mk('ch1', {type:'bar', title:'Doanh thu', unit:'tr', labels:['T1','T2','T3'], series:[{name:'2025', data:[10, 25, 17]}, {name:'2026', data:[12, 30, 21]}]}).text;
+      mk('ch2', {type:'pie', title:'Thị phần', labels:['A','B','C'], series:[{data:[50, 30, 20]}]});
+      mk('ch3', {type:'flow', title:'Quy trình', nodes:[{id:'a', label:'Bắt đầu'}, {id:'b', label:'Kiểm tra <b>x</b>'}, {id:'c', label:'Xong'}], edges:[{from:'a', to:'b'}, {from:'b', to:'c', label:'ok'}]});
+      mk('ch4', {type:'svg', svg:'<svg viewBox="0 0 10 10"><script>window.__pwn=1</script><rect width="10" height="10" fill="red" onload="window.__pwn=2"/></svg>'});
+      out.bad = !!T('chart').run(c, {type:'bar', labels:['x'], series:[{data:['abc']}]}).isError;
+      saveChat(c); render(); return out; }""")
+    pg.wait_for_timeout(500)
+    check("biểu đồ cột" in r["bar"] and r["bad"], "chart kiểm tra dữ liệu và báo lại cho agent")
+    check(pg.locator("#scroll .chartbox").count() >= 4, "biểu đồ hiện ngay trong khung chat")
+    check(pg.locator(".chartbox .ch-bar").count() == 6, "biểu đồ cột: đủ 6 cột cho 2 dãy")
+    check(pg.locator(".chartbox .ch-slice").count() == 3, "biểu đồ tròn: đủ 3 phần")
+    check(pg.locator(".chartbox .ch-node").count() == 3 and "Kiểm tra <b>x</b>" in pg.locator(".chartbox .ch-flow").text_content(), "sơ đồ: đủ khối, chữ hiện nguyên văn (không thành mã HTML)")
+    pg.wait_for_timeout(300)
+    check(pg.locator(".chartbox img.ch-img").count() == 1 and pg.evaluate("!window.__pwn && document.querySelectorAll('.chartbox script').length === 0"), "SVG tự viết hiện như ảnh, script bên trong không chạy")
 
     browser.close()
 

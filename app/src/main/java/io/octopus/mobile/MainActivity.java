@@ -331,6 +331,7 @@ public class MainActivity extends Activity {
     private final java.util.List<String> ovMsgs = new java.util.ArrayList<>();
     private final android.view.View[] overlaySwatch = new android.view.View[2];   // 2 ô chọn nền Đen/Trắng
     private int ovShown = -1;   // số tin đang hiện (để khi kéo chỉ dựng lại khi số tin đổi)
+    static volatile boolean FG = false;   // bản 232: app đang hiện trên màn hình (báo thức hẹn giờ khỏi hiện thông báo thừa)
     private boolean uiForeground = true, ovPolling = false;   // native tự kéo overlay khi chạy nền (timer JS bị throttle)
     private boolean ovCtrlOpen = false;      // đang mở bảng chỉnh độ mờ / màu nền?
     private float ovAlpha = 0.95f;           // độ mờ nền bong bóng (0.30–1.0)
@@ -1221,9 +1222,10 @@ public class MainActivity extends Activity {
         String prompt = intent.getStringExtra("sched_prompt");
         if (prompt == null || prompt.isEmpty()) return;
         String name = intent.getStringExtra("sched_name");
+        String sid = intent.getStringExtra("sched_id");
         intent.removeExtra("sched_prompt");
         try {
-            pendingScheduled = new JSONObject().put("name", name == null ? "" : name).put("prompt", prompt).toString();
+            pendingScheduled = new JSONObject().put("id", sid == null ? "" : sid).put("name", name == null ? "" : name).put("prompt", prompt).toString();
         } catch (Exception ignored) {
         }
         // JS tự đọc (và xoá) qua Host.pendingScheduled() lúc khởi động và khi app hiện lại
@@ -1263,7 +1265,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        uiForeground = true;
+        uiForeground = true; FG = true;
         stopOvPoll();       // về app → không cần cửa sổ nổi nữa
         hideOverlay();
         progressNotif(null, false);   // về app → gỡ thông báo tiến độ
@@ -1273,7 +1275,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        uiForeground = false;
+        uiForeground = false; FG = false;
         if (canOverlay()) startOvPoll();   // ra nền → native tự kéo tin mới nhất (tự tắt nếu không còn tác vụ chạy)
     }
 

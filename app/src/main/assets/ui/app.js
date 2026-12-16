@@ -266,7 +266,7 @@ function toolRow(b, st, mi) {
   const reason = b.input && typeof b.input.reason === 'string' ? b.input.reason.trim() : '';
   const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
   return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${h.icon}</span><span class="tl"><b>${esc(h.verb)}</b> <code>${esc(String(h.lab).slice(0, 120))}</code></span><span class="ts">${status}</span>${IC.chev}</button>
-    <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div></span>`;
+    <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div>${v && v.view && v.view.kind === 'chart' ? `<div class="chartbox">${renderChart(v.view)}</div>` : ''}</span>`;
 }
 
 /* ───── vẽ đoạn chat ───── */
@@ -291,6 +291,7 @@ const RENDER_WIN = 150;   // số tin (không tính tin đã nén) dựng sẵn 
 let oldShown = 0, oldShownChat = null;
 function render() {
   const th = $('#thread');
+  if (typeof FIND !== 'undefined' && FIND && (!chat || FIND.chatId !== chat.id)) { FIND = null; try { findBarSync(); } catch (e) {} }
   try { if (typeof draftSwitch === 'function') draftSwitch(); } catch (e) {}
   try {
   const r = R();
@@ -610,8 +611,14 @@ async function runAgent(c) {
   catch (e) { if (!e.aborted) c._error = e.message || String(e); }
   finally {
     delete runs[c.id];
-    if (!Object.keys(runs).length) { Host.call('keepAwake', false); stopOverlayTimer(); }
+    if (!Object.keys(runs).length) { if (!BG.running()) Host.call('keepAwake', false); stopOverlayTimer(); }
     clearTimeout(saveTimers[c.id]); delete saveTimers[c.id];
+    // bản 232: thông báo tới khi lượt vừa kết thúc (lệnh nền xong, việc hẹn giờ) → mở lượt mới để agent xử lý tiếp
+    if (c._inbox && c._inbox.length) {
+      const t = c._inbox.splice(0).join('\n\n');
+      c.messages.push({ role: 'user', auto: true, ts: Date.now(), content: [{ type: 'text', text: t }] });
+      if (!(st.run && st.run.stopped) && !c._error) setTimeout(() => { if (!runs[c.id]) runAgent(c); }, 60);
+    }
     saveChat(c); refresh();
     syncOverlay();
     // app đang ẩn/màn hình tắt → báo cho người dùng biết lượt đã xong (nhiệm vụ dài)
@@ -1054,16 +1061,100 @@ async function openFind(q0) {
   const words = String(q).replace(/"/g, ' ').split(/\s+/).filter(w => w.length > 1).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   const mark = t => words.length ? t.replace(new RegExp('(' + words.join('|') + ')', 'gi'), '<mark>$1</mark>') : t;
   const top = ranked.slice(0, 30);
-  sheet(`<h3>“${esc(q)}” · ${ranked.length} tin${esc(note)}</h3><div class="find-list">${top.map(d => `<button class="find-res" data-s="${chat.messages.indexOf(d.m)}"><small>#${d.n} · ${esc(History.who(d.m))}${d.m.folded ? ' · đã nén' : ''}</small>${mark(esc(History.snippet(d.raw, pq, 200)))}</button>`).join('')}</div>`, v => jumpToMsg(+v));
+  // từ cần tô trong tin: từ người dùng gõ + cụm "…" + từ đã sửa gần đúng
+  const hitTerms = [...new Set([String(q).replace(/"/g, ' ').replace(/\s+/g, ' ').trim(), ...String(q).replace(/"/g, ' ').split(/\s+/), ...pq.terms, ...(pq.phrases || [])].map(w => String(w || '').trim()).filter(w => w.length > 1))];
+  const order = ranked.map(d => chat.messages.indexOf(d.m)).filter(i => i >= 0);
+  sheet(`<h3>“${esc(q)}” · ${ranked.length} tin${esc(note)}</h3><div class="find-list">${top.map(d => `<button class="find-res" data-s="${chat.messages.indexOf(d.m)}"><small>#${d.n} · ${esc(History.who(d.m))}${d.m.folded ? ' · đã nén' : ''}</small>${mark(esc(History.snippet(d.raw, pq, 200)))}</button>`).join('')}</div>`,
+    v => { FIND = { chatId: chat.id, q: String(q), terms: hitTerms, order, pos: Math.max(0, order.indexOf(+v)), hit: 0 }; findGo(0); });
 }
-function jumpToMsg(idx) {
+/* ───── bản 232 · tìm trong chat: nhảy tới ĐÚNG CHỮ đã tìm, tô sáng, ↑/↓ giữa các chỗ khớp ───── */
+let FIND = null;
+const foldCh = c => { const f = c.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase(); return f.length === 1 ? f : c.toLowerCase().slice(0, 1) || c; };
+const foldStr = s => { let o = ''; for (const c of s) o += foldCh(c); return o; };
+function findClear() { document.querySelectorAll('mark.find-hit').forEach(mk => { const p = mk.parentNode; if (!p) return; p.replaceChild(document.createTextNode(mk.textContent), mk); p.normalize(); }); }
+/** tô mọi chỗ khớp trong 1 tin (không phân biệt hoa/thường, dấu tiếng Việt); trả về danh sách <mark> theo thứ tự */
+const WCH = /[\p{L}\p{N}_]/u;   // chữ khớp phải bắt đầu ở đầu từ; từ ngắn (≤3) phải khớp nguyên từ
+function findMarkIn(el, terms) {
+  const ts = terms.map(t => foldStr(t)).filter(t => t.length > 1).sort((a, b) => b.length - a.length);
+  if (!ts.length) return [];
+  const nodes = [], tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.parentNode && /^(SCRIPT|STYLE|TEXTAREA)$/.test(n.parentNode.nodeName)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  while (tw.nextNode()) nodes.push(tw.currentNode);
+  const marks = [];
+  for (const n of nodes) {
+    const raw = n.nodeValue; if (!raw || raw.length < 2) continue;
+    const chars = Array.from(raw), fold = chars.map(foldCh).join('');
+    if (fold.length !== chars.length) continue;
+    const spans = []; let i = 0;
+    while (i < fold.length) {
+      let best = 0;
+      if (i === 0 || !WCH.test(fold[i - 1])) for (const t of ts) if (fold.startsWith(t, i) && (t.length > 3 || i + t.length >= fold.length || !WCH.test(fold[i + t.length]))) { best = t.length; break; }
+      if (best) { spans.push([i, i + best]); i += best; } else i++;
+    }
+    if (!spans.length) continue;
+    const frag = document.createDocumentFragment(); let last = 0;
+    for (const [a, b] of spans) {
+      if (a > last) frag.appendChild(document.createTextNode(chars.slice(last, a).join('')));
+      const mk = document.createElement('mark'); mk.className = 'find-hit'; mk.textContent = chars.slice(a, b).join(''); frag.appendChild(mk); marks.push(mk); last = b;
+    }
+    if (last < chars.length) frag.appendChild(document.createTextNode(chars.slice(last).join('')));
+    n.parentNode.replaceChild(frag, n);
+  }
+  return marks;
+}
+function findBarSync() {
+  let bar = document.getElementById('find-bar');
+  if (!FIND || !chat || FIND.chatId !== chat.id) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div'); bar.id = 'find-bar';
+    bar.innerHTML = '<span class="fb-q"></span><span class="fb-n"></span><button data-f="prev" aria-label="Chỗ khớp trước">↑</button><button data-f="next" aria-label="Chỗ khớp sau">↓</button><button data-f="close" aria-label="Đóng tìm">✕</button>';
+    bar.addEventListener('click', e => { const b = e.target.closest('[data-f]'); if (!b) return; const f = b.dataset.f; if (f === 'close') { findClear(); FIND = null; findBarSync(); } else findGo(f === 'next' ? 1 : -1); });
+    (document.getElementById('composer') || document.body).appendChild(bar);
+  }
+  bar.querySelector('.fb-q').textContent = '“' + FIND.q + '”';
+  const nh = FIND.marks ? FIND.marks.length : 0;
+  bar.querySelector('.fb-n').textContent = `tin ${FIND.pos + 1}/${FIND.order.length}` + (nh > 1 ? ` · chỗ ${FIND.hit + 1}/${nh}` : '');
+}
+/** dir 0 = mở tin hiện tại; ±1 = chỗ khớp kế tiếp / trước (hết chỗ trong tin thì sang tin khớp kế tiếp) */
+function findGo(dir) {
+  if (!FIND || !chat || FIND.chatId !== chat.id) return findBarSync();
+  if (dir && FIND.marks && FIND.marks.length) {
+    const h = FIND.hit + dir;
+    if (h >= 0 && h < FIND.marks.length && FIND.marks[h].isConnected) { FIND.hit = h; return findShow(); }
+  }
+  if (dir) { const n = FIND.order.length; FIND.pos = (FIND.pos + dir + n) % n; }
+  findClear(); FIND.marks = [];
+  const el = jumpToMsg(FIND.order[FIND.pos], true);
+  if (el) {
+    el.querySelectorAll('details:not([open])').forEach(d => { const t = d.textContent || ''; if (FIND.terms.some(w => foldStr(t).includes(foldStr(w)))) d.open = true; });
+    FIND.marks = findMarkIn(el, FIND.terms);
+  }
+  FIND.hit = dir < 0 && FIND.marks.length ? FIND.marks.length - 1 : 0;
+  findShow(el);
+}
+function findShow(el) {
+  document.querySelectorAll('mark.find-hit.cur').forEach(m => m.classList.remove('cur'));
+  const mk = FIND.marks && FIND.marks[FIND.hit];
+  if (mk) {
+    mk.classList.add('cur');
+    for (let d = mk.parentElement; d; d = d.parentElement) if (d.tagName === 'DETAILS' && !d.open) d.open = true;
+    const sc = document.getElementById('scroll');
+    if (sc) { const r = mk.getBoundingClientRect(), s = sc.getBoundingClientRect(); sc.scrollTop += (r.top - s.top) - (sc.clientHeight / 2 - r.height / 2); }
+    else mk.scrollIntoView({ block: 'center' });
+    // khối code/bảng cuộn ngang → kéo ngang tới chữ
+    for (let p = mk.parentElement; p && p.id !== 'scroll'; p = p.parentElement) if (p.scrollWidth > p.clientWidth + 4 && /auto|scroll/.test(getComputedStyle(p).overflowX)) { const r = mk.getBoundingClientRect(), pr = p.getBoundingClientRect(); p.scrollLeft += (r.left - pr.left) - p.clientWidth / 3; }
+  } else if (el) el.scrollIntoView({ block: 'center' });
+  findBarSync(); jumpSync();
+}
+function jumpToMsg(idx, quiet) {
   const m = chat && chat.messages[idx]; if (!m) return;
   const sel = () => { for (let k = idx; k >= Math.max(0, idx - 2); k--) { const el = document.querySelector(`[data-ui="${k}"],[data-mi="${k}"]`); if (el) return el; } return null; };
   let el = sel(), guard = 0;
   while (!el && guard++ < 60 && document.querySelector('[data-act="more-old"]')) { oldShown += RENDER_WIN; render(); el = sel(); }
-  if (!el) return toast(m.folded ? `Tin #${History.list(chat).indexOf(m) + 1} đã được nén — mở mục tóm tắt tương ứng để xem nguyên văn` : 'Không mở được tin này');
-  el.scrollIntoView({ block: 'center' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
-  setTimeout(() => el.classList.remove('flash'), 1800); jumpSync();
+  if (!el) { toast(m.folded ? `Tin #${History.list(chat).indexOf(m) + 1} đã được nén — mở mục tóm tắt tương ứng để xem nguyên văn` : 'Không mở được tin này'); return null; }
+  if (!quiet) el.scrollIntoView({ block: 'center' });
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1800); if (!quiet) jumpSync();
+  return el;
 }
 /* ───── bản 232 · nâng cấp: báo MẤT MẠNG (agent tự chờ có mạng rồi gửi tiếp) ───── */
 function netSync() { const b = document.getElementById('net-bar'); if (b) b.style.display = navigator.onLine === false ? '' : 'none'; }
@@ -1272,6 +1363,7 @@ function openInspect() {
     + '<div class="insp-h">🗜 Nén lịch sử (tóm tắt)</div>' + section(compacts, 'Chưa có lần nén nào. Chỉ nén khi prompt gần chạm giới hạn ngữ cảnh — đặt "Giới hạn token prompt" ở Cài đặt để nén sớm hơn.', 'compact')
     + '<div class="insp-h">🔁 Chống kẹt (phát hiện lặp)</div>' + asStatus() + section(stucks, 'Chưa phát hiện lần kẹt/lặp nào. Hệ thống chống kẹt chủ động liên tục so sánh mục tiêu mỗi lượt và băm kết quả để xem có lặp lại hay đọc lại thứ đã biết không; khi nghi kẹt sẽ ghi lại ở đây.', 'stuck')
     + '<div class="insp-h">📝 Ghi chú công việc (agent tự ghi, giữ qua nén)</div>' + (chat && chat.notes ? `<div class="aud"><div class="ao" style="white-space:pre-wrap">${esc(chat.notes)}</div></div>` : '<div class="aud"><div class="ao">Chưa có ghi chú. Agent dùng công cụ notes để ghi lại phát hiện quan trọng; ghi chú luôn được đưa vào prompt kể cả sau khi nén.</div></div>')
+    + '<div class="insp-h">⏳ Lệnh chạy nền</div>' + bgListHTML()
     + `<div class="insp-h">🧠 Trí nhớ lâu dài <span class="insp-note">(tổng ${(settings.memory || []).length} ghi nhớ xuyên phiên)</span></div>` + section(mems, 'Chưa ghi/dùng ghi nhớ lâu dài nào trong phiên này. Agent tự ghi lỗi khi lệnh thất bại và có thể gọi memory_save để nhớ sở thích/sự thật/bài học — xem & xoá trong Cài đặt › Trí nhớ.', 'memory')
     + '<div class="insp-h">🧠 Tự nhớ lại tin cũ</div>' + section(recalls, 'Chưa lần nào (chỉ chạy khi đã có tin bị nén và tìm thấy tin cũ khớp từ khoá đặc trưng). Trong lúc agent làm, app tự tìm các tin cũ liên quan tới yêu cầu của bạn; ngoài ra agent còn tự gọi history_search / history_read khi thiếu thông tin.', 'recall')
     + '<div class="insp-h">💾 Lưu kết quả lớn ra file</div>' + section(offloads, 'Chưa có kết quả lớn nào được lưu ra file.', 'offload')
@@ -1279,6 +1371,7 @@ function openInspect() {
   $('#inspectpage').classList.add('on');
 }
 $('#inspect-body').addEventListener('change', e => { if (e.target.id !== 'insp-stuckmodel' || !chat) return; chat.stuckProfile = e.target.value || ''; if (!chat.stuckProfile) delete chat.stuckProfile; saveChat(chat); openInspect(); });
+$('#inspect-body').addEventListener('click', e => { const s = e.target.closest('[data-bgstop]'); if (s) { BG.stop(s.dataset.bgstop); toast('Đã dừng lệnh nền'); openInspect(); } });
 $('#inspect-body').addEventListener('click', e => { const b = e.target.closest('[data-inspall]'); if (!b) return; const k = b.dataset.inspall; inspAll.has(k) ? inspAll.delete(k) : inspAll.add(k); openInspect(); });
 $('#btn-inspect').onclick = () => { inspAll.clear(); openInspect(); };
 $('#ins-back').onclick = () => $('#inspectpage').classList.remove('on');
@@ -1574,7 +1667,7 @@ function renderSettings() {
 
   <div class="sec" id="sec-sched">Hẹn giờ &amp; lặp</div>
   <div class="grp">
-    <div class="row"><div class="rl">Việc hẹn giờ<small>CHỈ chạy khi app đang mở. Tới giờ, Octopus tự tạo một phiên mới và chạy yêu cầu (vd mỗi sáng tóm tắt tin). Kết quả ở phiên mới trong danh sách đoạn chat; có thông báo khi chạy & khi xong</small></div></div>
+    <div class="row"><div class="rl">Việc hẹn giờ<small>Tới giờ, Octopus chạy yêu cầu: lịch tạo ở đây chạy trong một phiên mới; lịch agent tạo bằng công cụ schedule chạy ngay trong đoạn chat đã tạo nó. App đang mở thì chạy đúng giờ. App đóng hẳn thì Android hiện thông báo đúng giờ, chạm vào để chạy (lặp tối thiểu 15 phút khi app đóng; một số máy tiết kiệm pin có thể báo trễ vài phút)</small></div></div>
     <div id="sched-list">${schedListHTML()}</div>
     <div id="sched-form" style="display:none"></div>
     <button class="btn pri" id="sched-add" style="margin-top:6px">+ Thêm việc hẹn giờ</button>
@@ -1730,7 +1823,7 @@ function renderSettings() {
     const refresh = () => { const el = $('#sched-list'); if (el) el.innerHTML = schedListHTML(); };
     if (tg) { const s = (settings.schedules || []).find(x => x.id === tg.dataset.schedtoggle); if (s) { s.enabled = !s.enabled; if (s.enabled && s.kind === 'interval') s.lastRun = Date.now(); saveSettings(); refresh(); toast(s.enabled ? 'Đã bật' : 'Đã tắt'); } }
     else if (ed) { const s = (settings.schedules || []).find(x => x.id === ed.dataset.schededit); if (s) { _schedEdit = s.id; const f = $('#sched-form'); f.style.display = ''; f.innerHTML = schedFormHTML(s); wireSchedForm(); } }
-    else if (dl) { settings.schedules = (settings.schedules || []).filter(x => x.id !== dl.dataset.scheddel); saveSettings(); refresh(); toast('Đã xoá'); }
+    else if (dl) { settings.schedules = (settings.schedules || []).filter(x => x.id !== dl.dataset.scheddel); saveSettings(); schedSyncNative(); refresh(); toast('Đã xoá'); }
   };
   if ($('#s-pretrim')) $('#s-pretrim').onclick = e => {
     settings.preTrim = e.currentTarget.classList.toggle('on'); saveSettings();
@@ -1945,24 +2038,166 @@ $('#t-quick').innerHTML = ['ls -la', 'cd /sdcard', 'apk add python3', 'apk add n
   .map(c => `<button data-c="${esc(c)}">${esc(c)}</button>`).join('');
 $('#t-quick').onclick = e => { const b = e.target.closest('[data-c]'); if (b && !term.busy) trun(b.dataset.c); };
 
+/* ───── bản 232 · LỆNH CHẠY NỀN: nối với giao diện ───── */
+BG.chatOf = id => (chat && chat.id === id) ? chat : (() => { try { return loadChat(id); } catch (e) { return null; } })();
+BG.onChange = j => {
+  if (j && j.status === 'running') Host.call('keepAwake', true);   // giữ app sống khi còn lệnh nền chạy
+  else if (!BG.running() && !Object.keys(runs).length) Host.call('keepAwake', false);
+  if (j) { const c = BG.chatOf(j.chatId); if (c && c !== chat) saveChat(c); else if (c) saveChatSoon(c); }
+  if ($('#inspectpage') && $('#inspectpage').classList.contains('on')) { try { openInspect(); } catch (e) {} }
+};
+BG.onDone = async j => {
+  const c = BG.chatOf(j.chatId); if (!c) return;
+  const vi = (settings.promptLang || 'vi') === 'vi';
+  const tail = await BG.tail(j, 20);
+  const text = vi
+    ? `🔔 [Thông báo tự động] Lệnh chạy nền #${j.id} «${j.name}» ${BG.statusTxt(j)}.\n20 dòng cuối của đầu ra:\n${cut1(tail, 3000) || '(không có đầu ra)'}\n(Log đầy đủ: ${j.log}). Hãy xử lý tiếp theo kết quả này.`
+    : `🔔 [Automatic notice] Background command #${j.id} «${j.name}» ${BG.statusTxt(j).replace('đã xong', 'finished').replace('bị lỗi', 'failed').replace('sau', 'after')}.\nLast 20 lines of output:\n${cut1(tail, 3000) || '(no output)'}\n(Full log: ${j.log}). Continue based on this result.`;
+  const short = `${j.status === 'done' ? '✓' : '⚠'} Lệnh nền «${j.name}» ${BG.statusTxt(j)}`;
+  if (!j.notify) { toast(short); saveChat(c); return; }
+  if (runs[c.id]) (c._inbox = c._inbox || []).push(text);   // agent đang chạy → chèn vào lượt hiện tại
+  else {
+    c.messages.push({ role: 'user', auto: true, ts: Date.now(), content: [{ type: 'text', text }] });
+    saveChat(c);
+    if (settings.bgAutoTurn !== false) runAgent(c);   // tự mở lượt mới để agent xử lý tiếp
+  }
+  if (document.hidden) { try { Host.call('notify', short, cut1(tail.split('\n').slice(-2).join(' '), 120)); } catch (e) {} }
+  else if (chat !== c) toast(short);
+  if (chat === c) renderSoon(); renderDrawer();
+};
+function bgListHTML() {
+  if (!chat) return '';
+  const mem = BG.list(chat.id), seen = new Set(mem.map(j => j.id));
+  const all = [...mem, ...(chat.bgJobs || []).filter(x => !seen.has(x.id)).map(x => BG.stale(chat, x.id))].slice(-12).reverse();
+  if (!all.length) return '<div class="aud"><div class="ao">Chưa có lệnh chạy nền. Agent dùng công cụ bg_run cho lệnh lâu (build, tải lớn…) và được báo tự động khi xong.</div></div>';
+  return all.map(j => `<div class="aud"><div class="ah"><span class="ai">${j.status === 'running' ? '⏳' : j.status === 'done' ? '✓' : '⚠'}</span><b>#${esc(j.id)} ${esc(j.name)}</b>${j.status === 'running' ? `<button class="insp-more" data-bgstop="${esc(j.id)}" style="margin-left:auto;color:var(--err)">Dừng</button>` : ''}</div><div class="ao">${esc(BG.statusTxt(j))}<br><code>${esc(cut1(j.cmd, 160))}</code></div></div>`).join('');
+}
+
+/* ───── bản 232 · BIỂU ĐỒ & SƠ ĐỒ: vẽ SVG từ dữ liệu (chữ đều được escape, không có script) ───── */
+const CH_COLORS = ['#c96442', '#4f7fbf', '#4f8a3c', '#b58a1b', '#8a5cb5', '#2b9a9a', '#c2477a', '#6b7280', '#d9822b', '#3f6e4f', '#7a5230', '#4b5fd6'];
+function niceScale(lo, hi, ticks) {
+  if (lo === hi) { hi = lo + 1; lo = Math.min(0, lo); }
+  const raw = (hi - lo) / Math.max(1, ticks), p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+  return { lo: Math.floor(lo / step) * step, hi: Math.ceil(hi / step) * step, step };
+}
+const fmtNum = v => { const a = Math.abs(v); return a >= 1e9 ? +(v / 1e9).toFixed(1) + 'B' : a >= 1e6 ? +(v / 1e6).toFixed(1) + 'M' : a >= 1e4 ? +(v / 1e3).toFixed(1) + 'k' : String(+v.toFixed(2)); };
+function renderChart(v) {
+  try {
+    const title = v.title ? `<div class="ch-title">${esc(v.title)}</div>` : '';
+    if (v.type === 'svg') {
+      let svg = String(v.svg || '');
+      if (!/xmlns=/.test(svg)) svg = svg.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+      // hiển thị qua <img>: trình duyệt KHÔNG chạy script và KHÔNG tải tài nguyên ngoài trong ảnh SVG
+      const b64 = btoa(unescape(encodeURIComponent(svg)));
+      return title + `<img class="zoomable ch-img" alt="${esc(v.title || 'hình SVG')}" src="data:image/svg+xml;base64,${b64}">`;
+    }
+    if (v.type === 'flow') return title + flowSVG(v);
+    if (v.type === 'pie') return title + pieSVG(v);
+    return title + xySVG(v);
+  } catch (e) { return `<div class="pv">Không vẽ được: ${esc(e.message || String(e))}</div>`; }
+}
+function legendHTML(names) {
+  return names.length > 1 ? `<div class="ch-leg">${names.map((n, k) => `<span><i style="background:${CH_COLORS[k % CH_COLORS.length]}"></i>${esc(n)}</span>`).join('')}</div>` : '';
+}
+function xySVG(v) {
+  const W = 640, H = 300, L = 52, R = 12, T = 14, B = 64, pw = W - L - R, ph = H - T - B;
+  const vals = v.series.flatMap(s => s.data).filter(x => x != null);
+  const sc = niceScale(Math.min(0, ...vals), Math.max(0, ...vals), 5);
+  const y = x => T + ph - (x - sc.lo) / (sc.hi - sc.lo) * ph;
+  const n = v.labels.length, slot = pw / n;
+  let g = '';
+  for (let t = sc.lo; t <= sc.hi + sc.step / 2; t += sc.step) g += `<line x1="${L}" x2="${W - R}" y1="${y(t).toFixed(1)}" y2="${y(t).toFixed(1)}" class="ch-grid"/><text x="${L - 6}" y="${(y(t) + 4).toFixed(1)}" text-anchor="end" class="ch-ax">${esc(fmtNum(t))}</text>`;
+  const every = Math.ceil(n / 14), rot = n > 8;
+  v.labels.forEach((lab, k) => { if (k % every) return; const x = L + slot * (k + 0.5); g += `<text x="${x.toFixed(1)}" y="${T + ph + 16}" class="ch-ax" text-anchor="${rot ? 'end' : 'middle'}"${rot ? ` transform="rotate(-35 ${x.toFixed(1)} ${T + ph + 16})"` : ''}>${esc(cut1(lab, 16))}</text>`; });
+  if (v.type === 'bar') {
+    const m = v.series.length, bw = Math.max(2, slot * 0.8 / m);
+    v.series.forEach((s, si) => s.data.forEach((d, k) => {
+      if (d == null) return; const x = L + slot * k + slot * 0.1 + bw * si, y0 = y(0), y1 = y(d);
+      g += `<rect class="ch-bar" x="${x.toFixed(1)}" y="${Math.min(y0, y1).toFixed(1)}" width="${(bw - 1).toFixed(1)}" height="${Math.max(1, Math.abs(y1 - y0)).toFixed(1)}" fill="${CH_COLORS[si % CH_COLORS.length]}"><title>${esc(s.name ? s.name + ' · ' : '')}${esc(v.labels[k])}: ${esc(String(d))}${esc(v.unit ? ' ' + v.unit : '')}</title></rect>`;
+    }));
+  } else {
+    v.series.forEach((s, si) => {
+      const c = CH_COLORS[si % CH_COLORS.length], pts = s.data.map((d, k) => d == null ? null : [L + slot * (k + 0.5), y(d)]);
+      let path = '', pen = false;
+      pts.forEach(p => { if (!p) { pen = false; return; } path += (pen ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1); pen = true; });
+      g += `<path class="ch-line" d="${path}" fill="none" stroke="${c}" stroke-width="2.2"/>`;
+      if (n <= 40) pts.forEach((p, k) => { if (p) g += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3" fill="${c}"><title>${esc(s.name ? s.name + ' · ' : '')}${esc(v.labels[k])}: ${esc(String(s.data[k]))}${esc(v.unit ? ' ' + v.unit : '')}</title></circle>`; });
+    });
+  }
+  g += `<line x1="${L}" x2="${W - R}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" class="ch-axis"/>`;
+  const unit = v.unit ? `<text x="${L - 6}" y="${T - 2}" text-anchor="end" class="ch-ax">${esc(v.unit)}</text>` : '';
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img">${unit}${g}</svg>` + legendHTML(v.series.map(s => s.name).filter(Boolean));
+}
+function pieSVG(v) {
+  const d = v.series[0].data.map(x => x == null ? 0 : x), tot = d.reduce((a, b) => a + b, 0) || 1;
+  const cx = 110, cy = 110, r = 100;
+  let a0 = -Math.PI / 2, g = '';
+  d.forEach((x, k) => {
+    if (!x) return; const a1 = a0 + x / tot * Math.PI * 2, c = CH_COLORS[k % CH_COLORS.length];
+    const tip = `<title>${esc(v.labels[k])}: ${esc(String(x))}${esc(v.unit ? ' ' + v.unit : '')} (${(x / tot * 100).toFixed(1)}%)</title>`;
+    if (x / tot > 0.9999) g += `<circle class="ch-slice" cx="${cx}" cy="${cy}" r="${r}" fill="${c}">${tip}</circle>`;
+    else g += `<path class="ch-slice" d="M${cx} ${cy}L${(cx + r * Math.cos(a0)).toFixed(2)} ${(cy + r * Math.sin(a0)).toFixed(2)}A${r} ${r} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${(cx + r * Math.cos(a1)).toFixed(2)} ${(cy + r * Math.sin(a1)).toFixed(2)}Z" fill="${c}">${tip}</path>`;
+    a0 = a1;
+  });
+  const leg = `<div class="ch-leg ch-legv">${v.labels.map((l, k) => d[k] ? `<span><i style="background:${CH_COLORS[k % CH_COLORS.length]}"></i>${esc(l)} · ${esc(fmtNum(d[k]))}${esc(v.unit ? ' ' + v.unit : '')} (${(d[k] / tot * 100).toFixed(1)}%)</span>` : '').join('')}</div>`;
+  return `<div class="ch-pie"><svg class="chart" viewBox="0 0 220 220" role="img" style="max-width:220px">${g}</svg>${leg}</div>`;
+}
+function flowSVG(v) {
+  const N = v.nodes, E = v.edges, idx = new Map(N.map((n, k) => [n.id, k]));
+  // xếp tầng: tầng của một khối = đường dài nhất từ khối gốc (bỏ cạnh tạo vòng)
+  const rank = N.map(() => 0), indeg = N.map(() => 0), out = N.map(() => []);
+  E.forEach(e => { const a = idx.get(e.from), b = idx.get(e.to); if (a === b) return; out[a].push(b); indeg[b]++; });
+  const q = N.map((_, k) => k).filter(k => !indeg[k]), deg = indeg.slice(), seen = new Set();
+  if (!q.length) q.push(0);
+  while (q.length) { const a = q.shift(); if (seen.has(a)) continue; seen.add(a); for (const b of out[a]) { rank[b] = Math.max(rank[b], rank[a] + 1); if (--deg[b] <= 0) q.push(b); } }
+  N.forEach((_, k) => { if (!seen.has(k)) rank[k] = Math.max(rank[k], 0); });
+  const layers = []; N.forEach((_, k) => (layers[rank[k]] = layers[rank[k]] || []).push(k));
+  const lines = s => { const w = String(s).split(/\s+/), o = []; let cur = ''; for (const x of w) { if ((cur + ' ' + x).trim().length > 18 && cur) { o.push(cur); cur = x; } else cur = (cur + ' ' + x).trim(); } if (cur) o.push(cur); return o.slice(0, 3); };
+  const BW = 150, BH = 54, GX = 30, GY = 46, LR = v.dir === 'LR';
+  const maxW = Math.max(...layers.map(l => (l || []).length));
+  const pos = [];
+  layers.forEach((l, r) => (l || []).forEach((k, i) => {
+    const off = (maxW - l.length) / 2 + i;
+    pos[k] = LR ? { x: 10 + r * (BW + GY + 20), y: 10 + off * (BH + GX) } : { x: 10 + off * (BW + GX), y: 10 + r * (BH + GY) };
+  }));
+  const W = Math.max(...pos.map(p => p.x)) + BW + 10, H = Math.max(...pos.map(p => p.y)) + BH + 10;
+  let g = '<defs><marker id="ch-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ch-arrh"/></marker></defs>';
+  E.forEach(e => {
+    const a = pos[idx.get(e.from)], b = pos[idx.get(e.to)]; if (!a || !b || a === b) return;
+    let x1, y1, x2, y2;
+    if (LR) { x1 = a.x + BW; y1 = a.y + BH / 2; x2 = b.x; y2 = b.y + BH / 2; if (b.x <= a.x) { x1 = a.x + BW / 2; y1 = a.y + BH; x2 = b.x + BW / 2; y2 = b.y + BH; } }
+    else { x1 = a.x + BW / 2; y1 = a.y + BH; x2 = b.x + BW / 2; y2 = b.y; if (b.y <= a.y) { x1 = a.x + BW; y1 = a.y + BH / 2; x2 = b.x + BW; y2 = b.y + BH / 2; } }
+    const back = LR ? b.x <= a.x : b.y <= a.y;
+    const c = back ? (LR ? `M${x1} ${y1}C${x1} ${y1 + 40} ${x2} ${y2 + 40} ${x2} ${y2}` : `M${x1} ${y1}C${x1 + 40} ${y1} ${x2 + 40} ${y2} ${x2} ${y2}`)
+      : LR ? `M${x1} ${y1}C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}` : `M${x1} ${y1}C${x1} ${(y1 + y2) / 2} ${x2} ${(y1 + y2) / 2} ${x2} ${y2}`;
+    g += `<path d="${c}" class="ch-edge" fill="none" marker-end="url(#ch-arr)"/>`;
+    if (e.label) g += `<text x="${((x1 + x2) / 2 + (back ? 30 : 4)).toFixed(1)}" y="${((y1 + y2) / 2 - 3).toFixed(1)}" class="ch-elab">${esc(e.label)}</text>`;
+  });
+  N.forEach((n, k) => {
+    const p = pos[k], ls = lines(n.label), y0 = p.y + BH / 2 - (ls.length - 1) * 8 + 4;
+    g += `<g class="ch-node"><rect x="${p.x}" y="${p.y}" width="${BW}" height="${BH}" rx="10" fill="${CH_COLORS[rank[k] % CH_COLORS.length]}22" stroke="${CH_COLORS[rank[k] % CH_COLORS.length]}"/>` +
+      ls.map((t, i) => `<text x="${p.x + BW / 2}" y="${y0 + i * 16}" text-anchor="middle" class="ch-ntext">${esc(t)}</text>`).join('') + '</g>';
+  });
+  return `<svg class="chart ch-flow" viewBox="0 0 ${W} ${H}" role="img" style="max-width:${Math.max(W, 200)}px">${g}</svg>`;
+}
+
 /* ───── Hẹn giờ & lặp (CHỈ chạy khi app đang mở) ───── */
 let _schedTimer = null; const _schedSession = Date.now(); let _schedEdit = null;
 const SCHED_KINDS = { interval: 'Lặp lại mỗi N phút', daily: 'Hằng ngày lúc HH:MM', once: 'Một lần', open: 'Mỗi khi mở app' };
 const _hhmmNow = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 const _schedRunning = sid => Object.values(runs).some(r => r && r.run && r.run.chat && r.run.chat.fromSchedule === sid);
-function schedSummary(s) {
-  if (s.kind === 'interval') return `mỗi ${s.everyMin || 60} phút`;
-  if (s.kind === 'daily') return `hằng ngày lúc ${s.hhmm || '08:00'}`;
-  if (s.kind === 'once') return 'một lần' + (s.at ? ' · ' + new Date(s.at).toLocaleString('vi-VN') : '');
-  if (s.kind === 'open') return 'mỗi khi mở app';
-  return s.kind;
-}
+function schedSummary(s) { return schedDesc(s); }   // bản 232: dùng chung với công cụ schedule (có cả thứ trong tuần)
 function schedDue(s, now) {
   if (!s || !s.enabled) return false;
   if (s.kind === 'once') return !s.lastRun && s.at && now >= s.at;
   if (s.kind === 'open') return s._session !== _schedSession;
   if (s.kind === 'interval') return now - (s.lastRun || 0) >= Math.max(1, +s.everyMin || 60) * 60000;
-  if (s.kind === 'daily') return _hhmmNow() === (s.hhmm || '08:00') && s._day !== new Date().toDateString();
+  if (s.kind === 'daily') {
+    const dow = new Date().getDay() || 7;
+    if (Array.isArray(s.days) && s.days.length && !s.days.includes(dow)) return false;
+    return _hhmmNow() === (s.hhmm || '08:00') && s._day !== new Date().toDateString();
+  }
   return false;
 }
 function fireSchedule(s) {
@@ -1970,23 +2205,55 @@ function fireSchedule(s) {
   s.lastRun = now; s._session = _schedSession; s._day = new Date().toDateString();
   if (s.kind === 'once') s.enabled = false;
   saveSettings();
-  const c = newChat(); c.title = s.name || 'Việc hẹn giờ'; c.fromSchedule = s.id;
-  c.messages.push({ role: 'user', ts: now, content: [{ type: 'text', text: String(s.prompt || '') }] });
+  schedSyncNative();
+  // bản 232: lịch agent tạo (có chatId) chạy NGAY TRONG đoạn chat đó (agent thấy lịch sử); lịch tạo ở Cài đặt → phiên mới như cũ
+  let c = null;
+  if (s.chatId) { try { c = (chat && chat.id === s.chatId) ? chat : loadChat(s.chatId); } catch (e) { c = null; } }
+  const head = `⏰ Việc hẹn giờ «${s.name || 'không tên'}» (${schedDesc(s)}):\n`;
+  if (c && runs[c.id]) {   // agent đang bận trong đoạn chat đó → chèn vào lượt đang chạy, không mở lượt song song
+    (c._inbox = c._inbox || []).push(head + String(s.prompt || ''));
+    toast('⏰ ' + (s.name || 'Việc hẹn giờ') + ': đã gửi vào lượt đang chạy');
+    return;
+  }
+  if (!c) { c = newChat(); c.title = s.name || 'Việc hẹn giờ'; }
+  c.fromSchedule = s.id;
+  c.messages.push({ role: 'user', ts: now, sched: s.id, content: [{ type: 'text', text: (s.chatId ? head : '') + String(s.prompt || '') }] });
   saveChat(c);
   toast('⏰ Chạy việc hẹn giờ: ' + (s.name || String(s.prompt || '').slice(0, 30)));
   try { Host.call('notify', '⏰ ' + (s.name || 'Việc hẹn giờ'), String(s.prompt || '').slice(0, 120)); } catch (e) {}
   runAgent(c); renderDrawer();
 }
+/** bản 232: đặt báo thức Android cho mọi lịch → tới giờ vẫn báo (và mở app chạy) kể cả khi app đã đóng. */
+function schedSyncNative() {
+  try {
+    const list = (settings.schedules || []).filter(s => s.enabled !== false && s.kind !== 'open' && !(s.kind === 'once' && s.lastRun)).map(s => {
+      const [hh, mm] = String(s.hhmm || '08:00').split(':').map(x => +x || 0);
+      return { id: s.id, name: s.name || 'Việc hẹn giờ', prompt: String(s.prompt || ''), type: s.kind, enabled: true, at: +s.at || 0, everyMin: Math.max(15, +s.everyMin || 60), hh, mm, days: Array.isArray(s.days) ? s.days : [] };
+    });
+    Host.call('scheduleSync', JSON.stringify(list));
+  } catch (e) {}
+}
+/** Báo thức Android nổ (app vừa được mở/đưa lên từ thông báo) → chạy lịch đó nếu chưa chạy trong ~90 giây qua. */
+function takeNativeSched() {
+  let p = null; try { p = Host.call('pendingScheduled'); } catch (e) {}
+  if (!p) return;
+  let o = null; try { o = JSON.parse(p); } catch (e) { return; }
+  const s = (settings.schedules || []).find(x => x.id === o.id);
+  if (s) { if (!_schedRunning(s.id) && Date.now() - (s.lastRun || 0) > 90000) fireSchedule(s); return; }
+  if (o.prompt) fireSchedule({ id: 'tmp' + Date.now(), name: o.name || 'Việc hẹn giờ', prompt: o.prompt, kind: 'once', enabled: true });   // lịch đã bị xoá khỏi danh sách nhưng báo thức cũ vẫn nổ
+}
+Sched.settings = () => settings;
+Sched.onChange = () => { saveSettings(); schedSyncNative(); const el = $('#sched-list'); if (el) el.innerHTML = schedListHTML(); };
 function tickSchedules() {
   const now = Date.now();
   for (const s of (settings.schedules || [])) { if (_schedRunning(s.id)) continue; if (schedDue(s, now)) fireSchedule(s); }
 }
-function startScheduler() { if (_schedTimer) return; try { tickSchedules(); } catch (e) {} _schedTimer = setInterval(() => { try { tickSchedules(); } catch (e) {} }, 30000); }
+function startScheduler() { if (_schedTimer) return; try { takeNativeSched(); } catch (e) {} try { tickSchedules(); } catch (e) {} try { schedSyncNative(); } catch (e) {} _schedTimer = setInterval(() => { try { tickSchedules(); } catch (e) {} }, 30000); }
 window.__tickSchedules = tickSchedules;   // cho e2e kích hoạt thủ công
 function schedListHTML() {
   const list = settings.schedules || [];
   if (!list.length) return '<div class="aud"><div class="ao">Chưa có việc hẹn giờ nào.</div></div>';
-  return list.map(s => `<div class="aud"><div class="ah"><span class="ai">⏰</span><b>${esc(s.name || '(không tên)')}</b><div class="sw ${s.enabled ? 'on' : ''}" data-schedtoggle="${esc(s.id)}" style="margin-left:auto"></div></div><div class="ao">${esc(schedSummary(s))} · ${esc((s.prompt || '').slice(0, 60))}</div><div style="display:flex;gap:8px;margin-top:4px"><button class="insp-more" data-schededit="${esc(s.id)}">Sửa</button><button class="insp-more" data-scheddel="${esc(s.id)}" style="color:var(--err)">Xoá</button></div></div>`).join('');
+  return list.map(s => `<div class="aud"><div class="ah"><span class="ai">⏰</span><b>${esc(s.name || '(không tên)')}</b><div class="sw ${s.enabled ? 'on' : ''}" data-schedtoggle="${esc(s.id)}" style="margin-left:auto"></div></div><div class="ao">${esc(schedSummary(s))}${s.chatId ? ' · trong đoạn chat đã tạo' : ''}${schedNext(s) ? ' · lần tới ' + esc(new Date(schedNext(s)).toLocaleString('vi-VN')) : ''} · ${esc((s.prompt || '').slice(0, 60))}</div><div style="display:flex;gap:8px;margin-top:4px"><button class="insp-more" data-schededit="${esc(s.id)}">Sửa</button><button class="insp-more" data-scheddel="${esc(s.id)}" style="color:var(--err)">Xoá</button></div></div>`).join('');
 }
 function schedFormHTML(s) {
   s = s || { kind: 'daily', enabled: true, hhmm: '08:00', everyMin: 60 };
@@ -1998,12 +2265,13 @@ function schedFormHTML(s) {
     <div class="row"><div class="rl">Kiểu lặp</div><select id="sf-kind" style="padding:8px 10px;border-radius:10px">${Object.entries(SCHED_KINDS).map(([k, v]) => `<option value="${k}" ${s.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     <div class="row" id="sf-row-interval" style="${s.kind === 'interval' ? '' : 'display:none'}"><div class="rl">Mỗi (phút)</div><input type="number" id="sf-every" min="1" value="${+s.everyMin || 60}"></div>
     <div class="row" id="sf-row-daily" style="${s.kind === 'daily' ? '' : 'display:none'}"><div class="rl">Lúc (HH:MM)</div><input id="sf-hhmm" value="${esc(s.hhmm || '08:00')}" placeholder="08:00"></div>
+    <div class="row" id="sf-row-days" style="${s.kind === 'daily' ? '' : 'display:none'}"><div class="rl">Ngày<small>Bỏ trống = mọi ngày</small></div><div class="sf-days">${[1, 2, 3, 4, 5, 6, 7].map(d => `<label><input type="checkbox" value="${d}" ${Array.isArray(s.days) && s.days.includes(d) ? 'checked' : ''}>${SCHED_DOW[d]}</label>`).join('')}</div></div>
     <div class="row" id="sf-row-once" style="${s.kind === 'once' ? '' : 'display:none'}"><div class="rl">Thời điểm</div><input type="datetime-local" id="sf-at" value="${atVal}"></div>
     <div style="display:flex;gap:8px;margin-top:6px"><button class="btn pri" id="sf-save">Lưu</button><button class="btn" id="sf-cancel">Huỷ</button></div>
   </div>`;
 }
 function wireSchedForm() {
-  if ($('#sf-kind')) $('#sf-kind').onchange = e => { const k = e.target.value; const sh = (id, on) => { const r = $(id); if (r) r.style.display = on ? '' : 'none'; }; sh('#sf-row-interval', k === 'interval'); sh('#sf-row-daily', k === 'daily'); sh('#sf-row-once', k === 'once'); };
+  if ($('#sf-kind')) $('#sf-kind').onchange = e => { const k = e.target.value; const sh = (id, on) => { const r = $(id); if (r) r.style.display = on ? '' : 'none'; }; sh('#sf-row-interval', k === 'interval'); sh('#sf-row-daily', k === 'daily'); sh('#sf-row-days', k === 'daily'); sh('#sf-row-once', k === 'once'); };
   if ($('#sf-cancel')) $('#sf-cancel').onclick = () => { _schedEdit = null; const f = $('#sched-form'); if (f) f.style.display = 'none'; };
   if ($('#sf-save')) $('#sf-save').onclick = () => {
     const name = $('#sf-name').value.trim(), p = $('#sf-prompt').value.trim(), kind = $('#sf-kind').value;
@@ -2016,8 +2284,10 @@ function wireSchedForm() {
     s.at = ($('#sf-at') && $('#sf-at').value) ? new Date($('#sf-at').value).getTime() : 0;
     if (kind === 'interval' && !_schedEdit) s.lastRun = Date.now();   // mới tạo thì KHÔNG chạy ngay, chờ đủ chu kỳ
     if (kind === 'once') { s.lastRun = 0; }
+    const days = [...document.querySelectorAll('.sf-days input:checked')].map(x => +x.value);
+    s.days = kind === 'daily' && days.length && days.length < 7 ? days : undefined;
     if (!_schedEdit) settings.schedules.push(s);
-    saveSettings(); _schedEdit = null;
+    saveSettings(); schedSyncNative(); _schedEdit = null;
     const f = $('#sched-form'); if (f) f.style.display = 'none';
     const el = $('#sched-list'); if (el) el.innerHTML = schedListHTML();
     toast('Đã lưu việc hẹn giờ');
@@ -2071,5 +2341,6 @@ try { if (window.Native && Native.uiReady) Native.uiReady(); } catch (e) {}   //
 document.addEventListener('visibilitychange', () => {
   syncOverlay();
   if (document.hidden) return;
+  try { takeNativeSched(); tickSchedules(); } catch (e) {}   // bản 232: báo thức Android vừa mở app / app quay lại → chạy lịch tới hạn
   render();
 });
