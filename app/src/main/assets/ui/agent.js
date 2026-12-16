@@ -1210,7 +1210,7 @@ function compactLimit(cfg, nCtx, settings, chat) {
   let tokens, src;
   if (lim > 0 && lim <= modelTok) { tokens = lim; src = 'Giới hạn token prompt'; }
   else { tokens = modelTok; src = lim > 0 ? (cfg.ctx ? `Ngữ cảnh tối đa của hồ sơ model (${cfg.ctx}) nhỏ hơn giới hạn ${lim}` : `ngữ cảnh máy chủ (${nCtx}) nhỏ hơn giới hạn ${lim}`) : (cfg.ctx ? `Ngữ cảnh tối đa của hồ sơ model (${cfg.ctx})` : `ngữ cảnh máy chủ/mặc định (${nCtx})`); }
-  return { tokens, chars: Math.floor(tokens * 2.6 * scale), src, nCtx, scale };
+  return { tokens, chars: Math.floor(tokens * 2.6 * scale), src, nCtx, scale, floor: src === 'Giới hạn token prompt' ? 1000 : 3000 };   // sàn: có giới hạn token prompt thì cho xuống 1000 ký tự (như bản cũ)
 }
 /** Server báo không nhận được ảnh (model text-only / server chưa nạp mmproj)? */
 function imageUnsupported(e) {
@@ -1626,12 +1626,19 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
    * Nén phân tầng — KHÔNG xoá tin nào: cụm tin cũ được đánh dấu folded (vẫn lưu, vẫn hiện, agent đọc lại bằng history_read)
    * và một ghi chú tóm tắt L1 được chèn ngay sau cụm đó; đủ MERGE ghi chú L1 thì gộp thành L2…
    */
+  /** Ghi MỘT sự kiện nén vào Kiểm tra — chỉ phần vừa nén ở bước này (không liệt kê lại các bản tóm tắt cũ). */
+  _compactEvent(ranges, notes, liveN) {
+    if (!this.h.onDebug || !ranges.length) return;
+    const sums = this.chat.messages.filter(m => m.summary).length;
+    const body = `📍 Lần này nén: ${ranges.join(', ')}\n(tin gốc vẫn giữ nguyên trong đoạn chat, bấm mục nén để mở lại)\n\n` + notes.map(n => textOf(n.content)).join('\n\n────────\n\n');
+    this.h.onDebug('compact', `Đã nén tin nhắn ${ranges.join(', ')} (còn ${sums} tóm tắt + ${liveN} tin mới; tin cũ vẫn giữ nguyên để đọc lại)`, '', body);
+  }
   async maybeCompact(cfg, nCtx, sysLen) {
     if (this.settings.summarize === false || this.stopped) return;
     const chat = this.chat;
     // Giữ NHIỀU tin nhất có thể: chỉ chừa chỗ cho câu trả lời + system, phần còn lại của ngữ cảnh dành hết cho tin nhắn.
     const lim = compactLimit(cfg, nCtx, this.settings, chat);
-    const budget = Math.max(3000, lim.chars - sysLen);
+    const budget = Math.max(lim.floor, lim.chars - sysLen);
     chat._ctxInfo = { nCtx, tokens: lim.tokens, src: lim.src, scale: lim.scale, t: Date.now() };   // màn Kiểm tra hiện NGƯỠNG THẬT đang dùng
     const sz = arr => arr.reduce((a, m) => a + msgChars(m.content) + 20, 0);
     const CHUNK = Math.max(2, +this.settings.compactChunk || 10);          // số tin gộp mỗi lần nén
@@ -1649,7 +1656,7 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     if (this.h.onRetry) this.h.onRetry('Lịch sử dài — đang nén (tóm tắt phân tầng)…');
     while (promptSize() > target && rounds++ < MAXROUNDS && !this.stopped) {
       this._lastMerge = null;
-      this._lastMergeNote = null; if (llm < MAXLLM && await this._mergeLevel(cfg, MERGE)) { calls++; llm++; changed = true; if (this._lastMerge) ranges.push(`#${this._lastMerge.from}–#${this._lastMerge.to} → cấp ${this._lastMerge.level}`); if (this._lastMergeNote) madeNotes.push(this._lastMergeNote); continue; }   // ưu tiên gộp tầng nếu dồn nhiều ghi chú
+      this._lastMergeNote = null; if (llm < MAXLLM && await this._mergeLevel(cfg, MERGE)) { calls++; llm++; changed = true; if (this._lastMerge) ranges.push(`#${this._lastMerge.from}–#${this._lastMerge.to} → cấp ${this._lastMerge.level}`); if (this._lastMergeNote) madeNotes.push(this._lastMergeNote); this._compactEvent(ranges.slice(-1), this._lastMergeNote ? [this._lastMergeNote] : [], live().length); continue; }   // ưu tiên gộp tầng nếu dồn nhiều ghi chú
       if (this.stopped) break;
       const raws = live(), avail = raws.length - KEEP;
       if (avail < 2) break;
@@ -1687,16 +1694,12 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
       const note = { role: 'user', summary: true, level: 1, ts: Date.now(), from, to, content: [{ type: 'text', text: `[TÓM TẮT tin #${from}–#${to}]\n${parts}` }] };
       chat.messages.splice(chat.messages.indexOf(chunk[chunk.length - 1]) + 1, 0, note);
       ranges.push(`#${from}–#${to}`); madeNotes.push(note); folded += take; changed = true;
+      this._compactEvent([`#${from}–#${to}`], [note], live().length);   // bản 232: MỖI cụm một sự kiện (một lần nén có thể làm nhiều cụm để bắt kịp)
     }
     if (this.h.onRetry) this.h.onRetry(null);
     if (changed) {
       this._promptPeak = 0; this._dropNotified = false;   // nén CHỦ Ý làm prompt nhỏ lại → không tính là "tụt ngữ cảnh"
-      const sums = chat.messages.filter(m => m.summary);
-      const rtext = ranges.length ? `Đã nén tin nhắn ${ranges.join(', ')}` : `Đã nén ${folded} lượt cũ`;
-      // CHỈ hiện phần vừa nén trong lần này (không liệt kê lại mọi bản tóm tắt cũ)
-      const body = (ranges.length ? `📍 Lần này nén: ${ranges.join(', ')}\n(tin gốc vẫn giữ nguyên trong đoạn chat, bấm mục nén để mở lại)\n\n` : '')
-        + madeNotes.map(n => textOf(n.content)).join('\n\n────────\n\n');
-      if (this.h.onDebug) this.h.onDebug('compact', `${rtext} (còn ${sums.length} tóm tắt + ${live().length} tin mới; tin cũ vẫn giữ nguyên để đọc lại)`, '', body);
+      if (!ranges.length && this.h.onDebug) this.h.onDebug('compact', `Đã nén ${folded} lượt cũ`, '', '');
       if (this.h.onChange) this.h.onChange();
     }
   }
@@ -2000,7 +2003,7 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
         const sys = systemPrompt(chat, this.settings);
 
         // trừ luôn độ dài system prompt (nó cũng chiếm ngữ cảnh) để model ngữ cảnh nhỏ vẫn vừa
-        let fullBudget = Math.max(3000, compactLimit(cfg, nCtx, SETTINGS, chat).chars - sys.length);   // cùng ngưỡng với maybeCompact
+        const _cl = compactLimit(cfg, nCtx, SETTINGS, chat); let fullBudget = Math.max(_cl.floor, _cl.chars - sys.length);   // cùng ngưỡng với maybeCompact
         // Giới hạn token prompt do người dùng đặt (nếu có): ép prompt không vượt mức này
         const hasLimit = +SETTINGS.promptLimit > 0;
 

@@ -161,7 +161,8 @@ migrateProfiles();
 
 function newChat() { return { id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: '', created: Date.now(), updated: Date.now(), messages: [], cwd: null, allow: {}, views: {} }; }
 const saveTimers = {};
-function saveChatSoon(c) {   // lưu trễ ~1,5 giây, gộp nhiều thay đổi liên tiếp làm một lần ghi
+function saveChatSoon(c) {   // đoạn chat DÀI: lưu trễ ~1,5 giây, gộp nhiều thay đổi liên tiếp làm một lần ghi; đoạn ngắn lưu ngay như cũ
+  if (c.messages.length < 300) return saveChat(c);
   if (saveTimers[c.id]) return;
   saveTimers[c.id] = setTimeout(() => { delete saveTimers[c.id]; try { saveChat(c); } catch (e) {} }, 1500);
 }
@@ -345,7 +346,7 @@ function render() {
         const seg = m.from ? numbered.slice(m.from - 1, m.to).filter(x => !x.hidden) : [];
         const bid = 'note:' + (m.from || 0) + '-' + (m.to || 0) + '-' + (m.level || 1);
         const innerId = bid + ':orig';
-        const segOpen = boxOpen.has(bid) && boxOpen.has(innerId);   // bản 232: chỉ dựng tin gốc khi đang MỞ (bản cũ dựng hết dù đang đóng)
+        const segOpen = chat.messages.length < 300 || (boxOpen.has(bid) && boxOpen.has(innerId));   // bản 232: đoạn chat dài chỉ dựng tin gốc khi đang MỞ (bản cũ dựng hết dù đang đóng)
         const foldedHTML = seg.length ? `<details class="folded-orig"${boxState(innerId, false)}><summary data-box="${esc(innerId)}">📂 ${seg.length} tin gốc (bấm xem)</summary>${segOpen ? renderSeq(seg, false) : ''}</details>` : '';
         parts.push(`<details class="note compact"${boxState(bid, false)}><summary data-box="${esc(bid)}"><span>🗜</span> ${esc(head)}</summary><div class="note-sum">${esc(sumText)}</div>${foldedHTML}</details>`);
       }
