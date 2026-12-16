@@ -27,6 +27,13 @@ jobs:
         run: |
           pip install -q aiohttp
           python3 kaggle/test_proxy.py
+      - name: Kiểm thử tải nặng (1 → 100.000 tin)
+        timeout-minutes: 45
+        continue-on-error: true
+        run: |
+          pip install -q playwright
+          python -m playwright install --with-deps chromium > /dev/null
+          SHOTS=$PWD/shots python3 tests/stress_ui.py
       - name: Kiểm thử giao diện + agent (Chromium)
         run: |
           pip install -q playwright
