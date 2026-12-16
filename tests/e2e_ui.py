@@ -1682,16 +1682,19 @@ with sync_playwright() as p:
     pg.evaluate("document.querySelector('#f-sort').click()"); pg.wait_for_timeout(800)
     check(pg.evaluate("settings.fsSort") == "name" and "Tên" in pg.inner_text("#f-sort"), "nút ⇅ đổi sang xếp theo tên")
     pg.evaluate("settings.fsSort = 'size'")
+    import faulthandler; faulthandler.dump_traceback_later(150, exit=True)
+    print("    gom tệp: bắt đầu", flush=True)
     pg.evaluate("window.__uc = uiConfirm; uiConfirm = async () => true; window.__tidy = 'run'; fsTidyWork().then(() => { window.__tidy = 'ok'; }, e => { window.__tidy = 'err ' + e; }); 0")
     for _ in range(60):
         if pg.evaluate("window.__tidy") != "run": break
         pg.wait_for_timeout(500)
-    print("    gom tệp:", pg.evaluate("window.__tidy"))
-    pg.evaluate("uiConfirm = window.__uc")
+    print("    gom tệp:", pg.evaluate("window.__tidy"), flush=True)
+    pg.evaluate("uiConfirm = window.__uc"); print("    gom tệp: đã trả uiConfirm", flush=True)
     r = [os.path.isdir(os.path.join(HOME, "work", "fs_big_job")), not os.path.exists(os.path.join(HOME, "fs_big_job")), os.path.isfile(os.path.join(HOME, "apps", "android-sdk", "platform.bin")), os.path.islink(os.path.join(HOME, "android-sdk"))]
     check(r == [True, True, True, True], f"gom tệp làm việc vào work, công cụ trong apps giữ nguyên ({r})")
     sp = pg.evaluate("(() => { const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'x'}]}); return systemPrompt(c, settings); })()")
     check("/work" in sp and "/apps" in sp, "prompt dặn agent: công cụ vào apps, tệp làm việc vào work")
+    faulthandler.cancel_dump_traceback_later()
     pg.evaluate("closeAll()")
     print("== Hẹn giờ cho agent")
     r = pg.evaluate("""() => { const T = n => TOOLS.find(t => t.name === n); const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'đặt lịch'}]}); saveChat(c); chat = c; render(); const out = {};
