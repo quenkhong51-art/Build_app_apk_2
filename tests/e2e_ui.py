@@ -1578,7 +1578,7 @@ with sync_playwright() as p:
     check((("NGUYÊN NHÂN" in sp and "Kiểm chứng kết quả" in sp) or ("CAUSE" in sp and "Verify the result" in sp)) and "notes" in sp, "prompt có cách làm việc mới: hiểu đúng, sửa đúng nguyên nhân lỗi, kiểm chứng trước khi báo xong")
 
     r = pg.evaluate("""(() => { const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'x'}]}); const sp = systemPrompt(c, settings);
-      const th = allTools(settings).find(t => t.name === 'think'); const i1 = sp.search(/1\\. (PLAN FIRST|LẬP KẾ HOẠCH TRƯỚC)/), i5 = sp.search(/5\\. /);
+      const th = allTools(settings).find(t => t.name === 'think'); const i1 = sp.search(/1\\. (PLAN FIRST|LẬP KẾ HOẠCH TRƯỚC)/), i5 = sp.search(/5[.] (Read the request|Đọc kỹ yêu cầu)/);
       return [i1 >= 0 && (i5 < 0 || i1 < i5), /plan_write/.test(toolDesc(th, settings) || th.description), /think, notes|think, notes/.test(sp), typeof PLAN_FREE !== 'undefined' && PLAN_FREE.has('think') && !PLAN_FREE.has('bash')]; })()""")
     check(r == [True, True, True, True], f"lập kế hoạch vẫn là việc đầu tiên: think/notes không thay plan_write ({r})")
     print("== Nâng cấp: giao diện")
