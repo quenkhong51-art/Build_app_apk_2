@@ -175,11 +175,26 @@ public class BrowserPane extends LinearLayout {
                 Uri u = req.getUrl();
                 String scheme = u.getScheme() == null ? "" : u.getScheme();
                 if (scheme.equals("http") || scheme.equals("https") || scheme.equals("about") || scheme.equals("data") || scheme.equals("blob")) return false;
-                try {
-                    Intent i = scheme.equals("intent") ? Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME) : new Intent(Intent.ACTION_VIEW, u);
-                    act.startActivity(i);
-                } catch (Exception ignored) {
+                // Bản 232: KHÔNG cho trang web tự chuyển sang ứng dụng khác (vd tiktok.com tự mở app TikTok).
+                // intent:// có link dự phòng http(s) → mở link đó ngay trong trình duyệt; còn lại thì chặn.
+                if (scheme.equals("intent")) {
+                    try {
+                        Intent i = Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME);
+                        String fb = i.getStringExtra("browser_fallback_url");
+                        if (fb != null && (fb.startsWith("http://") || fb.startsWith("https://"))) { view.loadUrl(fb); return true; }
+                    } catch (Exception ignored) {
+                    }
+                    blockedExternal(scheme);
+                    return true;
                 }
+                // Gọi điện / email / SMS / bản đồ: chỉ khi CHÍNH người dùng bấm (không cho trang tự mở)
+                boolean basic = scheme.equals("tel") || scheme.equals("mailto") || scheme.equals("sms") || scheme.equals("smsto") || scheme.equals("geo");
+                if (basic && req.hasGesture()) {
+                    try { act.startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {
+                    }
+                    return true;
+                }
+                blockedExternal(scheme);
                 return true;
             }
             @Override
@@ -189,10 +204,11 @@ public class BrowserPane extends LinearLayout {
                 if (!url.hasFocus()) url.setText(u);
             }
             @Override
-            public void onPageCommitVisible(WebView view, String u) { view.evaluateJavascript(BrowserFiles.PAGE_HOOK, null); }
+            public void onPageCommitVisible(WebView view, String u) { view.evaluateJavascript(BrowserFiles.PAGE_HOOK, null); if (desktop.contains(view)) view.evaluateJavascript(DESKTOP_VIEWPORT, null); }
             @Override
             public void onPageFinished(WebView view, String u) {
                 view.evaluateJavascript(BrowserFiles.PAGE_HOOK, null);
+                if (desktop.contains(view)) view.evaluateJavascript(DESKTOP_VIEWPORT, null);
                 if (view == web) { loading = false; curUrl = u; curTitle = view.getTitle() == null ? "" : view.getTitle(); finished++; if (!url.hasFocus()) url.setText(u); }
                 renderTabs();
             }
@@ -226,6 +242,7 @@ public class BrowserPane extends LinearLayout {
         tabs.add(w);
         tabNo.put(w, nextNo++);
         if (lock) locked.add(w);
+        if (prefDesktop()) { desktop.add(w); w.getSettings().setUserAgentString(DESKTOP_UA); }   // bản 232: thẻ mới theo lựa chọn đã lưu (mặc định: bản máy tính)
         webHolder.addView(w, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setActive(w);
         w.loadUrl(u == null || u.isEmpty() ? "about:blank" : u);
@@ -249,10 +266,31 @@ public class BrowserPane extends LinearLayout {
         boolean on = !desktop.contains(w);
         if (on) { desktop.add(w); w.getSettings().setUserAgentString(DESKTOP_UA); }
         else { desktop.remove(w); w.getSettings().setUserAgentString(null); }   // null → về UA mặc định (bản di động)
+        try { act.getSharedPreferences(PREFS, 0).edit().putBoolean("desktop", on).apply(); } catch (Exception ignored) {
+        }   // nhớ lựa chọn cho các thẻ mở sau
         w.getSettings().setUseWideViewPort(true);
         w.getSettings().setLoadWithOverviewMode(true);
         updateDeskBtn();
         w.reload();
+    }
+    static final String PREFS = "octopus_browser";
+    /** Chế độ trang cho máy tính mặc định cho thẻ mới (đã lưu; lần đầu = BẬT). */
+    boolean prefDesktop() {
+        try { return act.getSharedPreferences(PREFS, 0).getBoolean("desktop", true); } catch (Exception e) { return true; }
+    }
+    /** Trang thiết kế cho di động khai báo viewport width=device-width → ở chế độ máy tính bị cắt/vỡ bố cục.
+     *  Ép viewport rộng 1280px để WebView thu nhỏ vừa màn hình, hiện ĐỦ trang (vẫn phóng to được). */
+    static final String DESKTOP_VIEWPORT = "(function(){try{var m=document.querySelector('meta[name=viewport]');"
+        + "if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}"
+        + "var c='width=1280, minimum-scale=0.1, maximum-scale=5, user-scalable=yes';if(m.getAttribute('content')!==c)m.setAttribute('content',c);}catch(e){}})();";
+    private long lastBlockToast = 0;
+    /** Báo ngắn khi chặn trang tự mở ứng dụng ngoài. */
+    void blockedExternal(String scheme) {
+        long now = System.currentTimeMillis();
+        if (now - lastBlockToast < 3000) return;
+        lastBlockToast = now;
+        try { android.widget.Toast.makeText(act, "Đã chặn trang tự mở ứng dụng ngoài (" + scheme + ")", android.widget.Toast.LENGTH_SHORT).show(); } catch (Exception ignored) {
+        }
     }
     private void updateDeskBtn() {
         if (deskBtn != null) deskBtn.setText(web != null && desktop.contains(web) ? "📱" : "🖥");

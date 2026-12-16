@@ -961,7 +961,7 @@ function activeProfile(settings) {
 }
 // Model KHÔNG xem được ảnh? → do công tắc hồ sơ "noVision" (người dùng bật khi server thiếu mmproj) HOẶC đã học qua lỗi 500 trong phiên.
 // Khi true: bỏ ảnh base64 khỏi prompt, và view_image tự OCR đọc chữ thay vì trả ảnh — để model không bao giờ bịa về ảnh nó không thấy.
-function modelBlind(chat) { return !!(chat && chat._noImg) || !!(activeProfile(SETTINGS) || {}).noVision; }
+function modelBlind(chat) { return !!(chat && chat._noImg) || !!(activeProfile(SETTINGS) || {}).noVision; }   // công tắc hồ sơ "luôn OCR" (giữ theo yêu cầu) HOẶC đã học qua lỗi; bản 232 còn tự OCR khi máy chủ báo không nhận ảnh
 function profileCfg(p, settings) {
   const P = PROVIDERS[p.provider] || PROVIDERS.custom;
   return {
@@ -1050,7 +1050,7 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
   if (res.status !== 200) throw apiError(res.status, res.text);
   if (apiErr) throw apiError({ overloaded_error: 529, rate_limit_error: 429, api_error: 500 }[apiErr.type] || 400, JSON.stringify({ error: apiErr }));
   for (const b of blocks) if (b && b.type === 'tool_use' && b._json !== undefined) { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch (x) { b.input = {}; } delete b._json; }
-  return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text)), stop, usage };
+  return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text) && (b.type !== 'tool_use' || String(b.name || '').trim())), stop, usage };
 }
 
 // Đếm "độ dài" nội dung để ước lượng token — ẢNH tính NHẸ (~token thị giác), KHÔNG đếm cả chuỗi base64 → tránh nén oan
@@ -1077,6 +1077,10 @@ function toOpenAI(system, messages, stripImages) {
   // stripImages=true: BỎ ảnh toàn bộ (model không xem được ảnh). Ngoài ra ảnh của các lượt CŨ cũng bị bỏ — chỉ gửi ảnh của lượt hiện tại khi cần.
   const out = [{ role: 'system', content: system }];
   const lastHuman = lastHumanTurn(messages);
+  // Lỗi 400 "tool_calls[0].function.name must be a non-empty string": một số model (qua OpenRouter) phát lệnh gọi công cụ TÊN RỖNG.
+  // Bỏ các lệnh đó khi gửi lại, và đổi kết quả công cụ không còn lệnh gọi tương ứng thành văn bản thường (tránh lỗi "tool_call_id không tồn tại").
+  const okIds = new Set();
+  for (const m of messages) if (m.role === 'assistant' && Array.isArray(m.content)) for (const b of m.content) if (b.type === 'tool_use' && String(b.name || '').trim()) okIds.add(b.id);
   for (let mi = 0; mi < messages.length; mi++) {
     const m = messages[mi];
     const dropImg = stripImages || mi < lastHuman;   // ảnh ở lượt cũ (trước yêu cầu hiện tại) → không gửi lại cho nhẹ
@@ -1086,6 +1090,7 @@ function toOpenAI(system, messages, stripImages) {
         if (b.type === 'tool_result') {
           // model kiểu OpenAI không có trường is_error → ghi rõ vào nội dung để model biết công cụ đã lỗi
           const body = textOf(b.content) || '(trống)';
+          if (!okIds.has(b.tool_use_id)) { texts.push('[Kết quả công cụ] ' + clip(body, 4000)); continue; }
           out.push({ role: 'tool', tool_call_id: b.tool_use_id, content: b.is_error ? '[CÔNG CỤ LỖI — kết quả có thể sai hoặc không đầy đủ, đừng coi là đúng]\n' + body : body });
           if (Array.isArray(b.content)) b.content.filter(x => x.type === 'image').forEach(x => images.push(x));
         } else if (b.type === 'text') texts.push(b.text);
@@ -1102,8 +1107,9 @@ function toOpenAI(system, messages, stripImages) {
       else if (texts.length) out.push({ role: 'user', content: texts.join('\n') });
     } else {
       const msg = { role: 'assistant', content: m.content.filter(b => b.type === 'text').map(b => b.text).join('\n') || null };
-      const calls = m.content.filter(b => b.type === 'tool_use').map(b => ({ id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input || {}) } }));
+      const calls = m.content.filter(b => b.type === 'tool_use' && okIds.has(b.id)).map(b => ({ id: b.id, type: 'function', function: { name: String(b.name).trim(), arguments: JSON.stringify(b.input || {}) } }));
       if (calls.length) msg.tool_calls = calls;
+      if (!calls.length && msg.content == null) msg.content = '…';
       out.push(msg);
     }
   }
@@ -1118,7 +1124,8 @@ async function streamOpenAI(cfg, system, messages, tools, onUpdate, ctl) {
   if (cfg.key) headers.authorization = 'Bearer ' + cfg.key;
   if (cfg.provider === 'openrouter') { headers['HTTP-Referer'] = 'https://github.com/thanhminh97'; headers['X-Title'] = 'Octopus'; }
   const text = { type: 'text', text: '' }; const calls = []; let stop = null, usage = {}, apiErr = null, p;
-  const view = () => [text, ...calls].filter(b => b.type !== 'text' || b.text);
+  const view = () => [text, ...calls].filter(b => b && (b.type !== 'text' || b.text));
+  const finalCalls = () => { const out = []; for (const c of calls) { if (!c) continue; if (c._json !== undefined) { try { c.input = c._json ? JSON.parse(c._json) : {}; } catch (x) { c.input = { _raw: c._json }; } delete c._json; } c.name = String(c.name || '').trim(); if (c.name) out.push(c); } return out; };   // bỏ lệnh gọi công cụ TÊN RỖNG (gây lỗi HTTP 400 khi gửi lại)
   const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} });
   const loop = loopGuard(() => { try { p && p.cancel(); } catch (e) {} });
   p = Host.stream('POST', cfg.base + '/chat/completions', headers, JSON.stringify(body), sseLoop(data => {
@@ -1141,18 +1148,17 @@ async function streamOpenAI(cfg, system, messages, tools, onUpdate, ctl) {
   }));
   ctl.cancel = p.cancel;
   let res; try { res = await p; } finally { guard.stop(); }
-  if (loop.hit && !ctl.stopped) {   // model lặp text vô hạn → CẮT luồng này cho đỡ tốn, nhưng KHÔNG dừng nhiệm vụ: giữ phần đã có, vòng sau tự nhắc đổi hướng
-    for (const b of blocks) if (b && b.type === 'tool_use' && b._json !== undefined) { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch (x) { b.input = {}; } delete b._json; }
-    return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text)), stop, usage, _looped: true };
+  if (loop.hit && !ctl.stopped) {   // model lặp text vô hạn → CẮT luồng này cho đỡ tốn, nhưng KHÔNG dừng nhiệm vụ (bản cũ dùng biến 'blocks' không tồn tại ở nhánh OpenAI → lỗi)
+    return { blocks: [text, ...finalCalls()].filter(b => b.type !== 'text' || b.text), stop, usage, _looped: true };
   }
   if (guard.hit && !ctl.stopped) throw apiError(0, 'Máy chủ mô hình ngưng phản hồi (treo) — thử lại.');
   if (res.status === -1 || ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true, partial: text.text ? [text] : [] });
   if (res.status !== 200) throw apiError(res.status, res.text);
   if (apiErr) throw apiError(apiErr.code >= 400 ? apiErr.code : 400, JSON.stringify({ error: apiErr }));
-  for (const c of calls) { if (!c) continue; try { c.input = c._json ? JSON.parse(c._json) : {}; } catch (x) { c.input = { _raw: c._json }; } delete c._json; }
+  const good = finalCalls();
   // một số model bọc phân tích trong <think>...</think>: bỏ THẺ nhưng GIỮ nội dung để hiện cùng câu trả lời/lệnh
   if (/<\/?think>/i.test(text.text)) text.text = text.text.replace(/<\/?think>/gi, '').replace(/^\s+/, '');
-  return { blocks: view().filter(Boolean), stop, usage };
+  return { blocks: [text, ...good].filter(b => b.type !== 'text' || b.text), stop, usage };
 }
 
 /* ───────────── ngữ cảnh ───────────── */
@@ -1161,17 +1167,18 @@ const ctxCache = {};   // base URL → n_ctx do máy chủ báo
 async function contextTokens(cfg, settings) {
   const manual = +cfg.ctx || 0;
   if (manual > 0) return manual;
-  if (ctxCache[cfg.base]) return ctxCache[cfg.base];
-  if (cfg.wire === 'openai' && ['custom', 'ollama'].includes(cfg.provider) && cfg.base) {
+  const ck = cfg.base + '|' + cfg.model;   // cache theo CẢ base + model (OpenRouter: nhiều model chung một base URL)
+  if (ctxCache[ck]) return ctxCache[ck];
+  if (cfg.wire === 'openai' && ['custom', 'ollama', 'openrouter'].includes(cfg.provider) && cfg.base) {
     const root = cfg.base.replace(/\/v1\/?$/, '');
     // llama.cpp: /props
-    for (const u of [root + '/props', cfg.base + '/props']) {
+    for (const u of (cfg.provider === 'openrouter' ? [] : [root + '/props', cfg.base + '/props'])) {
       try {
         const r = await Host.http('GET', u, cfg.key ? { authorization: 'Bearer ' + cfg.key } : {});
         if (r.status === 200) {
           const j = JSON.parse(r.text);
           const n = +((j.default_generation_settings || {}).n_ctx || j.n_ctx || 0);
-          if (n > 0) return (ctxCache[cfg.base] = n);
+          if (n > 0) return (ctxCache[ck] = n);
         }
       } catch (e) {}
     }
@@ -1182,12 +1189,28 @@ async function contextTokens(cfg, settings) {
         const j = JSON.parse(r.text), list = j.data || j.models || [];
         const pick = m => +(m && (m.context_length || m.max_context_length || m.max_context_window_tokens || m.context_window || (m.context || {}).total || (m.limits || {}).max_context_tokens || 0));
         const mm = list.find(x => (x.id || x.name) === cfg.model);
-        const n = pick(mm) || Math.max(0, ...list.map(pick));
-        if (n > 0) return (ctxCache[cfg.base] = n);
+        // KHÔNG lấy số LỚN NHẤT của cả danh sách (OpenRouter liệt kê cả model 1–2 triệu token → ngưỡng nén sai). Chỉ dùng khi máy chủ có ≤3 model.
+        const n = pick(mm) || (list.length <= 3 ? Math.max(0, ...list.map(pick)) : 0);
+        if (n > 0) return (ctxCache[ck] = n);
       }
     } catch (e) {}
   }
-  return (ctxCache[cfg.base] = CTX_DEFAULT[cfg.provider] || 32768);
+  return (ctxCache[ck] = CTX_DEFAULT[cfg.provider] || 32768);
+}
+/**
+ * NGƯỠNG NÉN THẬT (token + ký tự) — dùng CHUNG cho maybeCompact và cắt gọt trước khi gửi, để hai chỗ không lệch nhau.
+ *  - Có "Giới hạn token prompt" → nén theo giới hạn đó, trừ khi ngữ cảnh của model/hồ sơ còn NHỎ hơn (khi đó báo rõ nguồn).
+ *  - chat.ctxScale chỉ học TRONG một lượt (start() đặt lại = 1) → không còn tụt dần mãi về 0,05 như bản cũ.
+ */
+function compactLimit(cfg, nCtx, settings, chat) {
+  const scale = Math.min(1, Math.max(0.3, (chat && chat.ctxScale) || 1));
+  const reserve = Math.min(+cfg.maxTokens || 8192, Math.floor(nCtx / 4), 12000) + 4000;   // chỗ cho câu trả lời
+  const modelTok = Math.max(2000, nCtx - reserve);
+  const lim = +((settings || {}).promptLimit) || 0;
+  let tokens, src;
+  if (lim > 0 && lim <= modelTok) { tokens = lim; src = 'Giới hạn token prompt'; }
+  else { tokens = modelTok; src = lim > 0 ? (cfg.ctx ? `Ngữ cảnh tối đa của hồ sơ model (${cfg.ctx}) nhỏ hơn giới hạn ${lim}` : `ngữ cảnh máy chủ (${nCtx}) nhỏ hơn giới hạn ${lim}`) : (cfg.ctx ? `Ngữ cảnh tối đa của hồ sơ model (${cfg.ctx})` : `ngữ cảnh máy chủ/mặc định (${nCtx})`); }
+  return { tokens, chars: Math.floor(tokens * 2.6 * scale), src, nCtx, scale };
 }
 /** Server báo không nhận được ảnh (model text-only / server chưa nạp mmproj)? */
 function imageUnsupported(e) {
@@ -1223,6 +1246,17 @@ function jaccardWords(a, b) {
   if (!A.size || !B.size) return 0;
   let inter = 0; for (const w of A) if (B.has(w)) inter++;
   return inter / (A.size + B.size - inter);
+}
+// Tin người dùng THẬT gần nhất (không phải tin tự chèn, không phải kết quả công cụ) — dùng làm "neo" trong system prompt
+function latestRequest(chat) {
+  const ms = (chat && chat.messages) || [];
+  for (let k = ms.length - 1; k >= 0; k--) {
+    const m = ms[k];
+    if (m.role !== 'user' || m.auto || m.hidden || !Array.isArray(m.content) || m.content.some(b => b.type === 'tool_result')) continue;
+    const t = m.content.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/\[(Ảnh đã lưu|Đã tải lên tệp): [^\]]+\]/g, '').trim();
+    if (t) return clip(t.replace(/\s+/g, ' '), 800);
+  }
+  return '';
 }
 function systemPrompt(chat, settings) {
   const info = Host.info(), home = Linux.home, lx = Host.linux();
@@ -1338,7 +1372,7 @@ function systemPrompt(chat, settings) {
       : `\nPRINCIPLES:\n- NO FABRICATION: assert only what you are sure of or have VERIFIED (via tools/memory/history). If unsure, SAY "not sure" and go check — don't guess as if it were fact.\n- SELF-CHECK before finishing: re-verify numbers, paths, and RUN code before reporting done.\n- STAY ON TRACK on long tasks: keep the goal & plan in view (plan_step after each step); for old details use history_search/memory — don't drift or redo finished work.\n- BE AUTONOMOUS: do what you can YOURSELF (use tools, offload subtasks via spawn_agent), don't ask trivial questions; only STOP TO ASK for an IRREVERSIBLE decision or info only the user has.`,
     settings.name ? (vi ? `Tên người dùng: ${settings.name}.` : `User's name: ${settings.name}.`) : '',
     settings.instructions ? (vi ? `Yêu cầu riêng của người dùng: ${settings.instructions}` : `User's custom instructions: ${settings.instructions}`) : '',
-    chat && chat.plan && chat.plan.steps ? `\n${vi ? 'KẾ HOẠCH HIỆN TẠI (làm tiếp từ bước [ ] đầu tiên; đánh dấu xong bằng plan_step, bước đánh số từ 1):' : 'CURRENT PLAN (continue from the first unchecked step; mark steps with plan_step, index starts at 1):'}\n${chat.plan.steps.map((s, i) => `${s.done ? '[x]' : '[ ]'} ${i + 1}. ${s.text}${s.note ? ' — ' + s.note : ''}`).join('\n')}` : '',
+    chat && chat.plan && chat.plan.steps ? `\n${vi ? 'KẾ HOẠCH ĐANG CÓ (chỉ là bối cảnh: nếu YÊU CẦU MỚI NHẤT của người dùng nói về việc khác thì làm/trả lời yêu cầu đó TRƯỚC; chỉ làm tiếp kế hoạch khi người dùng muốn vậy; đánh dấu xong bằng plan_step, bước đánh số từ 1):' : 'EXISTING PLAN (context only: if the user\'s LATEST REQUEST is about something else, handle THAT first; continue the plan only when the user wants it; mark steps with plan_step, index starts at 1):'}\n${chat.plan.steps.map((s, i) => `${s.done ? '[x]' : '[ ]'} ${i + 1}. ${s.text}${s.note ? ' — ' + s.note : ''}`).join('\n')}` : '',
     chat && (chat.messages || []).some(m => m.folded) ? `\n${vi ? 'BỘ NHỚ: các tin cũ của chat này đã nén thành tóm tắt, nhưng mọi tin gốc vẫn được lưu (đánh số #1..). Cần một chi tiết chính xác mà tóm tắt thiếu (một lệnh, output, đường dẫn, IP, số, hay điều người dùng nói) thì gọi history_search rồi history_read — đừng đoán và đừng làm lại việc đã xong chỉ để tìm lại. history_search scope="all" tìm cả các đoạn chat cũ của người dùng.' : 'MEMORY: older messages of this chat were compacted into summaries, but every original message is still stored (numbered #1..). If you need an exact detail the summaries lack (a command, its output, a path, IP, number, or what the user said), call history_search then history_read — never guess and never redo finished work just to recover it. history_search scope="all" also searches the user\'s previous chats.'}` : '',
     chat && chat._recall ? `\n${vi ? 'TIN CŨ LIÊN QUAN (tự nhớ lại từ lịch sử đã nén; history_read from=<#> để xem đủ):' : 'RELATED OLD MESSAGES (auto-recalled from compacted history; history_read from=<#> for full text):'}\n${chat._recall}` : '',
     settings.selfEdit ? (vi
@@ -1351,6 +1385,11 @@ function systemPrompt(chat, settings) {
     chat && chat._memNote ? `\n${vi ? 'BỘ NHỚ LÂU DÀI (từ các phiên trước — sở thích người dùng & bài học/lỗi đã gặp; TÔN TRỌNG sở thích, ĐỪNG lặp lại sai lầm cũ. Khi phát hiện sở thích/sự thật/cách làm đáng nhớ hoặc một lỗi mới, gọi memory_save):' : 'LONG-TERM MEMORY (from previous sessions — user preferences & lessons/errors learned; RESPECT preferences and do NOT repeat past mistakes. When you notice a preference/fact/approach worth keeping or a new error, call memory_save):'}\n${chat._memNote}` : '',
     chat && chat._ledger ? `\n${vi ? 'HÀNH ĐỘNG GẦN ĐÂY (từ nhật ký, để nối tiếp — việc đã làm):' : 'RECENT ACTIONS (from the activity ledger, for continuity — what was already done):'}\n${chat._ledger}` : '',
     chat && chat._stuckNote ? `\n⚠ CHỐNG KẸT (ưu tiên cao — xử lý ngay; vẫn giữ các bước xác nhận an toàn):\n${chat._stuckNote}` : '',
+    (() => {   // NEO YÊU CẦU MỚI NHẤT (bản 232): kế hoạch cũ, tin nhớ lại, nhật ký… dễ kéo model trả lời "một đằng" — nhắc rõ câu người dùng vừa hỏi
+      const lr = latestRequest(chat); if (!lr) return '';
+      return vi ? `\nYÊU CẦU MỚI NHẤT CỦA NGƯỜI DÙNG (ưu tiên số 1 — trả lời ĐÚNG câu này; mọi phần phía trên chỉ là bối cảnh):\n«${lr}»`
+                : `\nTHE USER'S LATEST REQUEST (top priority — answer exactly this; everything above is only context):\n«${lr}»`;
+    })(),
   ];
   return [...core, ...tail].filter(Boolean).join('\n');
 }
@@ -1412,7 +1451,7 @@ function buildContext(messages, budget, opts) {
       return { ...b, content: textOf(b.content) + (b.content.some(x => x.type === 'image') ? '\n[ảnh cũ đã lược]' : '') };
     }) };
   });
-  const size = m => JSON.stringify(m).length;
+  const size = m => msgChars(m.content) + 20;   // ảnh tính nhẹ như maybeCompact (không đếm cả chuỗi base64)
   const sumText = s => textOf(s.content);
   const total = () => msgs.reduce((a, m) => a + size(m), 0) + sums.reduce((a, s) => a + sumText(s).length + 20, 0) + (sums.length ? 200 : 0);
   const isToolRes = m => m.role === 'user' && m.content.some(b => b.type === 'tool_result');
@@ -1591,43 +1630,50 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     if (this.settings.summarize === false || this.stopped) return;
     const chat = this.chat;
     // Giữ NHIỀU tin nhất có thể: chỉ chừa chỗ cho câu trả lời + system, phần còn lại của ngữ cảnh dành hết cho tin nhắn.
-    const reserve = Math.min(cfg.maxTokens, 12000) + 4000;
-    let budget = Math.max(3000, Math.floor((nCtx - reserve) * 2.6 * (chat.ctxScale || 1)) - sysLen);
-    if (+this.settings.promptLimit > 0) budget = Math.min(budget, Math.max(1000, Math.floor(+this.settings.promptLimit * 2.6 * (chat.ctxScale || 1)) - sysLen));
+    const lim = compactLimit(cfg, nCtx, this.settings, chat);
+    const budget = Math.max(3000, lim.chars - sysLen);
+    chat._ctxInfo = { nCtx, tokens: lim.tokens, src: lim.src, scale: lim.scale, t: Date.now() };   // màn Kiểm tra hiện NGƯỠNG THẬT đang dùng
     const sz = arr => arr.reduce((a, m) => a + msgChars(m.content) + 20, 0);
     const CHUNK = Math.max(2, +this.settings.compactChunk || 10);          // số tin gộp mỗi lần nén
     const KEEP = (+this.settings.compactKeep > 0) ? +this.settings.compactKeep : 10;   // 0 = tự cắt: luôn giữ tối thiểu 10 tin mới nhất
     // Nén TIẾT KIỆM: mỗi lượt chỉ nén 1 cụm CŨ NHẤT (hoặc gộp 1 lần) khi gần hết ngữ cảnh; chưa đủ thì lượt sau nén tiếp.
-    const MERGE = Math.max(3, CHUNK), MAXCALLS = 1;
+    // Mỗi lần nén: tối đa MAXLLM lần gọi model (tóm tắt/gộp tầng); phần còn lại nén RẺ (tự trích, không gọi model) để BẮT KỊP
+    // khi tồn đọng hàng nghìn tin (bản cũ chỉ nén 10 tin mỗi bước → 2300 tin mà chỉ nén được 1 lần, phần còn lại bị cắt ngầm).
+    const MERGE = Math.max(3, CHUNK), MAXLLM = 2, MAXROUNDS = 400;
     const live = () => chat.messages.filter(m => !m.summary && !m.folded);
     const promptSize = () => sz(pickSummaries(chat.messages.filter(m => m.summary), MERGE)) + sz(live());
     if (promptSize() <= budget || live().length <= KEEP + 2) return;
-    let calls = 0, changed = false, folded = 0; const ranges = [], madeNotes = [];
+    // TRỄ (hysteresis): đã nén thì nén xuống ~75% ngưỡng, để vài chục lượt sau mới phải nén lại — không nén liên tục từng bước nữa.
+    const target = Math.floor(budget * 0.75);
+    let calls = 0, llm = 0, rounds = 0, changed = false, folded = 0; const ranges = [], madeNotes = [];
     if (this.h.onRetry) this.h.onRetry('Lịch sử dài — đang nén (tóm tắt phân tầng)…');
-    while (promptSize() > budget && calls < MAXCALLS && !this.stopped) {
+    while (promptSize() > target && rounds++ < MAXROUNDS && !this.stopped) {
       this._lastMerge = null;
-      this._lastMergeNote = null; if (await this._mergeLevel(cfg, MERGE)) { calls++; changed = true; if (this._lastMerge) ranges.push(`#${this._lastMerge.from}–#${this._lastMerge.to} → cấp ${this._lastMerge.level}`); if (this._lastMergeNote) madeNotes.push(this._lastMergeNote); continue; }   // ưu tiên gộp tầng nếu dồn nhiều ghi chú
+      this._lastMergeNote = null; if (llm < MAXLLM && await this._mergeLevel(cfg, MERGE)) { calls++; llm++; changed = true; if (this._lastMerge) ranges.push(`#${this._lastMerge.from}–#${this._lastMerge.to} → cấp ${this._lastMerge.level}`); if (this._lastMergeNote) madeNotes.push(this._lastMergeNote); continue; }   // ưu tiên gộp tầng nếu dồn nhiều ghi chú
       if (this.stopped) break;
       const raws = live(), avail = raws.length - KEEP;
       if (avail < 2) break;
-      let take = Math.min(CHUNK, avail);
+      const cheap = llm >= MAXLLM;   // đã dùng hết lượt gọi model → nén RẺ, cụm lớn hơn để bắt kịp nhanh
+      let take = Math.min(cheap ? CHUNK * 3 : CHUNK, avail);
       // ranh giới sạch: KHÔNG để tin giữ lại đầu tiên là tool_result mồ côi (tool_use của nó bị nén mất). Lùi tối đa vài bước, không sập về 1.
       let g = 0; while (take > 1 && g++ < CHUNK && raws[take] && raws[take].role === 'user' && raws[take].content.some(b => b.type === 'tool_result')) take--;
       if (take < 1) break;
       const chunk = raws.slice(0, take);
-      const facts = this._factsOf(chunk);   // TỰ trích lệnh + kết quả (không phụ thuộc model) → luôn giữ được thông tin
+      let facts = this._factsOf(chunk);   // TỰ trích lệnh + kết quả (không phụ thuộc model) → luôn giữ được thông tin
       // NÉN RẺ TRƯỚC: chỉ gọi model khi cụm có đoạn phân tích đáng tóm tắt; cụm toàn lệnh/kết quả thì facts là đủ (không gọi model, không treo).
       const narr = chunk.filter(m => m.role === 'assistant').map(m => (m.content || []).filter(b => b.type === 'text').map(b => b.text).join(' ')).join(' ').trim();
-      const wantLLM = !chat._sumBroken && narr.length > 200;
+      const wantLLM = !cheap && !chat._sumBroken && narr.length > 200;
       let sum = '', aiFailed = false;
       if (wantLLM) {
         const flat = chunk.map(m => `${History.who(m)}: ${History.text(m)}`).join("\n").slice(0, 24000);
-        sum = await this.summarize(cfg, flat, 'chunk');
+        sum = await this.summarize(cfg, flat, 'chunk'); llm++;
         // CIRCUIT BREAKER: tóm tắt trống (lỗi/treo/timeout) 2 lần liên tiếp → thôi gọi model, nén bằng facts cho nhanh.
         if (!sum) { aiFailed = true; chat._sumFails = (chat._sumFails || 0) + 1; if (chat._sumFails >= 2) { chat._sumBroken = true; if (this.h.onDebug) this.h.onDebug('compact', 'Model tóm tắt không phản hồi — tạm nén bằng cách tự trích lệnh/kết quả (không gọi model nữa).', '', ''); } }
         else { chat._sumFails = 0; chat._sumBroken = false; }
       }
       calls++;
+      // cụm toàn lời nói (không có lệnh) mà không tóm tắt bằng model → trích nhanh từng tin (bản cũ dừng hẳn ở đây → không nén được nữa)
+      if (!sum && !facts) facts = 'Trích nhanh (không gọi model):\n' + chunk.filter(m => !m.hidden).map(m => `${History.who(m)}: ${clip(String(History.text(m)).replace(/\s+/g, ' '), 160)}`).slice(0, 20).join('\n');
       if (this.stopped || (!sum && !facts)) break;
       const nums = History.list(chat), from = nums.indexOf(chunk[0]) + 1, to = nums.indexOf(chunk[chunk.length - 1]) + 1;
       chunk.forEach(m => { m.folded = true; });
@@ -1644,6 +1690,7 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     }
     if (this.h.onRetry) this.h.onRetry(null);
     if (changed) {
+      this._promptPeak = 0; this._dropNotified = false;   // nén CHỦ Ý làm prompt nhỏ lại → không tính là "tụt ngữ cảnh"
       const sums = chat.messages.filter(m => m.summary);
       const rtext = ranges.length ? `Đã nén tin nhắn ${ranges.join(', ')}` : `Đã nén ${folded} lượt cũ`;
       // CHỈ hiện phần vừa nén trong lần này (không liệt kê lại mọi bản tóm tắt cũ)
@@ -1872,7 +1919,7 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     const allSeen = hs.length > 0 && hs.every(h => S.hashes.includes(h));
     S.dupStreak = allSeen ? S.dupStreak + 1 : 0;
     S.hashes = [...S.hashes, ...hs].slice(-40);
-    S.sinceCheck = (S.sinceCheck || 0) + 1;   // đếm lượt cho KIỂM TRA ĐỊNH KỲ
+    chat._asSince = (chat._asSince || 0) + 1; S.sinceCheck = chat._asSince;   // đếm lượt cho KIỂM TRA ĐỊNH KỲ — LƯU vào chat (bản cũ đặt lại 0 mỗi lần gửi tin nên chu kỳ 20 gần như không bao giờ tới)
     if (S.skip > 0) { S.skip--; return; }
     const every = Math.max(5, Math.round(+this.settings.stuckCheckEvery || 20));   // chu kỳ kiểm tra định kỳ (Cài đặt)
     const suspect = goalRepeat >= 3 || S.readStreak >= 6 || S.dupStreak >= 3;   // DẤU HIỆU kẹt → hỏi model NGAY
@@ -1881,7 +1928,9 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     if (this.h.onRetry) this.h.onRetry(suspect ? 'Nghi kẹt — đang hỏi model tự kiểm tra…' : 'Kiểm tra định kỳ — hỏi model…');
     const v = await this.stuckCheckLLM().catch(() => null);
     if (this.h.onRetry) this.h.onRetry(null);
-    S.sinceCheck = 0;   // RESET bộ đếm định kỳ sau MỖI lần kiểm tra (kể cả khi do phát hiện kẹt) — đúng yêu cầu
+    S.sinceCheck = 0; chat._asSince = 0;   // RESET bộ đếm định kỳ sau MỖI lần kiểm tra (kể cả khi do phát hiện kẹt)
+    chat._asLog = [...(chat._asLog || []), { t: Date.now(), kind: suspect ? 'nghi kẹt' : 'định kỳ', res: !v ? 'lỗi' : (v.stuck ? 'kẹt' : 'ok'), why: v ? clip(v.why || '', 200) : '' }].slice(-30);   // lịch sử kiểm tra (xem ở trang Kiểm tra)
+    if (!v && this.h.onDebug) this.h.onDebug('stuck-detect', suspect ? '🔎 Hỏi model tự kiểm tra → KHÔNG có kết quả' : '🔎 Kiểm tra định kỳ → KHÔNG có kết quả', 'Model không trả về JSON hợp lệ hoặc lỗi mạng — bỏ qua lần này', '');
     if (!v || !v.stuck) { S.skip = Math.min(every, 8); S.hits = 0; if (v && this.h.onDebug) this.h.onDebug('stuck-detect', suspect ? '🔎 Hỏi model tự kiểm tra → KHÔNG kẹt' : '🔎 Kiểm tra định kỳ → KHÔNG kẹt', 'Model trả về: KHÔNG kẹt (ket_qua=false) — vẫn đang tiến, bỏ qua', 'Giải thích của model: ' + (v.why || '(model không nêu lý do)')); return; }
     // ĐANG kẹt/sai hướng → chèn MỘT tin như người dùng gửi (model coi là góp ý của người dùng). KHÔNG BAO GIỜ tự dừng.
     S.hits = (S.hits || 0) + 1;   // leo thang: kẹt thật càng nhiều lần, nhắc càng mạnh (vẫn không dừng)
@@ -1897,9 +1946,31 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     if (this.h.onDebug) this.h.onDebug('stuck', '⚠ Hỏi model tự kiểm tra → CÓ KẸT/sai hướng', 'Model trả về: CÓ kẹt (ket_qua=true) — đã chèn nhắc như người dùng để chỉnh hướng', 'Giải thích của model: ' + (v.why || '(model không nêu lý do)'));
   }
 
+  /** Model báo không nhận ảnh → đọc chữ (OCR) trong các ảnh của tin người dùng gần nhất và ghi thêm vào tin đó (một lần). */
+  async ocrFallback() {
+    if (typeof ocrImage !== 'function') return;
+    const ms = this.chat.messages;
+    for (let k = ms.length - 1; k >= 0; k--) {
+      const m = ms[k];
+      if (m.role !== 'user' || m.auto || !Array.isArray(m.content) || m.content.some(b => b.type === 'tool_result')) continue;
+      const tb = m.content.find(b => b.type === 'text');
+      if (!tb || !m.content.some(b => b.type === 'image') || /\[Chữ OCR từ ảnh/.test(tb.text)) return;
+      const paths = [...tb.text.matchAll(/\[Ảnh đã lưu: ([^\]]+)\]/g)].map(x => x[1]);
+      const out = [];
+      for (const p of paths) { let t = ''; try { t = ((await ocrImage(p)) || '').trim(); } catch (e) {} out.push(`[Chữ OCR từ ảnh ${p.split('/').pop()}]:\n${t || '(không đọc được chữ)'}`); }
+      if (out.length) { tb.text += '\n' + out.join('\n'); if (this.h.onChange) this.h.onChange(); }
+      return;
+    }
+  }
+
   async start() {
     const chat = this.chat, cfg = apiCfg(this.settings);
-    cfg.stripImages = modelBlind(chat);   // model không xem được ảnh (công tắc noVision, hoặc từng báo lỗi) → bỏ ảnh ngay từ đầu (khỏi 500 & khỏi bịa)
+    cfg.stripImages = modelBlind(chat);   // model đã từng báo không nhận ảnh → bỏ ảnh ngay từ đầu (khỏi 500 & khỏi bịa)
+    if (cfg.stripImages) {   // bản 232: OCR chạy TRONG lượt (sau khi tin của người dùng đã hiện lên khung chat) — không chặn bong bóng như bản cũ
+      if (this.h.onRetry) this.h.onRetry('Model không xem được ảnh — đang OCR đọc chữ trong ảnh…');
+      try { await this.ocrFallback(); } catch (e) {}
+      if (this.h.onRetry) this.h.onRetry(null);
+    }
     if (cfg.wire === 'none') throw new Error('Chưa có mô hình nào. Vào Cài đặt › Mô hình AI › “Thêm mô hình”.');
     if (cfg.wire === 'anthropic' && !cfg.key) throw new Error('Chưa có API key. Vào Cài đặt › Mô hình để nhập key Anthropic.');
     if (cfg.wire === 'openai' && !cfg.base) throw new Error('Chưa có Base URL cho provider tuỳ chỉnh (Cài đặt › Mô hình).');
@@ -1907,7 +1978,7 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     // không giới hạn: chạy tới khi mô hình tự xong hoặc người dùng bấm Dừng
     const maxSteps = this._maxSteps || (this.settings.unlimitedSteps ? Infinity : (+this.settings.maxSteps || 60));   // sub-agent có thể đặt giới hạn bước riêng (nhỏ hơn)
     let nCtx = await contextTokens(cfg, this.settings);
-    chat.ctxScale = chat.ctxScale || 1;          // hệ số học được khi máy chủ báo tràn (ký tự/token thực tế)
+    chat.ctxScale = 1;   // ĐẶT LẠI mỗi lượt: hệ số chỉ học trong lượt này (bản cũ lưu vĩnh viễn và tụt dần tới 0,05 → nén ở 40–50k dù giới hạn 100k)
     // tự kiểm tra "đã xong thật chưa" trước khi dừng — số lần tối đa theo cài đặt
     let didWork = false, verifyCount = 0;
     const maxVerify = SETTINGS.verifyAlways === false ? 0 : Math.max(1, Math.min(+SETTINGS.verifyRounds || 1, 5));
@@ -1927,18 +1998,18 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
       for (;;) {
         // ngân sách ký tự ≈ (ngữ cảnh − phần trả lời − system/tools) × ~2.6 ký tự/token × hệ số học được
         const sys = systemPrompt(chat, this.settings);
-        const reserve = Math.min(cfg.maxTokens, Math.floor(nCtx / 4)) + 7000;
+
         // trừ luôn độ dài system prompt (nó cũng chiếm ngữ cảnh) để model ngữ cảnh nhỏ vẫn vừa
-        let fullBudget = Math.max(3000, Math.floor((nCtx - reserve) * 2.6 * chat.ctxScale) - sys.length);
+        let fullBudget = Math.max(3000, compactLimit(cfg, nCtx, SETTINGS, chat).chars - sys.length);   // cùng ngưỡng với maybeCompact
         // Giới hạn token prompt do người dùng đặt (nếu có): ép prompt không vượt mức này
         const hasLimit = +SETTINGS.promptLimit > 0;
-        if (hasLimit) fullBudget = Math.min(fullBudget, Math.max(1000, Math.floor(+SETTINGS.promptLimit * 2.6 * chat.ctxScale) - sys.length));
+
         // Mặc định KHÔNG cắt gọt trước: gửi đủ lịch sử, chỉ cắt khi máy chủ báo tràn rồi gửi lại (giống proxy/SI-OS).
         // Bật "Cắt gọt trước khi gửi" hoặc đặt giới hạn token → cắt/giữ dưới mức ngay từ lần đầu.
         const budget = (SETTINGS.preTrim === true || hasLimit || overflowTries > 0) ? fullBudget : Infinity;
         const ctx = buildContext(chat.messages, budget, { keep: (+SETTINGS.compactKeep > 0) ? +SETTINGS.compactKeep : 10, cap: Math.max(3, +SETTINGS.compactChunk || 10) });
         if (!this.verifying) {   // theo dõi cỡ prompt → phát hiện tụt sâu (mất ngữ cảnh); BÁO độc lập, kể cả khi không tạo kế hoạch
-          const _pc = sys.length + ctx.reduce((a, m) => a + JSON.stringify(m).length, 0);
+          const _pc = sys.length + ctx.reduce((a, m) => a + msgChars(m.content) + 20, 0);   // không đếm base64 ảnh (trước đây ảnh làm "đỉnh" ảo → báo tụt oan)
           this._promptPeak = Math.max(this._promptPeak || 0, _pc); this._promptLast = _pc;
           if (this._ctxDropped() && !this._dropNotified && this._asMode() !== 'off') {
             this._dropNotified = true;
@@ -1968,18 +2039,19 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
           const ov = contextOverflow(e);
           if (ov && overflowTries < 4) {        // tràn ngữ cảnh → học giới hạn thật, lược thêm lịch sử rồi gửi lại
             overflowTries++;
-            if (ov.ctx) { nCtx = ov.ctx; ctxCache[cfg.base] = ov.ctx; }
-            const sent = ctx.reduce((a, m) => a + JSON.stringify(m).length, 0);
+            if (ov.ctx) { nCtx = ov.ctx; }   // chỉ học TRONG lượt này — không ghi cache (openrouter/free đổi model mỗi lần gọi; 1 lần tràn không được bóp nhỏ mọi lượt sau)
+            const sent = ctx.reduce((a, m) => a + msgChars(m.content) + 20, 0);
             chat.ctxScale = ov.prompt && ov.ctx ? Math.min(chat.ctxScale * 0.9, chat.ctxScale * (ov.ctx * 0.75) / ov.prompt * (budget / Math.max(sent, 1))) : chat.ctxScale * 0.6;
-            chat.ctxScale = Math.max(0.05, chat.ctxScale);
+            chat.ctxScale = Math.max(0.3, chat.ctxScale);
             if (this.h.onRetry) this.h.onRetry(`Lịch sử vượt ngữ cảnh ${ov.ctx || nCtx} token — đang nén bớt rồi gửi lại…`);
             // NÉN (tóm tắt) phần cũ theo ngữ cảnh thật vừa học được → giữ TRÍ NHỚ (summary + ghi chú "BỘ NHỚ" để model biết history_search), thay vì cắt trụi rồi quên.
             try { await this.maybeCompact(cfg, nCtx, systemPrompt(chat, this.settings).length); } catch (e) {}
             continue;
           }
           if (imageUnsupported(e) && !cfg.stripImages) {   // model không xem được ảnh → tự BỎ ảnh (thay bằng ghi chú) rồi gửi lại; nhớ cho cả phiên
-            cfg.stripImages = true; chat._noImg = true; if (this.h.onChange) this.h.onChange();
-            if (this.h.onRetry) this.h.onRetry('Model không xem được ảnh — tự bỏ ảnh rồi gửi lại…');
+            cfg.stripImages = true; chat._noImg = true; chat._noImgModel = cfg.model; if (this.h.onChange) this.h.onChange();
+            if (this.h.onRetry) this.h.onRetry('Model không xem được ảnh — đang OCR đọc chữ trong ảnh rồi gửi lại…');
+            try { await this.ocrFallback(); } catch (x) {}   // bản 232: tự OCR ảnh của tin người dùng gần nhất (thay công tắc "luôn OCR")
             continue;
           }
           if (transientError(e) && transientTries < 4) {   // 429 / 5xx / mất mạng → chờ rồi thử lại
@@ -2304,7 +2376,21 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
     // kế hoạch (lưu vào đoạn chat)
     if (tool.name === 'plan_write' || tool.name === 'plan_step') {
       // CẢNH BÁO RE-PLAN: đã có kế hoạch mà agent lập kế hoạch MỚI ngay khi ngữ cảnh vừa tụt sâu (dấu hiệu mất lịch sử → tưởng chat mới) → hỏi người dùng.
-      if (tool.name === 'plan_write' && chat.plan && chat.plan.steps && chat.plan.steps.length && this._asMode() !== 'off') {
+      if (tool.name === 'plan_write' && chat.plan && chat.plan.steps && chat.plan.steps.some(s => !s.done) && this.h.confirm) {
+        // Bản 232: kế hoạch cũ CHƯA XONG mà agent lập kế hoạch mới → luôn hiện hộp Hủy / Tiếp tục
+        const left = chat.plan.steps.filter(s => !s.done).length, dropped = this._ctxDropped();
+        this.h.onToolStart(call.id);
+        let ok = false;
+        try { ok = await this.h.confirm(`Agent muốn lập KẾ HOẠCH MỚI trong khi kế hoạch cũ${chat.plan.title ? ' «' + clip(chat.plan.title, 80) + '»' : ''} còn ${left} bước chưa xong. Tiếp tục sẽ thay kế hoạch cũ.${dropped ? '\n\n⚠ Ngữ cảnh vừa tụt mạnh — có thể agent mất lịch sử nên tưởng là việc mới.' : ''}\n\nHủy = giữ kế hoạch cũ${dropped ? ' và dừng phiên' : ''}. Tiếp tục = dùng kế hoạch mới.`); } catch (e) {}
+        this.h.onToolEnd(call.id, {});
+        if (this.h.onDebug) this.h.onDebug('replan', ok ? '⚠ Lập kế hoạch mới — người dùng chọn Tiếp tục' : '⚠ Lập kế hoạch mới — người dùng chọn Hủy', `kế hoạch cũ còn ${left} bước`, '');
+        if (!ok) {
+          const r = { text: dropped ? 'Người dùng đã HỦY kế hoạch mới và DỪNG phiên (nghi mất ngữ cảnh). Giữ nguyên kế hoạch cũ.' : 'Người dùng đã HỦY kế hoạch mới — GIỮ kế hoạch cũ. Làm tiếp kế hoạch cũ (hoặc trả lời đúng yêu cầu mới nhất của người dùng mà không thay kế hoạch).' };
+          chat.views = chat.views || {}; chat.views[call.id] = { isError: false, text: clip(r.text, 400) };
+          if (dropped) this.stop();
+          return { type: 'tool_result', tool_use_id: call.id, content: r.text, is_error: false };
+        }
+      } else if (tool.name === 'plan_write' && chat.plan && chat.plan.steps && chat.plan.steps.length && this._asMode() !== 'off') {
         if (this._ctxDropped() && this.h.ask) {   // CẢ HAI dấu hiệu (đã có kế hoạch + ngữ cảnh tụt sâu) → hộp xác nhận CHẶN
           this.h.onToolStart(call.id);
           let ans = null;
@@ -2418,4 +2504,4 @@ async function directBash(chat, command) {
   return TOOL.bash.run(chat, { command, timeout_sec: 600 });
 }
 
-window.Agent = { activeProfile, profileCfg, SECRETS, allTools, customToolDefs, runSelfJs, applySelfPatches, contextOverflow, contextTokens, PROVIDERS, CLAUDE_MODELS, CTX_DEFAULT, TOOLS, TOOL, AgentRun, apiCfg, directBash, Linux, runShell, htmlToText, toOpenAI, buildContext, msgChars };
+window.Agent = { compactLimit, ctxCache, activeProfile, profileCfg, SECRETS, allTools, customToolDefs, runSelfJs, applySelfPatches, contextOverflow, contextTokens, PROVIDERS, CLAUDE_MODELS, CTX_DEFAULT, TOOLS, TOOL, AgentRun, apiCfg, directBash, Linux, runShell, htmlToText, toOpenAI, buildContext, msgChars };

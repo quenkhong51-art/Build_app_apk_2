@@ -97,7 +97,10 @@ function pushPrompt(c, sys, ctx, cfg) {
 function pushEvent(c, kind, text, detail, body) {
   const d = inspOf(c);
   d.events.unshift({ t: Date.now(), kind, text, detail: detail || '', body: body || '' });
-  if (d.events.length > 60) d.events.length = 60;
+  // bản 232: giới hạn THEO TỪNG LOẠI (bản cũ giới hạn 60 tổng → mục nén/lưu file đẩy mất các lần kiểm tra kẹt)
+  let same = 0;
+  for (let i = 0; i < d.events.length; i++) if (d.events[i].kind === kind && ++same > 40) { d.events.splice(i, 1); i--; }
+  if (d.events.length > 300) d.events.length = 300;
   if (kind !== 'recall' && kind !== 'stuck-detect' && kind !== 'memory') toast(text);   // báo tiến trình ngay (nhớ lại / phát hiện lặp / ghi nhớ thì chỉ ghi vào Kiểm tra, không toast)
   if (c === chat && $('#inspectpage').classList.contains('on')) openInspect();
 }
@@ -157,6 +160,11 @@ function migrateProfiles() {
 migrateProfiles();
 
 function newChat() { return { id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: '', created: Date.now(), updated: Date.now(), messages: [], cwd: null, allow: {}, views: {} }; }
+const saveTimers = {};
+function saveChatSoon(c) {   // lưu trễ ~1,5 giây, gộp nhiều thay đổi liên tiếp làm một lần ghi
+  if (saveTimers[c.id]) return;
+  saveTimers[c.id] = setTimeout(() => { delete saveTimers[c.id]; try { saveChat(c); } catch (e) {} }, 1500);
+}
 function saveChat(c) {
   if (!c.messages.length) return;
   c.updated = Date.now();
@@ -278,6 +286,8 @@ function helloHTML() {
     <div class="sugs">${SUGS.map(([i, t]) => `<button class="sug" data-sug="${esc(t)}"><span>${i}</span>${esc(t)}</button>`).join('')}</div></div>`;
 }
 
+const RENDER_WIN = 150;   // số tin (không tính tin đã nén) dựng sẵn trong khung chat
+let oldShown = 0, oldShownChat = null;
 function render() {
   const th = $('#thread');
   try {
@@ -289,7 +299,21 @@ function render() {
   if (boxChat !== chat.id) { boxChat = chat.id; boxOpen.clear(); boxSeen.clear(); }
   const parts = [];
   if (chat.plan && chat.plan.steps && chat.plan.steps.length) parts.push(planHTML(chat.plan));
-  const msgs = chat.messages.filter(m => !m.hidden);   // tin tự-kiểm-tra: mô hình thấy, người dùng không
+  const msgsAll = chat.messages.filter(m => !m.hidden);   // tin tự-kiểm-tra: mô hình thấy, người dùng không
+  const idxOf = new Map(); chat.messages.forEach((m, i) => idxOf.set(m, i));   // bản 232: tra chỉ số O(1) (bản cũ indexOf mỗi tin → rất chậm khi ~2000 tin)
+  // bản 232: chỉ dựng ~WIN tin gần nhất; tin cũ hơn nằm sau nút "Hiện thêm tin cũ"
+  if (oldShownChat !== chat.id) { oldShownChat = chat.id; oldShown = 0; }
+  const winN = RENDER_WIN + oldShown;
+  let start = msgsAll.length, seen = 0;
+  while (start > 0 && seen < winN) { start--; if (!msgsAll[start].folded) seen++; }
+  while (start > 0 && start < msgsAll.length) {   // không cắt ngang một lượt: bắt đầu ở tin người dùng hoặc mục nén
+    const m0 = msgsAll[start];
+    if (m0.summary || (m0.role === 'user' && !m0.content.every(b => b.type === 'tool_result'))) break;
+    start++;
+  }
+  const hiddenOld = start > 0 ? msgsAll.slice(0, start).filter(m => !m.folded).length : 0;
+  if (hiddenOld) parts.push(`<div class="more-old" style="text-align:center;margin:8px 0"><button class="btn ghost" data-act="more-old">Hiện thêm tin cũ (còn ${hiddenOld})</button></div>`);
+  const msgs = start > 0 ? msgsAll.slice(start) : msgsAll;
   const numbered = chat.messages.filter(m => !m.summary);   // để lấy lại tin gốc đã nén theo số #
   // render một dãy tin (user/assistant) — phẳng; dùng cho cả thread và phần tin gốc trong mục nén
   const renderSeq = (list, tail) => {
@@ -304,7 +328,7 @@ function render() {
       }
       const turn = [];
       while (j < list.length && (list[j].role === 'assistant' || (list[j].role === 'user' && list[j].content.every(b => b.type === 'tool_result')))) {
-        if (list[j].role === 'assistant') { const mi = chat.messages.indexOf(list[j]); for (const b of list[j].content) turn.push({ b, mi }); }   // kèm chỉ số tin cho TỪNG block (để nhấn-giữ từng dòng)
+        if (list[j].role === 'assistant') { const mi = idxOf.has(list[j]) ? idxOf.get(list[j]) : -1; for (const b of list[j].content) turn.push({ b, mi }); }   // kèm chỉ số tin cho TỪNG block (để nhấn-giữ từng dòng)
         j++;
       }
       out.push(turnHTML(turn, tail && j >= list.length));
@@ -321,7 +345,8 @@ function render() {
         const seg = m.from ? numbered.slice(m.from - 1, m.to).filter(x => !x.hidden) : [];
         const bid = 'note:' + (m.from || 0) + '-' + (m.to || 0) + '-' + (m.level || 1);
         const innerId = bid + ':orig';
-        const foldedHTML = seg.length ? `<details class="folded-orig"${boxState(innerId, false)}><summary data-box="${esc(innerId)}">📂 ${seg.length} tin gốc (bấm xem)</summary>${renderSeq(seg, false)}</details>` : '';
+        const segOpen = boxOpen.has(bid) && boxOpen.has(innerId);   // bản 232: chỉ dựng tin gốc khi đang MỞ (bản cũ dựng hết dù đang đóng)
+        const foldedHTML = seg.length ? `<details class="folded-orig"${boxState(innerId, false)}><summary data-box="${esc(innerId)}">📂 ${seg.length} tin gốc (bấm xem)</summary>${segOpen ? renderSeq(seg, false) : ''}</details>` : '';
         parts.push(`<details class="note compact"${boxState(bid, false)}><summary data-box="${esc(bid)}"><span>🗜</span> ${esc(head)}</summary><div class="note-sum">${esc(sumText)}</div>${foldedHTML}</details>`);
       }
       k++; continue;
@@ -541,14 +566,15 @@ async function runAgent(c) {
     onPrompt: (sys, ctx, cfg) => pushPrompt(c, sys, ctx, cfg),
     onDebug: (kind, text, detail, body) => pushEvent(c, kind, text, detail, body),
     notify: (a, b) => { if (b === undefined) toast(a); else { try { Host.call('notify', a, b); } catch (e) {} } },   // 1 tham số = toast trong app; 2 tham số = thông báo hệ thống
-    onChange: () => { saveChat(c); refresh(); },
+    onChange: () => { saveChatSoon(c); refresh(); },   // bản 232: gom lưu (bản cũ ghi cả đoạn chat ~2000 tin ra đĩa ở MỖI thay đổi → giật)
+    confirm: msg => uiConfirm(msg, { ok: 'Tiếp tục', cancel: 'Hủy' }),
     saveSettings: () => { saveSettings(); refresh(); },
     audit: appendAudit,
     chatList: () => index.slice(0, 60),                       // cho history_search scope="all"
     loadChat: id => (chat && chat.id === id) ? chat : loadChat(id),
     ledger: (chatId, n) => { try { return readAudit(120000).filter(e => e.chat === chatId).slice(-(n || 15)); } catch (e) { return []; } },
     onToolStart: id => { st.toolsRunning.add(id); refresh(); },
-    onToolEnd: id => { st.toolsRunning.delete(id); saveChat(c); refresh(); },
+    onToolEnd: id => { st.toolsRunning.delete(id); saveChatSoon(c); refresh(); },
     approve: (tool, input, id) => new Promise(res => { st.approval = { tool, input, id, res }; refresh(); if (chat === c) setTimeout(scrollBottom, 30); }),
     ask: (spec, id) => new Promise(res => { st.ask = { spec, id, res }; refresh(); if (chat === c) setTimeout(() => { scrollBottom(); const el = document.getElementById('ask-in'); if (el) el.focus(); }, 40); }),
     cancelApproval: () => {
@@ -563,6 +589,7 @@ async function runAgent(c) {
   finally {
     delete runs[c.id];
     if (!Object.keys(runs).length) { Host.call('keepAwake', false); stopOverlayTimer(); }
+    clearTimeout(saveTimers[c.id]); delete saveTimers[c.id];
     saveChat(c); refresh();
     syncOverlay();
     // app đang ẩn/màn hình tắt → báo cho người dùng biết lượt đã xong (nhiệm vụ dài)
@@ -611,15 +638,9 @@ async function send(text) {
   const imgs = atts.filter(a => a.kind === 'image');
   // Người dùng CHỦ ĐỘNG úp ảnh mới → xoá cờ "không xem được ảnh" đã tự học (có thể do 1 lỗi screenshot cũ làm kẹt cả đoạn chat),
   // cho model (có thể có thị giác thật) thử lại. Nếu thật sự 500 thì nó tự học lại ngay. Công tắc noVision do người dùng bật thì vẫn giữ.
-  if (imgs.length && c._noImg) c._noImg = false;
-  const ocrText = [];
-  // Model không xem được ảnh (công tắc hồ sơ "noVision", hoặc đã học qua lỗi 500 trong phiên) → TỰ OCR đọc chữ, KHÔNG hỏi → model khỏi bịa.
-  const blindModel = !!((getActive() || {}).noVision) || !!c._noImg;
-  if (imgs.length && blindModel) {
-    toast('Model không xem được ảnh — đang OCR đọc chữ trong ảnh…');
-    for (const a of imgs) { const t = a.path ? await ocrImage(a.path) : ''; ocrText.push(`[Chữ OCR từ ảnh ${a.name}]:\n${t || '(không đọc được chữ)'}`); }
-    // GIỮ ảnh lại để người dùng vẫn thấy ảnh mình gửi trong khung chat; toOpenAI (stripImages) tự bỏ ảnh khỏi payload gửi model, chỉ còn chữ OCR.
-  }
+  // Bản 232: giữ cờ "không xem được ảnh" chỉ khi VẪN là model đã báo lỗi; đổi model thì cho thử lại thị giác.
+  if (imgs.length && c._noImg && c._noImgModel !== ((Agent.apiCfg && Agent.apiCfg(settings)) || {}).model) c._noImg = false;
+  const ocrText = [];   // OCR (nếu cần) giờ chạy TRONG lượt của agent, SAU khi tin này đã hiện lên — không còn cảnh báo OCR mà chưa thấy tin
   // Đường dẫn đính kèm (hiện thành chip trong bong bóng): TỆP và ẢNH đều ghi MỘT LẦN ngay trong tin của người dùng.
   // Nhờ vậy model luôn biết ảnh nằm ở đâu để gọi view_image lại khi cần, mà KHÔNG phải chèn ghi chú lặp ở mỗi lượt.
   const notes = [];
@@ -789,6 +810,10 @@ $('#thread').addEventListener('click', e => {
   if (act) {
     const a = act.dataset.act;
     if (a === 'retry') { uiConfirm('Tạo lại câu trả lời? Việc này sẽ bỏ câu trả lời hiện tại và sinh lại từ yêu cầu gần nhất.', { ok: 'Tạo lại', cancel: 'Huỷ', danger: true }).then(ok => { if (ok) retry(); }); }
+    if (a === 'more-old') {   // giữ nguyên vị trí đang đọc khi chèn tin cũ lên trên
+      const h0 = sc.scrollHeight, t0 = sc.scrollTop;
+      oldShown += RENDER_WIN; render(); sc.scrollTop = t0 + (sc.scrollHeight - h0); return;
+    }
     if (a === 'resume') resume();
     if (a === 'settings') openSettings();
     if (a === 'add-model') editProfile(null);
@@ -898,7 +923,19 @@ syncAutoBtn();
 $('#btn-menu').onclick = openDrawer;
 $('#drawer-mask').onclick = closeDrawer;
 $('#dr-q').oninput = () => { drawerMore = { pin: false, recent: false }; renderDrawer(); };
-$('#dr-new').onclick = $('#btn-new').onclick = () => { chat = newChat(); closeDrawer(); render(); inp.focus(); };
+// bản 232: tạo đoạn chat mới khi việc cũ CHƯA XONG (đang chạy, hoặc kế hoạch còn bước) → hỏi Hủy / Tiếp tục
+function unfinishedWork(c) {
+  if (!c || !c.messages || !c.messages.length) return '';
+  if (runs[c.id]) return 'Octopus vẫn đang làm việc trong đoạn chat hiện tại (việc đó sẽ tiếp tục chạy nền).';
+  const left = c.plan && c.plan.steps ? c.plan.steps.filter(s => !s.done).length : 0;
+  if (left) return `Kế hoạch trong đoạn chat hiện tại còn ${left} bước chưa xong.`;
+  return '';
+}
+$('#dr-new').onclick = $('#btn-new').onclick = async () => {
+  const why = unfinishedWork(chat);
+  if (why && !(await uiConfirm(why + '\n\nTạo đoạn chat mới?\nHủy = ở lại đoạn chat này. Tiếp tục = tạo đoạn chat mới (đoạn cũ vẫn được lưu).', { ok: 'Tiếp tục', cancel: 'Hủy' }))) return;
+  chat = newChat(); closeDrawer(); render(); inp.focus();
+};
 $('#dr-settings').onclick = () => { closeDrawer(); openSettings(); };
 $('#tx-status').onclick = () => { closeDrawer(); openTerminal(); };
 $('#dr-list').onclick = e => {
@@ -1126,8 +1163,10 @@ function openInspect() {
   const tmf = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleString('vi-VN', { hour12: false }); };
   const cfg = (Agent.apiCfg && Agent.apiCfg(settings)) || {};
   const D = inspOf(chat);
-  const lim = +settings.promptLimit || 0;
-  const limTxt = lim > 0 ? `${Math.round(lim / 1000)}k token (~${Math.round(lim * 2.6 / 1000)}k ký tự)` : `theo ngữ cảnh model`;
+  const lim = +settings.promptLimit || 0, ci = chat && chat._ctxInfo;
+  // bản 232: hiện NGƯỠNG THẬT đang dùng (bản cũ chỉ in số trong Cài đặt dù thực tế nén sớm hơn)
+  const limTxt = ci && ci.tokens ? `~${Math.round(ci.tokens / 1000)}k token — theo ${esc(ci.src || '')}; ngữ cảnh model ${Math.round((ci.nCtx || 0) / 1000)}k`
+    : (lim > 0 ? `${Math.round(lim / 1000)}k token (~${Math.round(lim * 2.6 / 1000)}k ký tự)` : `theo ngữ cảnh model`);
   const status = `<div class="insp-stat">Model: <b>${esc(cfg.model || '?')}</b> · Ngữ cảnh máy chủ: <b>${esc(String((chat && chat.ctxServer) || cfg.ctx || 'auto'))}</b> · Tin nhắn: <b>${chat ? chat.messages.filter(m => !m.summary).length : 0}</b> (đã nén <b>${chat ? chat.messages.filter(m => m.folded).length : 0}</b>, vẫn lưu đủ)<br>Nén khi prompt vượt: <b>${limTxt}</b> · <span class="insp-note">1 token ≈ 2,6 ký tự</span><br>Cắt trước khi gửi: <b>${settings.preTrim ? 'BẬT' : 'tắt'}</b> · Tóm tắt khi nén: <b>${settings.summarize !== false ? 'BẬT' : 'tắt'}</b> · Lưu kết quả lớn: <b>${settings.offloadBig !== false ? 'BẬT' : 'tắt'}</b><br><i>Dữ liệu riêng của đoạn chat này.</i></div>`;
   const icon = k => k === 'compact' ? '🗜' : (k === 'recall' || k === 'memory') ? '🧠' : (k === 'stuck' || k === 'stuck-detect') ? '🔁' : k === 'replan' ? '🧭' : k === 'ctxdrop' ? '📉' : '💾';
   const bodyLabel = k => k === 'compact' ? 'Xem bản tóm tắt' : k === 'recall' ? 'Xem đoạn trích đã nạp' : (k === 'stuck' || k === 'stuck-detect') ? 'Xem chi tiết' : 'Xem nội dung';
@@ -1138,6 +1177,13 @@ function openInspect() {
     let h = shown.map(card).join('');
     if (list.length > 5) h += `<button class="insp-more" data-inspall="${key}">${all ? 'Thu gọn' : `Xem tất cả (${list.length})`}</button>`;
     return h;
+  };
+  const asStatus = () => {   // bản 232: chu kỳ đã lưu + số lượt tới kỳ kiểm tra + lịch sử các lần hỏi
+    const off = settings.antiStuckMode === 'off' || settings.antiStuck === false || (chat && chat.asOff === true);
+    const every = Math.max(5, Math.round(+settings.stuckCheckEvery || 20)), since = (chat && chat._asSince) || 0;
+    const log = ((chat && chat._asLog) || []).slice(-8).reverse();
+    const rows = log.map(x => `${esc(tmf(x.t))} · ${esc(x.kind)} → <b>${x.res === 'kẹt' ? 'CÓ kẹt' : x.res === 'ok' ? 'không kẹt' : 'không có kết quả'}</b>${x.why ? ' — ' + esc(x.why) : ''}`).join('<br>');
+    return `<div class="aud"><div class="ao">${off ? 'Chống kẹt đang TẮT.' : `Chu kỳ kiểm tra: mỗi <b>${every}</b> lượt (đã lưu trong Cài đặt) · đã đếm <b>${since}</b> lượt, còn <b>${Math.max(0, every - since)}</b> lượt tới kỳ kiểm tra.`}${rows ? '<br>' + rows : ''}</div></div>`;
   };
   const compacts = D.events.filter(e => e.kind === 'compact');
   const offloads = D.events.filter(e => e.kind === 'offload');
@@ -1151,7 +1197,7 @@ function openInspect() {
     : '<div class="aud"><div class="ao">Chưa có lần gọi model nào trong đoạn chat này.</div></div>';
   $('#inspect-body').innerHTML = status
     + '<div class="insp-h">🗜 Nén lịch sử (tóm tắt)</div>' + section(compacts, 'Chưa có lần nén nào. Chỉ nén khi prompt gần chạm giới hạn ngữ cảnh — đặt "Giới hạn token prompt" ở Cài đặt để nén sớm hơn.', 'compact')
-    + '<div class="insp-h">🔁 Chống kẹt (phát hiện lặp)</div>' + section(stucks, 'Chưa phát hiện lần kẹt/lặp nào. Hệ thống chống kẹt chủ động liên tục so sánh mục tiêu mỗi lượt và băm kết quả để xem có lặp lại hay đọc lại thứ đã biết không; khi nghi kẹt sẽ ghi lại ở đây.', 'stuck')
+    + '<div class="insp-h">🔁 Chống kẹt (phát hiện lặp)</div>' + asStatus() + section(stucks, 'Chưa phát hiện lần kẹt/lặp nào. Hệ thống chống kẹt chủ động liên tục so sánh mục tiêu mỗi lượt và băm kết quả để xem có lặp lại hay đọc lại thứ đã biết không; khi nghi kẹt sẽ ghi lại ở đây.', 'stuck')
     + `<div class="insp-h">🧠 Trí nhớ lâu dài <span class="insp-note">(tổng ${(settings.memory || []).length} ghi nhớ xuyên phiên)</span></div>` + section(mems, 'Chưa ghi/dùng ghi nhớ lâu dài nào trong phiên này. Agent tự ghi lỗi khi lệnh thất bại và có thể gọi memory_save để nhớ sở thích/sự thật/bài học — xem & xoá trong Cài đặt › Trí nhớ.', 'memory')
     + '<div class="insp-h">🧠 Tự nhớ lại tin cũ</div>' + section(recalls, 'Chưa lần nào. Khi đã có tin bị nén, mỗi lượt mới agent tự tìm các tin cũ liên quan tới yêu cầu của bạn; ngoài ra agent còn tự gọi history_search / history_read khi thiếu thông tin.', 'recall')
     + '<div class="insp-h">💾 Lưu kết quả lớn ra file</div>' + section(offloads, 'Chưa có kết quả lớn nào được lưu ra file.', 'offload')
@@ -1193,7 +1239,7 @@ function editProfile(id) {
       <label>Tên hiển thị<input id="pf-name" value="${esc(p.name)}" placeholder=""></label>
       <label>Ngữ cảnh tối đa (token)<input id="pf-ctx" type="number" min="0" step="1024" value="${+p.ctx || ''}"><small>Để trống: nếu đã đặt “Giới hạn token prompt” thì theo giới hạn đó; nếu giới hạn = 0 thì theo model (bấm “Lấy danh sách” tự điền theo máy chủ báo). Máy chủ báo sai thì nhập thẳng — vd abliteration.ai: 262144.</small></label>
       <label style="margin-top:4px"><span style="display:flex;align-items:center;justify-content:space-between;gap:10px">Khi bí, cho lên web hỏi Claude/Gemini<input type="checkbox" id="pf-webask" ${p.webAsk ? 'checked' : ''}></span><small>Bật = thêm một dòng vào prompt cho phép model này, khi gặp khó, tự mở web hỏi Claude hoặc Gemini (kèm up ảnh/file). Mặc định TẮT.</small></label>
-      <label style="margin-top:4px"><span style="display:flex;align-items:center;justify-content:space-between;gap:10px">Model không xem được ảnh (luôn OCR)<input type="checkbox" id="pf-novision" ${p.noVision ? 'checked' : ''}></span><small>Bật khi máy chủ không nạp được mmproj / model không có thị giác. Mọi ảnh gửi vào sẽ TỰ OCR đọc chữ đưa cho model (không gửi ảnh base64, không hỏi) để model khỏi bịa. Mặc định TẮT.</small></label>
+      <label style="margin-top:4px"><span style="display:flex;align-items:center;justify-content:space-between;gap:10px">Model không xem được ảnh (luôn OCR)<input type="checkbox" id="pf-novision" ${p.noVision ? 'checked' : ''}></span><small>Bật khi máy chủ không nạp được mmproj / model không có thị giác. Mọi ảnh gửi vào sẽ TỰ OCR đọc chữ đưa cho model (không gửi ảnh base64, không hỏi) để model khỏi bịa. Mặc định TẮT. Model xem được ảnh (vd nhiều model trên OpenRouter) thì để TẮT — khi bật, app KHÔNG gửi ảnh nên model sẽ báo không xem được. Để tắt mà model lỗi nhận ảnh thì app cũng tự chuyển sang OCR.</small></label>
       <pre class="pv" id="pf-out" style="display:none;margin-top:10px"></pre>
       <div class="btns" style="margin-top:14px"><button class="btn pri" id="pf-save">${old ? 'Lưu' : 'Thêm'}</button><button class="btn" id="pf-test">Kiểm tra kết nối</button>${old ? '<button class="btn ghost" id="pf-del" style="color:var(--err)">Xoá</button>' : ''}</div>
     </div>`, null);
@@ -1586,7 +1632,13 @@ function renderSettings() {
     const ed = e.target.closest('[data-skilledit]'), dl = e.target.closest('[data-skilldel]');
     const refresh = () => { const el = $('#skill-list'); if (el) el.innerHTML = skillListHTML(); };
     if (ed) { const s = (settings.skills || []).find(x => x.id === ed.dataset.skilledit); if (s) { _skillEdit = s.id; const f = $('#skill-form'); f.style.display = ''; f.innerHTML = skillFormHTML(s); wireSkillForm(); } }
-    else if (dl) { settings.skills = (settings.skills || []).filter(x => x.id !== dl.dataset.skilldel); saveSettings(); refresh(); toast('Đã xoá kỹ năng'); }
+    else if (dl) {   // bản 232: hỏi trước khi xoá
+      const s = (settings.skills || []).find(x => x.id === dl.dataset.skilldel);
+      uiConfirm(`Xoá kỹ năng${s && s.name ? ' «' + s.name + '»' : ''}? Không hoàn tác được.`, { ok: 'Tiếp tục', cancel: 'Hủy', danger: true }).then(ok => {
+        if (!ok) return;
+        settings.skills = (settings.skills || []).filter(x => x.id !== dl.dataset.skilldel); saveSettings(); refresh(); toast('Đã xoá kỹ năng');
+      });
+    }
   };
   if ($('#sched-add')) $('#sched-add').onclick = () => { _schedEdit = null; const f = $('#sched-form'); f.style.display = ''; f.innerHTML = schedFormHTML(); wireSchedForm(); };
   if ($('#sched-list')) $('#sched-list').onclick = e => {
