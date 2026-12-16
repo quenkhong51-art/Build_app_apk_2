@@ -1392,6 +1392,22 @@ with sync_playwright() as p:
     flags = [("Chu kỳ kiểm tra" in it) or ("Chống kẹt đang TẮT" in it), "ĐK-OK-XYZ" not in it, "ĐK-KET-XYZ" in it, "NGHI-OK-XYZ" in it]
     check(all(flags), f"Chống kẹt: ẩn dòng định kỳ → không kẹt, vẫn hiện chu kỳ và lần có kẹt {flags}")
     pg.evaluate("chat._asLog=[]")
+    # chọn model cho kiểm tra chống kẹt: trang Kiểm tra (theo chat) > Cài đặt > model đang dùng
+    r = pg.evaluate("""(() => { var ps = settings.profiles || [], act = activeProfile(settings), c = chat, out = {};
+        var other = ps.find(p => p !== act) || act;
+        settings.stuckProfile = ''; delete c.stuckProfile;
+        out.a = [stuckProfile(settings, c).src, stuckProfile(settings, c).p === act];
+        settings.stuckProfile = other.id; out.s = [stuckProfile(settings, c).src, stuckProfile(settings, c).p === other];
+        c.stuckProfile = act.id; out.c = [stuckProfile(settings, c).src, stuckProfile(settings, c).p === act];
+        settings.stuckProfile = 'khong-co'; delete c.stuckProfile; out.x = stuckProfile(settings, c).src;
+        settings.stuckProfile = ''; openInspect();
+        out.ui = !!document.querySelector('#insp-stuckmodel') && document.querySelector('#inspect-body').textContent.includes('theo model đang dùng');
+        var sel = document.querySelector('#insp-stuckmodel'); sel.value = other.id; sel.dispatchEvent(new Event('change', {bubbles:true}));
+        out.after = [chat.stuckProfile === other.id, document.querySelector('#inspect-body').textContent.includes('chọn ở trang này')];
+        delete chat.stuckProfile; out.n = ps.length; return out; })()""")
+    check(r["a"] == ["active", True] and r["x"] == "active", f"chống kẹt mặc định dùng model đang dùng {r}")
+    check(r["s"] == ["settings", True] and r["c"] == ["chat", True], "chọn trong Cài đặt thì theo Cài đặt; chọn ở trang Kiểm tra thì ưu tiên hơn")
+    check(r["ui"] and r["after"] == [True, True], "trang Kiểm tra có ô chọn model chống kẹt, chọn xong hiện đang dùng model nào và lấy từ đâu")
     pg.evaluate("document.querySelector('#inspect-body [data-inspall=\"compact\"]').click()")
     check(pg.evaluate("[...document.querySelectorAll('#inspect-body .ah b')].filter(x=>/^nén /.test(x.textContent)).length") == 8, "bấm 'Xem tất cả' → hiện đủ 8")
     check("SYSTEM:" in pg.locator("#inspect-body").inner_text(), "bảng Kiểm tra hiện prompt đầy đủ")

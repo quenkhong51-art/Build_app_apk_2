@@ -1186,8 +1186,12 @@ function openInspect() {
     const off = settings.antiStuckMode === 'off' || settings.antiStuck === false || (chat && chat.asOff === true);
     const every = Math.max(5, Math.round(+settings.stuckCheckEvery || 20)), since = (chat && chat._asSince) || 0;
     const log = ((chat && chat._asLog) || []).filter(x => !(x.kind === 'định kỳ' && x.res === 'ok')).slice(-8).reverse();   // bỏ dòng "định kỳ → không kẹt" (theo yêu cầu)
-    const rows = log.map(x => `${esc(tmf(x.t))} · ${esc(x.kind)} → <b>${x.res === 'kẹt' ? 'CÓ kẹt' : x.res === 'ok' ? 'không kẹt' : 'không có kết quả'}</b>${x.why ? ' — ' + esc(x.why) : ''}`).join('<br>');
-    return `<div class="aud"><div class="ao">${off ? 'Chống kẹt đang TẮT.' : `Chu kỳ kiểm tra: mỗi <b>${every}</b> lượt (đã lưu trong Cài đặt) · đã đếm <b>${since}</b> lượt, còn <b>${Math.max(0, every - since)}</b> lượt tới kỳ kiểm tra.`}${rows ? '<br>' + rows : ''}</div></div>`;
+    const rows = log.map(x => `${esc(tmf(x.t))} · ${esc(x.kind)}${x.model ? ' · ' + esc(x.model) : ''} → <b>${x.res === 'kẹt' ? 'CÓ kẹt' : x.res === 'ok' ? 'không kẹt' : 'không có kết quả'}</b>${x.why ? ' — ' + esc(x.why) : ''}`).join('<br>');
+    // bản 232: chọn model cho kiểm tra chống kẹt RIÊNG đoạn chat này (mặc định theo Cài đặt → theo model đang dùng)
+    const ps = settings.profiles || [], sp = ps.find(p => p.id === settings.stuckProfile), cur = stuckProfile(settings, chat);
+    const srcTxt = { chat: 'chọn ở trang này', settings: 'theo Cài đặt', active: 'theo model đang dùng' }[cur.src];
+    const pick = `<div class="insp-pick">Model kiểm tra: <select id="insp-stuckmodel"><option value="">Mặc định (${sp ? 'Cài đặt: ' + esc(profileName(sp)) : 'model đang dùng'})</option>${ps.map(p => `<option value="${esc(p.id)}"${chat && chat.stuckProfile === p.id ? ' selected' : ''}>${esc(profileName(p))}</option>`).join('')}</select><br>Đang dùng: <b>${cur.p ? esc(profileName(cur.p)) : 'chưa có model'}</b> (${srcTxt})</div>`;
+    return `<div class="aud"><div class="ao">${off ? 'Chống kẹt đang TẮT.' : `Chu kỳ kiểm tra: mỗi <b>${every}</b> lượt (đã lưu trong Cài đặt) · đã đếm <b>${since}</b> lượt, còn <b>${Math.max(0, every - since)}</b> lượt tới kỳ kiểm tra.`}${pick}${rows ? '<br>' + rows : ''}</div></div>`;
   };
   const compacts = D.events.filter(e => e.kind === 'compact');
   const offloads = D.events.filter(e => e.kind === 'offload');
@@ -1208,6 +1212,7 @@ function openInspect() {
     + '<div class="insp-h">Prompt các lần gọi gần nhất</div>' + pr;
   $('#inspectpage').classList.add('on');
 }
+$('#inspect-body').addEventListener('change', e => { if (e.target.id !== 'insp-stuckmodel' || !chat) return; chat.stuckProfile = e.target.value || ''; if (!chat.stuckProfile) delete chat.stuckProfile; saveChat(chat); openInspect(); });
 $('#inspect-body').addEventListener('click', e => { const b = e.target.closest('[data-inspall]'); if (!b) return; const k = b.dataset.inspall; inspAll.has(k) ? inspAll.delete(k) : inspAll.add(k); openInspect(); });
 $('#btn-inspect').onclick = () => { inspAll.clear(); openInspect(); };
 $('#ins-back').onclick = () => $('#inspectpage').classList.remove('on');
@@ -1530,6 +1535,7 @@ function renderSettings() {
     <div class="row" id="row-vrounds" style="${settings.verifyAlways === false ? 'display:none' : ''}"><div class="rl">Số lần hỏi lại mỗi lượt<small>Tối đa bao nhiêu lần tự kiểm tra trong một lượt (1–5)</small></div><input type="number" id="s-vrounds" min="1" max="5" value="${settings.verifyRounds || 1}"></div>
     <div class="row"><div class="rl">Cơ chế chống kẹt<small>Hỏi model: khi phát hiện DẤU HIỆU kẹt thì hỏi model tự kiểm tra ngay; nếu đúng là lặp/sai hướng thì chèn một tin nhắc như bạn gửi để nó đổi hướng. KHÔNG BAO GIỜ tự dừng agent. Tắt: không dùng gì</small></div><select id="s-antistuckmode" style="padding:8px 10px;border-radius:10px"><option value="llm" ${(settings.antiStuckMode || 'llm') !== 'off' ? 'selected' : ''}>Hỏi model (không tự dừng)</option><option value="off" ${settings.antiStuckMode === 'off' ? 'selected' : ''}>Tắt</option></select></div>
     <div class="row"><div class="rl">Chu kỳ kiểm tra kẹt (lượt)<small>Ngoài lúc có dấu hiệu kẹt, cứ sau bấy nhiêu lượt lại hỏi model tự kiểm tra ĐỊNH KỲ một lần. Khi có kiểm tra (kể cả do phát hiện kẹt) thì đếm lại từ đầu. Mặc định 20</small></div><input type="number" id="s-stuckevery" min="5" max="200" value="${+settings.stuckCheckEvery || 20}"></div>
+    <div class="row"><div class="rl">Model kiểm tra chống kẹt<small>Model dùng để hỏi "có đang lặp/sai hướng không". Mặc định theo model đang dùng. Mỗi đoạn chat có thể chọn riêng ở trang Kiểm tra (mục Chống kẹt)</small></div><select id="s-stuckmodel"><option value="">Theo model đang dùng</option>${(settings.profiles || []).map(p => `<option value="${esc(p.id)}"${settings.stuckProfile === p.id ? ' selected' : ''}>${esc(profileName(p))}</option>`).join('')}</select></div>
     <div class="row"><div class="rl">Báo khi ngữ cảnh tụt (%)<small>Tụt sâu hơn mức này so với đỉnh trong phiên thì báo "có thể mất lịch sử" (và là một trong các điều kiện hỏi xác nhận khi agent lập lại kế hoạch). Mặc định 60%</small></div><input type="number" id="s-ctxdrop" min="20" max="95" value="${+settings.ctxDropPct || 60}"></div>
     <div class="row"><div class="rl">Ngôn ngữ prompt hệ thống<small>Hướng dẫn gửi cho model viết bằng tiếng Việt hay tiếng Anh. Model nhỏ thường theo tiếng Việt tốt hơn nếu bạn chủ yếu dùng tiếng Việt</small></div><select id="s-promptlang" style="padding:8px 10px;border-radius:10px"><option value="en" ${settings.promptLang !== 'vi' ? 'selected' : ''}>English</option><option value="vi" ${settings.promptLang === 'vi' ? 'selected' : ''}>Tiếng Việt</option></select></div>
     <div class="row"><div class="rl">Prompt thu gọn (cho model nhỏ)<small>Rút ngắn hướng dẫn hệ thống, ít mệnh lệnh tuyệt đối hơn — model nhỏ/ngữ cảnh hẹp đỡ loạn. Tắt = bản đầy đủ chi tiết</small></div><div class="sw ${settings.leanPrompt === true ? 'on' : ''}" id="s-leanprompt"></div></div>
@@ -1578,6 +1584,7 @@ function renderSettings() {
     toast(e.target.value === 'off' ? 'Chống kẹt: TẮT' : e.target.value === 'llm' ? 'Chống kẹt: Mới (hỏi model)' : e.target.value === 'both' ? 'Chống kẹt: Cả hai' : 'Chống kẹt: Cũ (chủ động)');
   };
   if ($('#s-ctxdrop')) $('#s-ctxdrop').onchange = e => { settings.ctxDropPct = Math.min(95, Math.max(20, +e.target.value || 60)); e.target.value = settings.ctxDropPct; saveSettings(); };
+  if ($('#s-stuckmodel')) $('#s-stuckmodel').onchange = e => { settings.stuckProfile = e.target.value || ''; saveSettings(); };
   if ($('#s-stuckevery')) $('#s-stuckevery').onchange = e => { settings.stuckCheckEvery = Math.min(200, Math.max(5, Math.round(+e.target.value || 20))); e.target.value = settings.stuckCheckEvery; saveSettings(); };
   if ($('#s-cmode')) $('#s-cmode').onchange = e => {
     settings.compactMode = e.target.value === 'tier' ? 'tier' : 'claude'; saveSettings();

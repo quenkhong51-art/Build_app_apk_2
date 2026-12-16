@@ -1103,6 +1103,14 @@ function profileCfg(p, settings) {
     maxTokens: +settings.maxTokens || 8192,
   };
 }
+/** Bản 232: model cho KIỂM TRA CHỐNG KẸT — ưu tiên: chọn ở trang Kiểm tra (theo từng chat) > chọn trong Cài đặt > model đang dùng. */
+function stuckProfile(settings, chat) {
+  const ps = settings.profiles || [], byId = id => id && ps.find(p => p.id === id);
+  const c = byId(chat && chat.stuckProfile); if (c) return { p: c, src: 'chat' };
+  const s = byId(settings.stuckProfile); if (s) return { p: s, src: 'settings' };
+  return { p: activeProfile(settings), src: 'active' };
+}
+function stuckCfg(settings, chat) { const p = stuckProfile(settings, chat).p; return p ? profileCfg(p, settings) : apiCfg(settings); }
 function apiCfg(settings) {
   const p = activeProfile(settings);
   return p ? profileCfg(p, settings) : { provider: 'none', wire: 'none', base: '', model: '', key: '', ctx: 0, maxTokens: +settings.maxTokens || 8192 };
@@ -2261,7 +2269,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
     const sys = vi
       ? 'Bạn là người giám sát một AI agent. CHỈ nhìn các hành động gần đây, đánh giá NGẮN GỌN: mỗi bước có đưa nhiệm vụ TIẾN thêm (thu được điều mới, tiến gần kết quả) không, hay đang QUAY vòng — lặp lại cùng một việc mà không tạo ra tiến triển mới? Lưu ý: đọc/tra cứu/phân tích để thu thập thông tin MỚI vẫn là tiến bộ; chỉ tính là quay khi lặp lại thứ đã biết hoặc đã thử. Nếu đang quay, nêu đúng việc nó đang NÉ. Trả lời 1–2 câu tiếng Việt, mở đầu bằng TIEN hoặc QUAY.'
       : 'You are supervising an AI agent. Look ONLY at the recent actions and judge BRIEFLY: is each step moving the task FORWARD (gaining something new, getting closer to a result), or going in CIRCLES — repeating the same thing without new progress? Note: reading/looking up/analyzing to gather NEW information still counts as progress; only count it as circling when it repeats what is already known or tried. If circling, name exactly what it is AVOIDING. Answer in 1–2 English sentences, starting with the word TIEN (progressing) or QUAY (circling).';
-    const cfg = apiCfg(this.settings);
+    const cfg = stuckCfg(this.settings, this.chat); this._stuckModel = cfg.model;   // model chọn riêng cho chống kẹt
     const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
     const r = await fn(Object.assign({}, cfg, { maxTokens: 140, stripImages: true }), sys, [{ role: 'user', content: [{ type: 'text', text: (vi ? 'Các bước gần đây:\n' : 'Recent steps:\n') + lines.join('\n') }] }], [], () => {}, {});
     return (r.blocks || []).filter(b => b.type === 'text').map(b => b.text).join(' ').replace(/\s+/g, ' ').trim().slice(0, 300);
@@ -2292,7 +2300,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       const sys = vi
         ? 'Bạn đang TỰ KIỂM TRA chính mình. Nhìn các bước GẦN ĐÂY của BẠN và trả lời: bạn có đang LẶP LẠI những thông tin/thao tác đã biết, HOẶC đang đi SAI hướng để tới mục tiêu không? CHỈ trả về JSON đúng dạng: {"giai_thich":"ngắn gọn vì sao", "ket_qua": true hoặc false}. ket_qua=true nghĩa là ĐANG lặp/sai hướng; false nghĩa là vẫn đang tiến bình thường (đọc/tra cứu thu thập thông tin MỚI vẫn là tiến bộ).'
         : 'You are SELF-CHECKING. Look at YOUR RECENT steps and answer: are you REPEATING information/actions you already know, OR going the WRONG way toward the goal? Return ONLY JSON in exactly this shape: {"giai_thich":"short why", "ket_qua": true or false}. ket_qua=true means you ARE looping/off-track; false means still progressing normally (reading/looking up NEW information still counts as progress).';
-      const cfg = apiCfg(this.settings);
+      const cfg = stuckCfg(this.settings, this.chat); this._stuckModel = cfg.model;   // model chọn riêng cho chống kẹt
       const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
       const r = await fn(Object.assign({}, cfg, { maxTokens: 200, stripImages: true }), sys, [{ role: 'user', content: [{ type: 'text', text: (vi ? 'Các bước gần đây của tôi:\n' : 'My recent steps:\n') + lines.join('\n') }] }], [], () => {}, {});
       const txt = (r.blocks || []).filter(b => b.type === 'text').map(b => b.text).join(' ');
@@ -2329,7 +2337,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
     const v = await this.stuckCheckLLM().catch(() => null);
     if (this.h.onRetry) this.h.onRetry(null);
     S.sinceCheck = 0; chat._asSince = 0;   // RESET bộ đếm định kỳ sau MỖI lần kiểm tra (kể cả khi do phát hiện kẹt)
-    chat._asLog = [...(chat._asLog || []), { t: Date.now(), kind: suspect ? 'nghi kẹt' : 'định kỳ', res: !v ? 'lỗi' : (v.stuck ? 'kẹt' : 'ok'), why: v ? clip(v.why || '', 200) : '' }].slice(-30);   // lịch sử kiểm tra (xem ở trang Kiểm tra)
+    chat._asLog = [...(chat._asLog || []), { t: Date.now(), kind: suspect ? 'nghi kẹt' : 'định kỳ', res: !v ? 'lỗi' : (v.stuck ? 'kẹt' : 'ok'), why: v ? clip(v.why || '', 200) : '', model: this._stuckModel || '' }].slice(-30);   // lịch sử kiểm tra (xem ở trang Kiểm tra)
     if (!v && this.h.onDebug) this.h.onDebug('stuck-detect', suspect ? '🔎 Hỏi model tự kiểm tra → KHÔNG có kết quả' : '🔎 Kiểm tra định kỳ → KHÔNG có kết quả', 'Model không trả về JSON hợp lệ hoặc lỗi mạng — bỏ qua lần này', '');
     if (!v || !v.stuck) { S.skip = Math.min(every, 8); S.hits = 0; if (v && this.h.onDebug) this.h.onDebug('stuck-detect', suspect ? '🔎 Hỏi model tự kiểm tra → KHÔNG kẹt' : '🔎 Kiểm tra định kỳ → KHÔNG kẹt', 'Model trả về: KHÔNG kẹt (ket_qua=false) — vẫn đang tiến, bỏ qua', 'Giải thích của model: ' + (v.why || '(model không nêu lý do)')); return; }
     // ĐANG kẹt/sai hướng → chèn MỘT tin như người dùng gửi (model coi là góp ý của người dùng). KHÔNG BAO GIỜ tự dừng.
@@ -2911,4 +2919,4 @@ async function directBash(chat, command) {
   return TOOL.bash.run(chat, { command, timeout_sec: 600 });
 }
 
-window.Agent = { compactLimit, ctxCache, activeProfile, profileCfg, SECRETS, allTools, customToolDefs, runSelfJs, applySelfPatches, contextOverflow, contextTokens, PROVIDERS, CLAUDE_MODELS, CTX_DEFAULT, TOOLS, TOOL, AgentRun, apiCfg, directBash, Linux, runShell, htmlToText, toOpenAI, buildContext, msgChars };
+window.Agent = { stuckProfile, stuckCfg, compactLimit, ctxCache, activeProfile, profileCfg, SECRETS, allTools, customToolDefs, runSelfJs, applySelfPatches, contextOverflow, contextTokens, PROVIDERS, CLAUDE_MODELS, CTX_DEFAULT, TOOLS, TOOL, AgentRun, apiCfg, directBash, Linux, runShell, htmlToText, toOpenAI, buildContext, msgChars };

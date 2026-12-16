@@ -429,3 +429,4 @@ img.zoomable{cursor:zoom-in}
 
 #ctl-banner.slim.warn{background:rgba(217,119,87,.1)}
 #ctl-banner.slim.warn .cb-strip{color:var(--err);font-weight:700}
+.insp-pick{margin:6px 0 2px;line-height:1.7}.insp-pick select{max-width:100%;margin-left:4px;padding:4px 6px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:inherit;font-size:12.5px}
