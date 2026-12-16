@@ -1562,7 +1562,7 @@ with sync_playwright() as p:
       out.findN = (await T('find_files').run(c, {name: '*.py', path: '~/up'})).text;
       return out; }""")
     check("= 300000" in r["calc"] and "= 1.414" in r["calc"] and "lỗi" in r["calc"], "calc tính chính xác và từ chối biểu thức không phải số")
-    check(r["notes"] == "- cổng 8443 là admin\n- dùng python3" and "GHI CHÚ CÔNG VIỆC" in r["sp"] and "cổng 8443" in r["sp"], "notes lưu ghi chú công việc và luôn đưa vào prompt")
+    check(r["notes"] == "- cổng 8443 là admin\n- dùng python3" and ("GHI CHÚ CÔNG VIỆC" in r["sp"] or "WORKING NOTES" in r["sp"]) and "cổng 8443" in r["sp"], "notes lưu ghi chú công việc và luôn đưa vào prompt")
     check(all(x in r["tools"] for x in ["notes", "think", "calc", "find_files"]), "có đủ công cụ mới notes/think/calc/find_files")
     check("alpha=10" in r["file"] and "gamma=30" in r["file"] and "beta=2" in r["file"] and "beta=20" not in r["file"], f"edit_file edits[]: sửa nhiều chỗ một lần; lỗi một chỗ thì không sửa gì ({r['file']!r})")
     check(r["multiBad"]["isError"] and "Sửa #2" in r["multiBad"]["text"], "edit_file edits[] báo đúng chỗ sửa bị lỗi")
@@ -1572,10 +1572,10 @@ with sync_playwright() as p:
       const run = new AgentRun(c, settings, h);
       const a = await run.runTool({id:'e1', name:'read_file', input:{path:'~/khong_co_file_nay_1.txt'}});
       const b = await run.runTool({id:'e2', name:'read_file', input:{path:'~/khong_co_file_nay_2.txt'}});
-      return [a.is_error, String(a.content).includes('⚠'), b.is_error, String(b.content).includes('đã gặp 2 lần')]; }""")
+      return [a.is_error, String(a.content).includes('⚠'), b.is_error, /đã gặp 2 lần|happened 2 times/.test(String(b.content))]; }""")
     check(r == [True, False, True, True], f"cùng một lỗi lặp lại → nhắc agent tìm nguyên nhân và đổi cách ({r})")
     sp = pg.evaluate("(() => { const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'x'}]}); return systemPrompt(c, settings); })()")
-    check("NGUYÊN NHÂN" in sp and "Kiểm chứng kết quả" in sp and "notes" in sp, "prompt có cách làm việc mới: hiểu đúng, sửa đúng nguyên nhân lỗi, kiểm chứng trước khi báo xong")
+    check((("NGUYÊN NHÂN" in sp and "Kiểm chứng kết quả" in sp) or ("CAUSE" in sp and "Verify the result" in sp)) and "notes" in sp, "prompt có cách làm việc mới: hiểu đúng, sửa đúng nguyên nhân lỗi, kiểm chứng trước khi báo xong")
 
     print("== Nâng cấp: giao diện")
     pg.evaluate("""chat = newChat(); for (let i = 0; i < 60; i++) { chat.messages.push({role:'user', content:[{type:'text', text:'câu hỏi số ' + i + (i == 7 ? ' về bộ lọc nước Kangaroo' : '')}]}); chat.messages.push({role:'assistant', content:[{type:'text', text:'trả lời ' + i + ' ' + 'chữ '.repeat(40)}]}); }

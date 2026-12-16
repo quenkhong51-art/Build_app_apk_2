@@ -442,7 +442,13 @@ function jumpSync() {
   document.getElementById('jump-new').style.display = away && jumpNew ? '' : 'none';
 }
 sc.addEventListener('scroll', () => jumpSync(), { passive: true });
-document.getElementById('btn-jump').onclick = () => { jumpNew = false; sc.scrollTo ? sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }) : scrollBottom(); setTimeout(jumpSync, 400); };
+document.getElementById('btn-jump').onclick = () => {
+  jumpNew = false;
+  // xa quá 2 màn hình thì nhảy thẳng (cuộn mượt quãng dài chậm và dễ bị tải thêm tin cũ chen vào)
+  const far = sc.scrollHeight - sc.scrollTop - sc.clientHeight > sc.clientHeight * 2;
+  if (far || !sc.scrollTo) scrollBottom(); else sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+  setTimeout(jumpSync, 400); setTimeout(jumpSync, 900);
+};
 let rafPending = false;
 function renderSoon() { if (rafPending) return; rafPending = true; requestAnimationFrame(() => { rafPending = false; render(); syncOverlay(); }); }
 
