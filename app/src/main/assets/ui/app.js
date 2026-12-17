@@ -288,7 +288,7 @@ function helloHTML() {
 }
 
 const RENDER_WIN = 150;   // số tin (không tính tin đã nén) dựng sẵn trong khung chat
-let oldShown = 0, oldShownChat = null;
+let oldShown = 0, oldShownChat = null, viewTail = 0;   // viewTail > 0: đang xem một khúc tin CŨ (bỏ qua viewTail tin cuối) — nhảy tới tin rất cũ không phải dựng hết mọi tin tới cuối
 function render() {
   const th = $('#thread');
   if (typeof FIND !== 'undefined' && FIND && (!chat || FIND.chatId !== chat.id)) { FIND = null; try { findBarSync(); } catch (e) {} }
@@ -297,7 +297,7 @@ function render() {
   const r = R();
   $('#chat-title').textContent = chat && chat.title ? chat.title : 'Octopus';
   if (!chat || (!chat.messages.length && !r)) { th.innerHTML = helloHTML(); updateComposer(); return; }
-  const stick = nearBottom();
+  const stick = nearBottom() && !viewTail;
   CODES = [];
   if (boxChat !== chat.id) { boxChat = chat.id; boxOpen.clear(); boxSeen.clear(); }
   const parts = [];
@@ -305,18 +305,22 @@ function render() {
   const msgsAll = chat.messages.filter(m => !m.hidden);   // tin tự-kiểm-tra: mô hình thấy, người dùng không
   const idxOf = new Map(); chat.messages.forEach((m, i) => idxOf.set(m, i));   // bản 232: tra chỉ số O(1) (bản cũ indexOf mỗi tin → rất chậm khi ~2000 tin)
   // bản 232: chỉ dựng ~WIN tin gần nhất; tin cũ hơn nằm sau nút "Hiện thêm tin cũ"
-  if (oldShownChat !== chat.id) { oldShownChat = chat.id; oldShown = 0; }
+  if (oldShownChat !== chat.id) { oldShownChat = chat.id; oldShown = 0; viewTail = 0; }
+  if (r) viewTail = 0;   // agent đang chạy → luôn xem phần mới nhất
+  viewTail = Math.max(0, Math.min(viewTail, msgsAll.length - 1));
+  const end = msgsAll.length - viewTail;
   const winN = RENDER_WIN + oldShown;
-  let start = msgsAll.length, seen = 0;
+  let start = end, seen = 0;
   while (start > 0 && seen < winN) { start--; if (!msgsAll[start].folded) seen++; }
-  while (start > 0 && start < msgsAll.length) {   // không cắt ngang một lượt: bắt đầu ở tin người dùng hoặc mục nén
+  while (start > 0 && start < end) {   // không cắt ngang một lượt: bắt đầu ở tin người dùng hoặc mục nén
     const m0 = msgsAll[start];
     if (m0.summary || (m0.role === 'user' && !m0.content.every(b => b.type === 'tool_result'))) break;
     start++;
   }
   const hiddenOld = start > 0 ? msgsAll.slice(0, start).filter(m => !m.folded).length : 0;
   if (hiddenOld) parts.push(`<div class="more-old" style="text-align:center;margin:8px 0"><button class="btn ghost" data-act="more-old">Hiện thêm tin cũ (còn ${hiddenOld})</button></div>`);
-  const msgs = start > 0 ? msgsAll.slice(start) : msgsAll;
+  const msgs = start > 0 || end < msgsAll.length ? msgsAll.slice(start, end) : msgsAll;
+  const hiddenNew = end < msgsAll.length ? msgsAll.slice(end).filter(m => !m.folded).length : 0;
   const numbered = chat.messages.filter(m => !m.summary);   // để lấy lại tin gốc đã nén theo số #
   // render một dãy tin (user/assistant) — phẳng; dùng cho cả thread và phần tin gốc trong mục nén
   const renderSeq = (list, tail) => {
@@ -360,6 +364,7 @@ function render() {
     while (k < msgs.length && !msgs[k].summary && !msgs[k].folded) { run.push(msgs[k]); k++; }
     parts.push(renderSeq(run, k >= msgs.length));
   }
+  if (hiddenNew) parts.push(`<div class="more-old" style="text-align:center;margin:10px 0;display:flex;gap:8px;justify-content:center"><button class="btn ghost" data-act="more-new">Hiện tin mới hơn (còn ${hiddenNew})</button><button class="btn ghost" data-act="to-latest">Về tin mới nhất</button></div>`);
   _codesBase = CODES.length;   // mốc CODES của phần tin ĐÃ XONG, để patchLive cắt về đúng mốc này mỗi nhịp stream
   if (r) parts.push(`<div id="live">${liveHTML(r)}</div>`);   // phần ĐANG VIẾT gói riêng → stream chỉ cập nhật khối này, không dựng lại cả thread
   if (chat._error && !r) parts.push(`<div class="card err"><h4>Có lỗi xảy ra</h4><p>${esc(chat._error)}</p><div class="btns"><button class="btn pri" data-act="resume">Thử lại</button><button class="btn ghost" data-act="settings">Cài đặt</button></div></div>`);
@@ -437,14 +442,17 @@ const scrollBottom = () => { sc.scrollTop = sc.scrollHeight; jumpSync(); };
 let jumpNew = false, jumpLen = '';
 function jumpSync() {
   const b = document.getElementById('btn-jump'); if (!b) return;
-  const away = !nearBottom() && sc.scrollHeight > sc.clientHeight + 200;
+  const away = !!viewTail || (!nearBottom() && sc.scrollHeight > sc.clientHeight + 200);
   if (!away) jumpNew = false;
   b.style.display = away ? 'flex' : 'none';
   document.getElementById('jump-new').style.display = away && jumpNew ? '' : 'none';
 }
 sc.addEventListener('scroll', () => jumpSync(), { passive: true });
+// về phần mới nhất: bỏ khúc đang xem (nếu có) rồi cuộn xuống cuối
+function toLatest() { if (viewTail || oldShown > RENDER_WIN * 4) { viewTail = 0; oldShown = 0; render(); } scrollBottom(); setTimeout(jumpSync, 50); }
 document.getElementById('btn-jump').onclick = () => {
   jumpNew = false;
+  if (viewTail) return toLatest();
   // xa quá 2 màn hình thì nhảy thẳng (cuộn mượt quãng dài chậm và dễ bị tải thêm tin cũ chen vào)
   const far = sc.scrollHeight - sc.scrollTop - sc.clientHeight > sc.clientHeight * 2;
   if (far || !sc.scrollTo) scrollBottom(); else sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
@@ -637,6 +645,7 @@ async function send(text) {
   text = (text || '').trim(); if (!text && !pendingAtt.length) return;
   if (!chat) chat = newChat();
   if (R()) return toast('Octopus đang làm việc — bấm ■ để dừng trước.');
+  if (viewTail) { viewTail = 0; oldShown = 0; }   // đang xem khúc tin cũ → gửi tin mới thì về phần mới nhất
   const c = chat;
   // "Chỉnh sửa" một tin cũ: cắt bỏ tin đó và mọi tin sau, rồi gửi lại bản mới như một lượt mới
   if (editRef) { if (editRef.id === c.id && editRef.idx != null) { c.messages.length = Math.min(editRef.idx, c.messages.length); cleanTruncated(c); } editRef = null; }   // sửa tin: cắt rồi DỌN SẠCH mọi thứ phía sau (kế hoạch/tóm tắt/cache)
@@ -855,6 +864,8 @@ $('#thread').addEventListener('click', e => {
       const h0 = sc.scrollHeight, t0 = sc.scrollTop;
       oldShown += RENDER_WIN; render(); sc.scrollTop = t0 + (sc.scrollHeight - h0); return;
     }
+    if (a === 'more-new') { const t0 = sc.scrollTop; oldShown += Math.min(RENDER_WIN, viewTail); viewTail = Math.max(0, viewTail - RENDER_WIN); render(); sc.scrollTop = t0; return; }
+    if (a === 'to-latest') { toLatest(); return; }
     if (a === 'resume') resume();
     if (a === 'settings') openSettings();
     if (a === 'add-model') editProfile(null);
@@ -1212,8 +1223,11 @@ function findShow() {
 function jumpToMsg(idx, quiet) {
   const m = chat && chat.messages[idx]; if (!m) return;
   const sel = () => { for (let k = idx; k >= Math.max(0, idx - 2); k--) { const el = document.querySelector(`[data-ui="${k}"],[data-mi="${k}"]`); if (el) return el; } return null; };
-  let el = sel(), guard = 0;
-  while (!el && guard++ < 60 && document.querySelector('[data-act="more-old"]')) { oldShown += RENDER_WIN; render(); el = sel(); }
+  let el = sel();
+  if (!el && !m.folded) {   // tin nằm ngoài khúc đang dựng → dựng một khúc ~150 tin QUANH tin đó (không dựng hết tới cuối: 100.000 tin vẫn nhanh)
+    const all = chat.messages.filter(x => !x.hidden), p = all.indexOf(m);
+    if (p >= 0) { viewTail = Math.max(0, all.length - p - Math.round(RENDER_WIN / 2)); oldShown = 0; oldShownChat = chat.id; render(); el = sel(); }
+  }
   if (!el) { toast(m.folded ? `Tin #${History.list(chat).indexOf(m) + 1} đã được nén — mở mục tóm tắt tương ứng để xem nguyên văn` : 'Không mở được tin này'); return null; }
   if (!quiet) { el.scrollIntoView({ block: 'center' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1800); jumpSync(); }
   return el;

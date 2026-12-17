@@ -16,9 +16,9 @@ def _stress_post(self):
         return _orig_post(self)
     n = int(self.headers.get("Content-Length") or 0); raw = self.rfile.read(n); body = json.loads(raw or b"{}")
     s = raw.decode("utf-8", "ignore")
-    TURN.setdefault("reqs", []).append(len(s))
     if "bộ nén ngữ cảnh" in s or "context compressor" in s:
         TURN["compact"] = TURN.get("compact", 0) + 1
+        TURN["compact_kb"] = TURN.get("compact_kb", 0) + len(raw) // 1024
         return self.sse(a_msg([a_text(0, "- Mục tiêu: kiểm thử tải nặng\n- Đã làm: nhiều lượt chạy lệnh, tìm ZEBRA")], "end_turn"), delay=0)
     msgs = body.get("messages", [])
     k = None
@@ -27,20 +27,27 @@ def _stress_post(self):
         if m.get("role") == "user" and "STRESS-" in json.dumps(m.get("content"), ensure_ascii=False):
             k = i; break
     if k is None or not body.get("tools"):
+        TURN.setdefault("other", []).append(s[-300:])
         return self.sse(a_msg([a_text(0, "Đã xong.")], "end_turn"), delay=0)
+    tag = re.search(r"STRESS-([\w-]+)", json.dumps(msgs[k]["content"], ensure_ascii=False)).group(1)
+    sysTxt = json.dumps(body.get("system", ""), ensure_ascii=False)
+    TURN.setdefault("reqs", []).append({"kb": len(raw) // 1024, "msgs": len(msgs), "tag": True,
+        "note": ("GHI-CHU-" + tag) in s, "plan": ("Kiểm thử " + tag) in sysTxt or ("Kiểm thử " + tag) in s,
+        "first": ("STRESS-" + TURN.get("first", "@@")) in s})
     done = sum(1 for m in msgs[k + 1:] if m.get("role") == "assistant" and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in m.get("content", [])))
-    tag = re.search(r"STRESS-(\d+)", json.dumps(msgs[k]["content"], ensure_ascii=False)).group(1)
-    if done >= 1:   # lưu kết quả công cụ lượt trước để kiểm
+    if done >= 1:
         TURN.setdefault("results", []).append(json.dumps(msgs[-1].get("content"), ensure_ascii=False)[:4000])
     steps = [
-        ("plan_write", {"title": "Kiểm thử " + tag, "steps": ["Chạy lệnh", "Tìm tin cũ", "Đọc tin cũ", "Trả lời"]}),
-        ("bash", {"command": f"echo stress-{tag} && pwd"}),
-        ("history_search", {"query": f"ZEBRA mã {tag}"}),
-        ("history_read", {"from": 1, "count": 3}),
+        [("notes", {"action": "append", "text": "GHI-CHU-" + tag + ": điều quan trọng phải nhớ"})],
+        [("plan_write", {"title": "Kiểm thử " + tag, "steps": ["Chạy lệnh", "Tìm tin cũ", "Đọc tin cũ", "Trả lời"]})],
+        [("bash", {"command": f"echo stress-{tag} && pwd"})],
+        [("history_search", {"query": "ZEBRA mã " + tag.split("-")[0]})],
+        [("history_read", {"from": 1, "count": 3})],
+        [("plan_step", {"index": j, "done": True, "note": "ok"}) for j in range(1, 5)],
     ]
     if done < len(steps):
-        name, inp = steps[done]
-        return self.sse(a_msg([a_tool(0, f"s{tag}_{done}", name, inp)], "tool_use"), delay=0)
+        blocks = [a_tool(j, f"s{tag}_{done}_{j}", name, inp) for j, (name, inp) in enumerate(steps[done])]
+        return self.sse(a_msg(blocks, "tool_use"), delay=0)
     return self.sse(a_msg([a_text(0, f"Xong STRESS-{tag}: mọi bước ổn.")], "end_turn"), delay=0)
 
 
@@ -66,6 +73,34 @@ def ms(pg, js):
 
 def heap(pg):
     return pg.evaluate("() => { if (window.gc) gc(); return performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1; }")
+
+
+
+def agent_turn(pg, tag, timeout=240000, first=None):
+    """Gửi 'STRESS-<tag>' và chờ agent chạy xong. Trả số đo + chẩn đoán khi treo."""
+    TURN.clear()
+    if first: TURN["first"] = first
+    pg.evaluate("toLatest()")
+    pg.fill("#input", f"STRESS-{tag} chạy thử mọi công cụ")
+    t0 = time.time(); pg.evaluate("document.querySelector('#btn-send').click()")
+    out = {}
+    try:
+        pg.wait_for_function("Object.keys(runs).length === 0 && document.querySelector('#thread').innerText.includes('Xong STRESS-" + tag + "')", timeout=timeout)
+        out["ms"] = int((time.time() - t0) * 1000)
+    except Exception:
+        out["ms"] = "TREO"
+        out["diag"] = pg.evaluate("""() => JSON.stringify({runs: Object.keys(runs), retry: Object.values(runs).map(x => x.retryMsg || ''), ask: !!document.querySelector('.card.ask, .cfm-mask'),
+          last: (chat ? chat.messages.slice(-4) : []).map(m => m.role + ':' + JSON.stringify(m.content).slice(0, 160))})""") + " other=" + json.dumps(TURN.get("other", [])[-2:], ensure_ascii=False)[:600]
+        pg.screenshot(path=os.path.join(SHOTS, f"stress_hang_{tag}.png"))
+        pg.evaluate("for (const id of Object.keys(runs)) { try { runs[id].run.stop(); } catch (e) {} }"); pg.wait_for_timeout(1500)
+    reqs = TURN.get("reqs", [])
+    out["max_kb"] = max([q["kb"] for q in reqs] + [0])
+    out["compact"] = TURN.get("compact", 0)
+    out["compact_kb"] = TURN.get("compact_kb", 0)
+    out["reqs"] = reqs
+    out["res"] = " ".join(TURN.get("results", []))
+    out["plan_ok"] = pg.evaluate("!!(chat && chat.plan && chat.plan.steps && chat.plan.steps.length === 4 && chat.plan.steps.every(s => s.done))")
+    return out
 
 
 rows = []
@@ -119,7 +154,7 @@ with sync_playwright() as p:
                 cur = pg.evaluate("(() => { const m = document.querySelector('mark.find-hit.cur'); return m ? m.textContent : null; })()")
                 check(cur is not None and cur.lower() == "zebra", f"{N} tin: ↓ trong thanh tìm vẫn tới chỗ khớp ({cur})")
                 pg.evaluate("findClear(); FIND = null; findBarSync(); if (typeof closeAll === 'function') closeAll()")
-                r["back_bottom"] = ms(pg, "if (typeof jumpBottom === 'function') jumpBottom(); else { oldShown = 0; render(); }; await new Promise(r => setTimeout(r, 0))")
+                r["back_bottom"] = ms(pg, "toLatest(); await new Promise(r => setTimeout(r, 0))")
                 tail_ok = pg.evaluate("(() => { const t = document.querySelector('#thread').innerText; return t.includes('Xong bước'); })()")
                 check(tail_ok, f"{N} tin: quay về cuối đoạn chat được")
             # công cụ tìm/đọc tin cũ (gọi thẳng History)
@@ -128,24 +163,15 @@ with sync_playwright() as p:
             if N >= 3:
                 check(f"ZEBRA mã {N}" in hs, f"{N} tin: history_search tìm ra tin rất cũ")
             r["hread"] = ms(pg, "window.__hr = History.read(chat, 1, 3)")
-            # một lượt agent thật
-            TURN.clear()
-            pg.fill("#input", f"STRESS-{N} chạy thử mọi công cụ")
-            t0 = time.time(); pg.click("#btn-send")
-            try:
-                pg.wait_for_function("Object.keys(runs).length === 0 && document.querySelector('#thread').innerText.includes('Xong STRESS-" + str(N) + "')", timeout=240000)
-                r["turn"] = int((time.time() - t0) * 1000)
-            except Exception as e:
-                r["turn"] = "TREO"
-            res = " ".join(TURN.get("results", []))
-            r["req_kb"] = round(max(TURN.get("reqs", [0])) / 1024)
-            r["compact"] = TURN.get("compact", 0)
-            check(r["turn"] != "TREO", f"{N} tin: lượt agent chạy xong (plan_write → bash → history_search → history_read → trả lời)")
-            check(f"stress-{N}" in res, f"{N} tin: bash chạy thật và trả kết quả")
+            # một lượt agent thật (mô hình giả): notes → plan_write → bash → history_search → history_read → plan_step×4 → trả lời
+            t = agent_turn(pg, str(N))
+            r.update({"turn": t["ms"], "req_kb": t["max_kb"], "compact": t["compact"]})
+            check(t["ms"] != "TREO", f"{N} tin: lượt agent chạy xong (notes → plan_write → bash → history_search → history_read → plan_step → trả lời) {t.get('diag', '')}")
+            check(f"stress-{N}" in t["res"], f"{N} tin: bash chạy thật và trả kết quả")
             if N >= 3:
-                check(f"ZEBRA mã {N}" in res, f"{N} tin: agent gọi history_search tìm ra tin rất cũ")
-            check(pg.evaluate("!!(chat.plan && chat.plan.steps && chat.plan.steps.length === 4)"), f"{N} tin: plan_write tạo kế hoạch")
-            check(r["req_kb"] < 900, f"{N} tin: prompt gửi mô hình được giữ gọn ({r['req_kb']} KB/lần, nén {r['compact']} lần)")
+                check(f"ZEBRA mã {N}" in t["res"], f"{N} tin: agent gọi history_search tìm ra tin rất cũ")
+            check(t["plan_ok"], f"{N} tin: plan_write tạo kế hoạch 4 bước và plan_step đánh dấu xong cả 4")
+            check(t["max_kb"] < 900, f"{N} tin: prompt gửi mô hình được giữ gọn ({t['max_kb']} KB/lần, nén {t['compact']} lần)")
             r["heap2"] = heap(pg)
             r["save2"] = ms(pg, "saveChat(chat)")
         except Exception as e:
@@ -156,6 +182,38 @@ with sync_playwright() as p:
         print("   " + json.dumps(r, ensure_ascii=False), flush=True)
         pg.evaluate("if (window.__c) { Host.write && 0; } window.__c = null; window.__c2 = null; chat = null; render()")
         pg.evaluate("for (const k of Object.keys(window.__store)) if (k.startsWith('chats/')) delete window.__store[k]")
+
+    # ───── So sánh NÉN CŨ (phân tầng) và NÉN MỚI (giống Claude) ở chat rất dài, ngữ cảnh mô hình 32k token ─────
+    CROWS = []
+    CLEVELS = [int(x) for x in os.environ.get("COMPACT_LEVELS", "1000,10000,100000").split(",")]
+    pg.evaluate("window.__pS = upsertProfile({provider:'anthropic', model:'claude-sonnet-5-5', key:'sk-ant-test', ctx: 32000, name:'nhỏ'}, true).id; saveSettings()")
+    for mode in ["tier", "claude"]:
+        for N in CLEVELS:
+            print(f"== Nén {'CŨ (phân tầng)' if mode == 'tier' else 'MỚI (giống Claude)'} · {N} tin · ngữ cảnh 32k", flush=True)
+            errors.clear()
+            pg.evaluate(f"settings.compactMode = '{mode}'; saveSettings(); window.__c = __build({N}); saveChat(window.__c); chat = window.__c; render()")
+            for k in (1, 2, 3):
+                tag = f"{N}-{mode}-{k}"
+                t = agent_turn(pg, tag, timeout=300000, first=f"{N}-{mode}-1" if k > 1 else None)
+                reqs = t["reqs"]
+                st = pg.evaluate("""() => ({sum: chat.messages.filter(m => m.summary && !m.superseded).length, folded: chat.messages.filter(m => m.folded).length,
+                   total: chat.messages.length, notes: String(chat.notes || '').length})""")
+                c = {"mode": "cũ" if mode == "tier" else "mới", "N": N, "lượt": k, "ms": t["ms"], "nén": t["compact"], "nén_kb": t["compact_kb"], "max_kb": t["max_kb"],
+                     "tin/lần": max([q["msgs"] for q in reqs] + [0]), "ghi_chú": all(q["note"] for q in reqs[1:]) if len(reqs) > 1 else None,
+                     "kế_hoạch": all(q["plan"] for q in reqs[2:]) if len(reqs) > 2 else None, "còn_lượt_1": any(q["first"] for q in reqs) if k > 1 else None,
+                     "tóm_tắt": st["sum"], "đã_nén": st["folded"], "heap": heap(pg)}
+                CROWS.append(c)
+                print("   " + json.dumps(c, ensure_ascii=False), flush=True)
+                check(t["ms"] != "TREO", f"nén {c['mode']} · {N} tin · lượt {k}: agent chạy xong {t.get('diag', '')}")
+                check(t["max_kb"] <= 160, f"nén {c['mode']} · {N} tin · lượt {k}: prompt vừa ngữ cảnh 32k ({t['max_kb']} KB/lần)")
+                check(c["ghi_chú"] is not False, f"nén {c['mode']} · {N} tin · lượt {k}: ghi chú (notes) còn trong mọi lần gửi")
+                check(c["kế_hoạch"] is not False, f"nén {c['mode']} · {N} tin · lượt {k}: kế hoạch còn trong mọi lần gửi")
+                check(f"ZEBRA mã {N}" in t["res"], f"nén {c['mode']} · {N} tin · lượt {k}: history_search vẫn tìm ra tin cũ đã bị nén")
+                check(t["plan_ok"], f"nén {c['mode']} · {N} tin · lượt {k}: kế hoạch đánh dấu xong đủ 4 bước")
+            bad = [e for e in errors if "ResizeObserver" not in e]
+            check(not bad, f"nén {'cũ' if mode == 'tier' else 'mới'} · {N} tin: không có lỗi JavaScript ({bad[:3]})")
+            pg.evaluate("window.__c = null; chat = null; render(); for (const k of Object.keys(window.__store)) if (k.startsWith('chats/')) delete window.__store[k]")
+    pg.evaluate("settings.compactMode = 'claude'; saveSettings()")
     browser.close()
 
 cols = ["N", "build", "save", "mb", "load", "open", "dom", "heap", "more_old", "find", "jump_old", "dom_jump", "find_next", "back_bottom", "hsearch", "hread", "turn", "req_kb", "compact", "heap2", "save2"]
@@ -163,7 +221,12 @@ print("\n== Bảng số đo (ms trừ khi ghi khác; mb = dung lượng file cha
 print(" | ".join(cols))
 for r in rows:
     print(" | ".join(str(r.get(c, "-")) for c in cols))
+ccols = ["mode", "N", "lượt", "ms", "nén", "nén_kb", "max_kb", "tin/lần", "ghi_chú", "kế_hoạch", "còn_lượt_1", "tóm_tắt", "đã_nén", "heap"]
+print("\n== So sánh nén cũ / mới (ngữ cảnh 32k; nén = số lần gọi mô hình tóm tắt; max_kb = lần gửi lớn nhất; tin/lần = số tin trong lần gửi lớn nhất)")
+print(" | ".join(ccols))
+for c in CROWS:
+    print(" | ".join(str(c.get(k, "-")) for k in ccols))
 with open(os.path.join(SHOTS, "stress.json"), "w") as f:
-    json.dump(rows, f, ensure_ascii=False, indent=1)
+    json.dump({"levels": rows, "compact": CROWS}, f, ensure_ascii=False, indent=1)
 print(f"\n{'ALL PASSED' if not fails else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)
