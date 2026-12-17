@@ -532,6 +532,14 @@ with sync_playwright() as p:
     pg.screenshot(path=os.path.join(SHOTS, "api_group_quick.png"))
     pg.locator("#sheet [data-keep='t:gF|gpA']").click(); pg.wait_for_timeout(200)
     check(pg.locator("#model-name .gcnt.ok").inner_text() == "3/3", "bật lại → khung chat hiện 3/3")
+    # nhóm API nằm trên mô hình đã lưu; danh sách mô hình đã lưu gập / mở được và nhớ trạng thái
+    check(pg.evaluate("(() => { const g = document.querySelector('#sheet .gq'), f = document.querySelector('#sheet .pfq'); return !!(g && f && (g.compareDocumentPosition(f) & Node.DOCUMENT_POSITION_FOLLOWING)); })()"), "bảng chọn mô hình: nhóm API ở trên mô hình đã lưu")
+    pg.locator("#sheet [data-keep='pf:fold']").click(); pg.wait_for_timeout(150)
+    check(pg.evaluate("document.querySelector('#sheet').classList.contains('on') && !document.querySelector('#sheet .pfq').classList.contains('open') && settings.pickerPfFold === true"), "gập mô hình đã lưu: bảng vẫn mở, nhớ trạng thái")
+    pg.evaluate("closeAll()"); pg.click("#btn-model"); pg.wait_for_timeout(300)
+    check(pg.locator("#sheet .pfq.open").count() == 0, "mở lại bảng: mô hình đã lưu vẫn gập")
+    pg.locator("#sheet [data-keep='pf:fold']").click(); pg.wait_for_timeout(150)
+    check(pg.locator("#sheet .pfq.open").count() == 1 and pg.evaluate("settings.pickerPfFold") is False, "mở lại danh sách mô hình đã lưu")
     pg.evaluate("closeAll()")
     # bảng sửa nhóm: mỗi API một hàng, chạm để chọn, ↑↓ đổi thứ tự, đổi chế độ bằng nút gạt
     pg.set_viewport_size({"width": 380, "height": 830})
@@ -1148,6 +1156,7 @@ with sync_playwright() as p:
     check(pg.locator("#model-name").inner_text() == "Máy chủ riêng" and pg.evaluate("apiCfg(settings).base").endswith("/v1"), "chuyển sang mô hình khác qua sheet")
     pg.evaluate("closeAll(); openSettings('models')"); pg.wait_for_timeout(400)
     check(pg.locator("#pf-list .prof").count() == 2 and pg.locator("#pf-list .prof.on").count() == 1, "cài đặt hiển thị danh sách + mô hình đang dùng")
+    check(pg.evaluate("!!(document.querySelector('#sec-groups').compareDocumentPosition(document.querySelector('#sec-models')) & Node.DOCUMENT_POSITION_FOLLOWING)"), "cài đặt: mục Nhóm API nằm trên Mô hình AI đã lưu")
     check("sk-a…test" in pg.locator("#pf-list").inner_text(), "key được che (sk-a…test)")
     pg.screenshot(path=f"{SHOTS}/15_models_list.png")
     # thêm mô hình mới
@@ -2019,6 +2028,29 @@ with sync_playwright() as p:
     check(r["id"] in r["notice"] and "xong roi" in r["notice"] and "exit 3" in r["notice"], f"xong → agent tự được báo kèm các dòng cuối ({r['notice'][:120]!r})")
     check("xong roi" in r["st2"] and r["id"] in r["list"], "bg_status đọc được đầu ra và liệt kê lệnh nền")
     check(r["stopped"] == "stopped" and "Đã dừng" in r["stop"], "bg_stop dừng lệnh nền")
+    # lệnh nền hiện rõ: ô đếm trên khung nhắn tin + nhãn trạng thái trên dòng "Chạy nền"
+    r = pg.evaluate("""async () => { const T = n => TOOLS.find(t => t.name === n); const c = chat; const out = {};
+      settings.bgAutoTurn = false;
+      const s = (await T('bg_run').run(c, {command: 'sleep 8', name: 'pill thử'})).text; const id = (s.match(/#(bg[0-9a-z]+)/) || [])[1]; out.id = id;
+      c.messages.push({role:'assistant', ts: 222, content:[{type:'tool_use', id:'tu_pill', name:'bg_run', input:{name:'pill thử', command:'sleep 8'}}]});
+      c.views = c.views || {}; c.views.tu_pill = {isError:false, text: s}; render(); updateComposer();
+      await new Promise(r => setTimeout(r, 1300));
+      out.shown = getComputedStyle(document.querySelector('#bgbar')).display !== 'none';
+      out.n = document.querySelector('#bg-n').textContent;
+      out.chip = (document.querySelector('#thread .tr[data-tid="tu_pill"] .bgst.run') || {}).textContent || '';
+      document.querySelector('#bg-pill').click();
+      out.rows = document.querySelectorAll('#bg-pop .bgr').length; out.pop = document.querySelector('#bg-pop').textContent;
+      return out; }""")
+    check(r["shown"] and r["n"] == "1", f"lệnh nền đang chạy → ô đếm hiện trên khung nhắn tin ({r['n']})")
+    check("đang chạy" in r["chip"] and "0:0" in r["chip"], f"dòng Chạy nền có nhãn đang chạy kèm thời gian ({r['chip']!r})")
+    check(r["rows"] == 1 and "pill thử" in r["pop"] and "0:0" in r["pop"], f"chạm ô đếm → danh sách tên, thời gian, nút dừng ({r['pop'][:60]!r})")
+    pg.screenshot(path=os.path.join(SHOTS, "bg_pill.png"))
+    pg.locator("#bg-pop [data-bgx]").click(); pg.wait_for_timeout(500)
+    r = pg.evaluate("""() => { const c = chat; const out = {};
+      out.hidden = getComputedStyle(document.querySelector('#bgbar')).display === 'none';
+      out.chip = (document.querySelector('#thread .tr[data-tid="tu_pill"] .bgst.err') || {}).textContent || '';
+      c.messages = c.messages.filter(m => m.ts !== 222); delete c.views.tu_pill; settings.bgAutoTurn = true; render(); return out; }""")
+    check(r["hidden"] and "đã dừng" in r["chip"], f"bấm Dừng → ô đếm ẩn, nhãn đổi thành đã dừng ({r['chip']!r})")
     # thông báo tự động hiện GỌN như dòng lệnh (không còn bong bóng to), bấm mở thấy đầu ra và log
     r = pg.evaluate("""() => { const c = chat; const out = {};
       const n1 = '🔔 [Thông báo tự động] Lệnh chạy nền #bgx1 «build_x» bị lỗi (exit 135) sau 7 giây.\\n20 dòng cuối của đầu ra:\\nDONG-CUOI-XYZ\\nEXIT:1\\n(Log đầy đủ: /root/.octo-bg/bgx1.log). Hãy xử lý tiếp theo kết quả này.';

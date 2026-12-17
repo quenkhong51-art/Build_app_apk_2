@@ -396,7 +396,8 @@ function toolRow(b, st, mi) {
   const isOpen = open.has(b.id);
   const reason = b.input && typeof b.input.reason === 'string' ? b.input.reason.trim() : '';
   const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
-  return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}${unk ? ' tr-unk' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${unk ? '⚠️' : h.icon}</span><span class="tl"><b>${esc(h.verb)}</b> ${unk ? '<small class="tunk">không có công cụ này</small>' : `<code>${esc(String(h.lab).slice(0, 120))}</code>`}</span><span class="ts">${unk ? '<span class="errc">✕</span>' : status}</span>${IC.chev}</button>
+  const bgc = b.name === 'bg_run' && v && !v.isError ? bgChipHTML(bgJobOf(v.text)) : '';
+  return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}${unk ? ' tr-unk' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${unk ? '⚠️' : h.icon}</span><span class="tl"><b>${esc(h.verb)}</b> ${unk ? '<small class="tunk">không có công cụ này</small>' : `<code>${esc(String(h.lab).slice(0, 120))}</code>`}</span>${bgc}<span class="ts">${unk ? '<span class="errc">✕</span>' : status}</span>${IC.chev}</button>
     <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div>${v && v.view && v.view.kind === 'chart' ? `<div class="chartbox">${renderChart(v.view)}</div>` : ''}</span>`;
 }
 
@@ -876,6 +877,7 @@ const inp = $('#input');
 let pendingAtt = [];   // ảnh/tệp người dùng đính vào tin nhắn kế tiếp
 function autosize() { inp.style.height = 'auto'; inp.style.height = Math.min(inp.scrollHeight, 180) + 'px'; }
 function updateComposer() {
+  try { updateBgBar(); } catch (e) {}
   const busy = !!R(), b = $('#btn-send');
   b.classList.toggle('stop', busy);
   b.innerHTML = busy ? IC.stop : IC.up;
@@ -1734,8 +1736,10 @@ const pSub = p => `${esc((PROVIDERS[p.provider] || PROVIDERS.custom).label.repla
 $('#btn-model').onclick = () => {
   const ps = profiles(), ag = activeGroup(settings), ap = ag ? null : getActive(), gs = groups();
   if (!ps.length) return editProfile(null);
-  sheet(`<h3>Mô hình đã lưu</h3>${ps.map(p => `<button class="opt" data-s="p:${esc(p.id)}">${pAvatar(p)}<span class="ot"><b>${esc(profileName(p))}</b><small>${pSub(p)}</small></span>${ap && p.id === ap.id ? '<span class="ck">✓</span>' : ''}</button>`).join('')}
-    ${gs.length ? `<div class="sheet-sub">Nhóm API</div>${gs.map(g => groupQuickHTML(g, ag && ag.id === g.id)).join('')}` : ''}
+  const pfFold = !!settings.pickerPfFold;
+  const pfRows = ps.map(p => `<button class="opt" data-s="p:${esc(p.id)}">${pAvatar(p)}<span class="ot"><b>${esc(profileName(p))}</b><small>${pSub(p)}</small></span>${ap && p.id === ap.id ? '<span class="ck">✓</span>' : ''}</button>`).join('');
+  sheet(`<h3>Chọn mô hình</h3>${gs.length ? `<div class="sheet-sub">Nhóm API</div>${gs.map(g => groupQuickHTML(g, ag && ag.id === g.id)).join('')}` : ''}
+    <div class="pfq${pfFold ? '' : ' open'}"><button class="pfq-h" data-keep="pf:fold" aria-expanded="${!pfFold}"><span class="sheet-sub">Mô hình đã lưu</span><span class="pfq-n">${ps.length}</span><span class="chev"></span></button><div class="pfq-l">${pfRows}</div></div>
     ${ap && ap.provider === 'anthropic' ? `<div class="sheet-sub">Phiên bản Claude cho “${esc(profileName(ap))}”</div>${CLAUDE_MODELS.map(m => `<button class="opt" data-s="${m.id}"><span class="ot"><b>${m.name}</b><small>${m.desc}</small></span>${m.id === ap.model ? '<span class="ck">✓</span>' : ''}</button>`).join('')}` : ''}
     <button class="opt" data-s="__add"><span class="oi" style="font-size:19px;font-weight:600">＋</span><span class="ot"><b>Thêm mô hình</b></span></button>
     <button class="opt" data-s="__manage"><span class="oi">${MI.gear}</span><span class="ot"><b>Quản lý mô hình</b><small>Sửa, xoá, đổi key</small></span></button>`, s => {
@@ -1745,6 +1749,7 @@ $('#btn-model').onclick = () => {
     if (s.startsWith('g:')) { setActive(s.slice(2)); const g = activeGroup(settings); return toast('Đang dùng nhóm: ' + (g ? g.name : '')); }
     if (ap) { ap.model = s; saveSettings(); updateComposer(); }
   }, (k, el) => {
+    if (k === 'pf:fold') { const w = el.closest('.pfq'); w.classList.toggle('open'); const o = w.classList.contains('open'); el.setAttribute('aria-expanded', o); settings.pickerPfFold = !o; saveSettings(); return; }
     const q = el.closest('.gq'); if (!q) return;
     if (k.startsWith('x:')) { q.classList.toggle('open'); el.setAttribute('aria-expanded', q.classList.contains('open')); return; }
     if (k.startsWith('t:')) {
@@ -1955,6 +1960,9 @@ function renderSettings() {
     <div class="row col" id="s-lang-row"><div class="rl">Ngôn ngữ giao diện<small>Theo ngôn ngữ của Android. Đổi ở đây là áp dụng ngay, không cần mở lại app. Nội dung chat và câu trả lời của model không bị dịch.</small></div><select id="s-lang" data-noi18n>${uiLangOptions()}</select></div>
   </div>
 
+  <div class="sec" id="sec-groups">Nhóm API</div>
+  <div class="grp" id="grp-list">${groups().length ? groups().map(groupHTML).join('') : '<div class="row"><div class="rl">Chưa có nhóm nào<small>Gộp nhiều API vào một nhóm: dùng API kế khi API đang dùng lỗi hoặc hết lượt, hoặc xoay vòng API mỗi lần gọi.</small></div></div>'}</div>
+  <div class="btns" style="margin-top:10px"><button class="btn" id="grp-add">＋ Tạo nhóm API</button></div>
   <div class="sec" id="sec-models">Mô hình AI đã lưu</div>
   <div class="grp" id="pf-list">${profiles().length ? profiles().map(p => {
     const on = getActive() && getActive().id === p.id;
@@ -1964,9 +1972,6 @@ function renderSettings() {
   <div class="btns" style="margin-top:10px"><button class="btn pri" id="pf-add">＋ Thêm mô hình</button></div>
   <p style="color:var(--muted);font-size:12.5px;margin:8px 2px 0">Chạm một mô hình để dùng. Mỗi mô hình có key, Base URL và ngữ cảnh riêng — có thể lưu nhiều key của cùng một provider.</p>
 
-  <div class="sec" id="sec-groups">Nhóm API</div>
-  <div class="grp" id="grp-list">${groups().length ? groups().map(groupHTML).join('') : '<div class="row"><div class="rl">Chưa có nhóm nào<small>Gộp nhiều API vào một nhóm: dùng API kế khi API đang dùng lỗi hoặc hết lượt, hoặc xoay vòng API mỗi lần gọi.</small></div></div>'}</div>
-  <div class="btns" style="margin-top:10px"><button class="btn" id="grp-add">＋ Tạo nhóm API</button></div>
 
   <div class="sec" id="sec-linux">Linux tích hợp — terminal của agent</div>
   <div class="grp">
@@ -2308,12 +2313,13 @@ function setupSecToggle() {
   if (!window.__secInit) { window.__secInit = true; secs.forEach(s => { const k = s.id || s.textContent; if (!(k in window.__secCol)) window.__secCol[k] = (s.id !== 'sec-models' && s.id !== 'sec-lang' && s.id !== 'sec-groups'); }); }
   secs.forEach(sec => {
     const key = sec.id || sec.textContent;
+    if (sec.id && settings.secCol && typeof settings.secCol[sec.id] === 'boolean') window.__secCol[key] = settings.secCol[sec.id];
     sec.classList.add('sec-t');
     const group = []; let n = sec.nextElementSibling;
     while (n && !n.classList.contains('sec')) { group.push(n); n = n.nextElementSibling; }
     const apply = () => { const c = !!window.__secCol[key]; sec.classList.toggle('col', c); group.forEach(g => g.style.display = c ? 'none' : ''); };
     apply();
-    sec.onclick = () => { window.__secCol[key] = !window.__secCol[key]; apply(); };
+    sec.onclick = () => { window.__secCol[key] = !window.__secCol[key]; apply(); if (sec.id) { settings.secCol = Object.assign({}, settings.secCol, { [sec.id]: window.__secCol[key] }); saveSettings(); } };
   });
 }
 window.__resumed = () => { if ($('#settings').classList.contains('on')) renderSettings(); if (!R()) render(); renderDrawer(); try { updateCtlBanner(); } catch (e) {} };
@@ -2433,7 +2439,8 @@ BG.chatOf = id => (chat && chat.id === id) ? chat : (() => { try { return loadCh
 BG.onChange = j => {
   if (j && j.status === 'running') Host.call('keepAwake', true);   // giữ app sống khi còn lệnh nền chạy
   else if (!BG.running() && !Object.keys(runs).length) Host.call('keepAwake', false);
-  if (j) { const c = BG.chatOf(j.chatId); if (c && c !== chat) saveChat(c); else if (c) saveChatSoon(c); }
+  if (j) { const c = BG.chatOf(j.chatId); if (c && c !== chat) saveChat(c); else if (c) { saveChatSoon(c); renderSoon(); } }
+  updateBgBar();
   if ($('#inspectpage') && $('#inspectpage').classList.contains('on')) { try { openInspect(); } catch (e) {} }
 };
 BG.onDone = async j => {
@@ -2455,6 +2462,36 @@ BG.onDone = async j => {
   else if (chat !== c) toast(short);
   if (chat === c) renderSoon(); renderDrawer();
 };
+/* bản 232 · LỆNH CHẠY NỀN hiện rõ trong chat: nhãn trạng thái trên dòng "Chạy nền" và ô đếm ngay trên khung nhắn tin. */
+function bgClock(ms) { const t = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, x = String(t % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`; }
+function bgJobOf(text) {
+  const id = (String(text || '').match(/#(bg[0-9a-z]+)/) || [])[1]; if (!id || !chat) return null;
+  return BG.jobs.get(id) || BG.stale(chat, id);
+}
+function bgStText(s) { return ({ running: 'đang chạy', done: 'xong', failed: 'lỗi', timeout: 'hết giờ', stopped: 'đã dừng', lost: 'không còn chạy' })[s] || s; }
+function bgChipHTML(j) {
+  if (!j) return '';
+  const cls = j.status === 'running' ? 'run' : j.status === 'done' ? 'ok' : 'err';
+  const t = j.status === 'running' ? `<span class="bgt" data-st="${+j.start || 0}">${bgClock(Date.now() - j.start)}</span>` : (j.end && j.start ? `<span class="bgt">${bgClock(j.end - j.start)}</span>` : '');
+  return `<span class="bgst ${cls}" data-bgj="${esc(j.id)}">${cls === 'run' ? '<i class="bgdot"></i>' : ''}<span>${esc(bgStText(j.status))}</span>${t}</span>`;
+}
+function bgRunning() { return chat ? BG.list(chat.id).filter(j => j.status === 'running') : []; }
+function updateBgBar() {
+  const bar = $('#bgbar'); if (!bar) return;
+  const js = bgRunning();
+  if (!js.length) { bar.style.display = 'none'; bar.classList.toggle('open', false); $('#bg-pill').setAttribute('aria-expanded', 'false'); return; }
+  bar.style.display = ''; $('#bg-n').textContent = js.length;
+  if (bar.classList.contains('open')) {
+    $('#bg-pop').innerHTML = js.map(j => `<div class="bgr" data-bgj="${esc(j.id)}"><i class="bgdot"></i><span class="bgr-t"><b>${esc(j.name)}</b><small><span>đang chạy</span> · <span class="bgt" data-st="${+j.start || 0}">${bgClock(Date.now() - j.start)}</span> · <code>#${esc(j.id)}</code></small></span><button class="btn sm bgx" data-bgx="${esc(j.id)}">Dừng</button></div>`).join('');
+  }
+}
+$('#bg-pill').onclick = () => { const bar = $('#bgbar'); bar.classList.toggle('open'); $('#bg-pill').setAttribute('aria-expanded', bar.classList.contains('open')); updateBgBar(); };
+$('#bg-pop').addEventListener('click', e => { const x = e.target.closest('[data-bgx]'); if (!x) return; if (BG.stop(x.dataset.bgx)) toast('Đã dừng lệnh nền'); updateBgBar(); });
+setInterval(() => {
+  if (!BG.running()) return;
+  const now = Date.now();
+  $$('#bgbar .bgt[data-st], #thread .bgst.run .bgt[data-st]').forEach(e => { e.textContent = bgClock(now - +e.dataset.st); });
+}, 1000);
 function bgListHTML() {
   if (!chat) return '';
   const mem = BG.list(chat.id), seen = new Set(mem.map(j => j.id));

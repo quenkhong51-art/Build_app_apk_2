@@ -859,3 +859,10 @@
 868|⏸ {} en pausa {} s por un error temporal — pasando a la siguiente API (grupo «{}»)
 869|s
 870|no existe esta herramienta
+871|en segundo plano
+872|en curso
+873|listo
+874|detenido
+875|tiempo agotado
+876|ya no se ejecuta
+877|Elegir modelo

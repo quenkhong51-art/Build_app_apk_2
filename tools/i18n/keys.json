@@ -869,5 +869,12 @@
 "Quá tải hay giới hạn theo phút: API nghỉ chừng này rồi tự bật lại. Máy chủ yêu cầu chờ lâu hơn thì chờ theo máy chủ.",
 "⏸ {} tạm nghỉ {} giây vì lỗi tạm — chuyển sang API kế (nhóm «{}»)",
 "giây",
-"không có công cụ này"
+"không có công cụ này",
+"đang chạy nền",
+"đang chạy",
+"xong",
+"đã dừng",
+"hết giờ",
+"không còn chạy",
+"Chọn mô hình"
 ]

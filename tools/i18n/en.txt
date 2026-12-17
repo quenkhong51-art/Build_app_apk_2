@@ -859,3 +859,10 @@
 868|⏸ {} is resting for {} s after a temporary error — moving to the next API (group «{}»)
 869|s
 870|no such tool
+871|running in background
+872|running
+873|done
+874|stopped
+875|timed out
+876|no longer running
+877|Choose a model
