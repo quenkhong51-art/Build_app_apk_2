@@ -779,3 +779,42 @@
 788|Can't open:
 789|Open Settings › Accessibility to enable Octopus
 790|Tap to let Octopus run this task
+791|API groups
+792|Fallback on error
+793|Rotate on every call
+794|fallback
+795|rotation
+796|{}/{} APIs enabled
+797|Closed after {} failures: {}
+798|Re-enable
+799|{}/{} failures in a row
+800|No APIs in this group yet
+801|Group name
+802|E.g. Gemini + OpenRouter
+803|How it works
+804|Fallback on error: always try the first API; on an error or exhausted quota use the next API, then try the earlier one again next time. After {} failures in a row that API is closed and shown in red. Rotate: every call switches to the next API.
+805|Choose APIs for the group
+806|The order in the group follows the order you pick them.
+807|No models yet — add a model first.
+808|Save group
+809|Pick at least 2 APIs for the group
+810|Saved group {}
+811|No groups yet
+812|Put several APIs in one group: switch to the next API when the current one fails or runs out of quota, or rotate APIs on every call.
+813|＋ Create API group
+814|You need at least 2 saved models to create a group
+815|Re-enabled the API in the group
+816|Delete group “{}”? The models in it are kept.
+817|Group deleted
+818|Using group: {}
+819|⛔ Closed {} in group {}
+820|⇄ Group «{}» ({})
+821|answered by {}
+822|tried {} failing API(s) first
+823|⛔ CLOSED {} in group «{}» after {} failures in a row
+824|↪ {} failed ({}/{}) — switching to the next API in group «{}»
+825|⚙ Server rejected parameter {} → removed it and resent
+826|the server doesn't accept parameter {}, so the app removed it
+827|Every API in group «{}» failed. Last error: {}
+828|API group «{}» has no enabled APIs left — open Settings › API groups to re-enable one.
+829|The API group was deleted — pick a model again.

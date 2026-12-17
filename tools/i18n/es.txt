@@ -779,3 +779,42 @@
 788|No se puede abrir:
 789|Abre Ajustes › Accesibilidad y activa Octopus
 790|Toca para que Octopus haga esta tarea
+791|Grupos de API
+792|Respaldo ante errores
+793|Rotar en cada llamada
+794|respaldo
+795|rotación
+796|{}/{} API activas
+797|Cerrada tras {} errores: {}
+798|Reactivar
+799|{}/{} errores seguidos
+800|Aún no hay API en este grupo
+801|Nombre del grupo
+802|Ej.: Gemini + OpenRouter
+803|Modo de uso
+804|Respaldo ante errores: siempre prueba la primera API; si falla o se agota la cuota usa la siguiente y la próxima vez vuelve a probar la anterior. Tras {} errores seguidos esa API se cierra y se muestra en rojo. Rotar: cada llamada cambia a la siguiente API.
+805|Elige las API del grupo
+806|El orden del grupo sigue el orden en que las elijas.
+807|Aún no hay modelos: añade uno primero.
+808|Guardar grupo
+809|Elige al menos 2 API para el grupo
+810|Grupo {} guardado
+811|Aún no hay grupos
+812|Agrupa varias API: cambia a la siguiente cuando la actual falla o agota su cuota, o rota de API en cada llamada.
+813|＋ Crear grupo de API
+814|Necesitas al menos 2 modelos guardados para crear un grupo
+815|API reactivada en el grupo
+816|¿Eliminar el grupo «{}»? Los modelos se conservan.
+817|Grupo eliminado
+818|Usando el grupo: {}
+819|⛔ Se cerró {} en el grupo {}
+820|⇄ Grupo «{}» ({})
+821|respondió {}
+822|se probaron antes {} API con error
+823|⛔ {} CERRADA en el grupo «{}» tras {} errores seguidos
+824|↪ {} falló ({}/{}): se cambia a la siguiente API del grupo «{}»
+825|⚙ El servidor no acepta el parámetro {} → se quitó y se reenvió
+826|el servidor no acepta el parámetro {}, así que la app lo quitó
+827|Todas las API del grupo «{}» fallaron. Último error: {}
+828|El grupo de API «{}» no tiene API activas: ve a Ajustes › Grupos de API para reactivar una.
+829|El grupo de API se eliminó: elige otro modelo.

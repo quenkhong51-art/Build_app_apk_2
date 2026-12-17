@@ -167,6 +167,13 @@ class Mock(BaseHTTPRequestHandler):
                 return self.sse([{"choices": [{"delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "g1", "type": "function", "function": {"name": "plan_write", "arguments": "{\"steps\":[\"a\"]}"}, "extra_content": {"google": {"thought_signature": "SIG-REAL-1"}}}]}}]},
                                  {"choices": [{"delta": {"tool_calls": [{"index": 1, "id": "g2", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}, "[DONE]"])
             return self.sse([{"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}, "[DONE]"])
+        if self.path.startswith("/down/"):
+            return self.reply(503, json.dumps({"error": {"message": "quota exhausted", "code": 503}}))
+        if self.path.startswith(("/srvA/", "/srvB/", "/srvC/")):
+            seg = self.path.split("/")[1]
+            if "plain_tools_marker" in json.dumps(body, ensure_ascii=False):
+                pass
+            return self.sse([{"choices": [{"delta": {"content": "from " + seg}, "finish_reason": "stop"}]}, "[DONE]"])
         if self.path.startswith("/gemstrict/"):
             # giống Gemini OpenAI-compat: từ chối tham số lạ bằng 400 dạng mảng JSON
             bad = next((k for k in ("frequency_penalty", "presence_penalty") if k in body), None)
@@ -431,6 +438,48 @@ with sync_playwright() as p:
     check(len(GEMSIG) >= 3 and GEMSIG[-2] == ["SIG-REAL-1", None], "chữ ký gửi lại NGUYÊN VĂN, chỉ ở lệnh gọi đầu (lệnh song song thứ 2 không kèm)")
     check(gs["t3"] == "OK" and GEMSIG[-1] == ["skip_thought_signature_validator"], "lịch sử do model khác tạo: dùng chữ ký giả Google cho phép")
     check(not gs["leak"], "không gửi extra_content của Gemini sang máy chủ khác")
+
+    print("== Nhóm API: dự phòng khi lỗi và xoay vòng")
+    grp = pg.evaluate("""async () => {
+      SETTINGS = settings; const M='http://127.0.0.1:%d';
+      const mk = (id, seg, name) => upsertProfile({id, name, provider:'custom', model:'m-'+seg, baseUrl:M+'/'+seg+'/v1', key:'k'});
+      const keepActive = settings.activeProfile;
+      mk('gpD','down','Down'); mk('gpA','srvA','A'); mk('gpB','srvB','B'); mk('gpC','srvC','C');
+      settings.activeProfile = keepActive;
+      const g1 = upsertGroup({id:'gF', name:'Dự phòng', mode:'failover', members:['gpD','gpA','gpB']});
+      const g2 = upsertGroup({id:'gR', name:'Xoay', mode:'roundrobin', members:['gpA','gpB','gpC']});
+      const msgs=[{role:'user',content:[{type:'text',text:'hi'}]}];
+      const call = async gid => { settings.activeProfile = gid; const c = apiCfg(settings); const r = await callModel(c,'S',msgs,[],()=>{},{}); return [r.servedBy, r.blocks.map(b=>b.text).join('')]; };
+      const f = []; for (let i=0;i<4;i++) f.push(await call('gF'));
+      const st1 = {fails: Object.assign({}, g1.fails), disabled: Object.keys(g1.disabled)};
+      const r = []; for (let i=0;i<4;i++) r.push(await call('gR'));
+      // xoay vòng có API hỏng: lần gọi tới API hỏng thì chuyển sang API kế
+      upsertGroup({id:'gR2', name:'Xoay2', mode:'roundrobin', members:['gpA','gpD','gpB']});
+      const r2 = []; for (let i=0;i<3;i++) r2.push((await call('gR2'))[0]);
+      // tất cả hỏng → báo lỗi rõ
+      upsertGroup({id:'gX', name:'Hỏng', mode:'failover', members:['gpD','gpD2']});
+      let allErr=''; try { await call('gX'); } catch(e) { allErr = e.message; }
+      settings.activeProfile = 'gF'; const cfg = apiCfg(settings);
+      return {f, st1, r, r2, allErr, cfgGroup: cfg.group, cfgModel: cfg.model, active: (activeProfile(settings)||{}).id};
+    }""" % MOCK)
+    check([x[0] for x in grp["f"]] == ["A", "A", "A", "A"] and grp["f"][0][1] == "from srvA", "dự phòng: API đầu lỗi → dùng API kế (A) và trả lời được")
+    check(grp["st1"]["disabled"] == ["gpD"], "dự phòng: lỗi 3 lần liên tiếp → đóng API hỏng trong nhóm")
+    check([x[0] for x in grp["r"]] == ["A", "B", "C", "A"], "xoay vòng: mỗi lần gọi đổi sang API kế tiếp")
+    check(grp["r2"][:2] == ["A", "B"], "xoay vòng gặp API hỏng → chuyển sang API kế")
+    check("Mọi API trong nhóm" in grp["allErr"] or "không còn API nào bật" in grp["allErr"], "mọi API đều hỏng → báo lỗi rõ ràng: " + grp["allErr"][:80])
+    check(grp["cfgGroup"] == "gF" and grp["cfgModel"] == "m-srvA" and grp["active"] == "gpA", "nhóm đang dùng: cấu hình theo API đầu tiên còn bật")
+    pg.evaluate("chat=newChat(); render(); updateComposer()")
+    check(pg.locator("#model-name").inner_text().startswith("⇄"), "ô chọn mô hình hiện tên nhóm")
+    pg.fill("#input", "chào nhóm"); pg.click("#btn-send"); wait_idle(pg)
+    gm = pg.evaluate("(() => { const a = chat.messages.filter(m => m.role==='assistant'); return a.length ? a[a.length-1].model : ''; })()")
+    gev = pg.evaluate("(inspOf(chat).events||[]).filter(e=>e.kind==='api').map(e=>e.text)")
+    check(gm == "m-srvA" and any("trả lời bởi A" in t for t in gev), "agent chạy qua nhóm: tin ghi đúng model đã trả lời, trang Kiểm tra ghi API đã trả lời")
+    pg.evaluate("openSettings('groups')"); pg.wait_for_timeout(300)
+    check(pg.locator("#grp-list .gm.off").count() >= 1 and "Đã đóng sau 3 lần lỗi" in pg.locator("#grp-list").inner_text(), "Cài đặt: API bị đóng hiện đỏ kèm lý do")
+    pg.screenshot(path=os.path.join(SHOTS, "api_groups.png"))
+    pg.locator("#grp-list [data-genable^='gF|']").first.click(); pg.wait_for_timeout(200)
+    check(not pg.evaluate("Object.keys(groups().find(g=>g.id==='gF').disabled||{}).length"), "bấm Bật lại → API được bật lại trong nhóm")
+    pg.evaluate("closeAll(); for (const id of ['gF','gR','gR2','gX']) deleteGroup(id); for (const id of ['gpD','gpA','gpB','gpC']) deleteProfile(id); setActive(window.__pA || profiles()[0].id)")
 
     print("== Lặp lại cùng một lệnh nhiều lượt → KHÔNG tự dừng, chỉ nhắc [LẶP LẠI]")
     pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.antiStuckMode='off'; chat=newChat(); render()")

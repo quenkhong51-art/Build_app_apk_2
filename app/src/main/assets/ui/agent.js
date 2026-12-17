@@ -1460,7 +1460,20 @@ function loopGuard(onLoop) {
 /** Mô hình đang dùng = một hồ sơ đã lưu (settings.profiles) — mỗi hồ sơ có provider, model, key, Base URL, ngữ cảnh riêng. */
 function activeProfile(settings) {
   const ps = settings.profiles || [];
+  const g = activeGroup(settings);
+  if (g) return groupMembers(settings, g)[0] || null;   // nhóm API: hồ sơ "đang dùng" = API đầu tiên còn bật (cho ảnh/OCR, tên…)
   return ps.find(p => p.id === settings.activeProfile) || ps[0] || null;
+}
+/* ───── NHÓM API (bản 232) ─────
+   settings.groups = [{ id:'g…', name, mode:'failover'|'roundrobin', members:[profileId…], fails:{id:n}, disabled:{id:{reason,t}}, rr:n }]
+   failover  : mỗi lần gọi thử API đầu tiên còn bật; lỗi/hết lượt → sang API kế; lần gọi sau lại thử API cũ trước.
+               Lỗi 3 lần LIÊN TIẾP → ĐÓNG API đó trong nhóm (hiện đỏ kèm lý do, bật lại trong Cài đặt).
+   roundrobin: mỗi lần gọi dùng API kế tiếp theo vòng; API lỗi → thử API sau (cũng tính lỗi như trên). */
+const GROUP_MAX_FAILS = 3;
+function activeGroup(settings) { const id = settings && settings.activeProfile; return id ? (settings.groups || []).find(g => g.id === id) || null : null; }
+function groupMembers(settings, g) {
+  const ps = settings.profiles || [], off = g.disabled || {};
+  return (g.members || []).map(id => ps.find(p => p.id === id)).filter(p => p && !off[p.id]);
 }
 // Model KHÔNG xem được ảnh? → do công tắc hồ sơ "noVision" (người dùng bật khi server thiếu mmproj) HOẶC đã học qua lỗi 500 trong phiên.
 // Khi true: bỏ ảnh base64 khỏi prompt, và view_image tự OCR đọc chữ thay vì trả ảnh — để model không bao giờ bịa về ảnh nó không thấy.
@@ -1485,6 +1498,12 @@ function stuckProfile(settings, chat) {
 }
 function stuckCfg(settings, chat) { const p = stuckProfile(settings, chat).p; return p ? profileCfg(p, settings) : apiCfg(settings); }
 function apiCfg(settings) {
+  const g = activeGroup(settings);
+  if (g) {
+    const ms = groupMembers(settings, g);
+    if (!ms.length) return { provider: 'none', wire: 'none', base: '', model: '', key: '', ctx: 0, maxTokens: +settings.maxTokens || 8192, group: g.id, groupName: g.name, groupEmpty: true };
+    return Object.assign(profileCfg(ms[0], settings), { group: g.id, groupName: g.name || 'Nhóm' });
+  }
   const p = activeProfile(settings);
   return p ? profileCfg(p, settings) : { provider: 'none', wire: 'none', base: '', model: '', key: '', ctx: 0, maxTokens: +settings.maxTokens || 8192 };
 }
@@ -1493,6 +1512,54 @@ function apiCfg(settings) {
  *  giao thức OpenAI → KHÔNG gửi max_tokens (model dùng mặc định; model suy luận không bị hết token giữa chừng);
  *  giao thức Anthropic BẮT BUỘC có max_tokens → dùng số đã cài cho model (mặc định 8192). */
 function freeCap(cfg) { return cfg && cfg.wire === 'anthropic' ? (+cfg.maxTokens || 8192) : undefined; }
+
+/** Gọi model: hồ sơ đơn → gọi thẳng; NHÓM API → chọn API theo chế độ, lỗi thì chuyển API. */
+function cfgProblem(c) {
+  if (c.wire === 'anthropic' && !c.key) return 'chưa có API key';
+  if (c.wire === 'openai' && !c.base) return 'chưa có Base URL';
+  if (c.wire === 'openai' && !c.key && !['ollama', 'custom'].includes(c.provider)) return 'chưa có API key';
+  return '';
+}
+async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
+  if (!cfg || !cfg.group) return (cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(cfg, system, messages, tools, onUpdate, ctl);
+  const st = SETTINGS || {}, g = (st.groups || []).find(x => x.id === cfg.group);
+  if (!g) throw new Error('Nhóm API đã bị xoá — chọn lại mô hình.');
+  const hook = (kind, text, detail) => { try { API_HOOK.onGroup && API_HOOK.onGroup(kind, text, detail); } catch (x) {} };
+  g.fails = g.fails || {}; g.disabled = g.disabled || {};
+  let ms = groupMembers(st, g);
+  if (!ms.length) throw new Error(`Nhóm API «${g.name || ''}» không còn API nào bật — vào Cài đặt › Nhóm API để bật lại.`);
+  if (g.mode === 'roundrobin') { const k = (+g.rr || 0) % ms.length; g.rr = (k + 1) % ms.length; ms = ms.slice(k).concat(ms.slice(0, k)); }
+  let last = null;
+  for (let i = 0; i < ms.length; i++) {
+    const p = ms[i], base = profileCfg(p, st);
+    const mc = Object.assign({}, cfg, base, { group: g.id, groupName: g.name, maxTokens: cfg.maxTokens, stripImages: !!(cfg.stripImages || p.noVision) });
+    if (mc.wire === 'anthropic' && !mc.maxTokens) mc.maxTokens = +st.maxTokens || 8192;
+    const name = (p.name || '').trim() || mc.model;
+    try {
+      const bad = cfgProblem(mc); if (bad) throw new Error(bad);
+      const r = await (mc.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(mc, system, messages, tools, onUpdate, ctl);
+      g.fails[p.id] = 0;
+      r.model = mc.model; r.servedBy = name;
+      hook('api', `⇄ Nhóm «${g.name}» (${g.mode === 'roundrobin' ? 'xoay vòng' : 'dự phòng'}) · trả lời bởi ${name}`, (i ? `đã thử ${i} API lỗi trước đó · ` : '') + mc.base + ' · ' + mc.model);
+      if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
+      return r;
+    } catch (e) {
+      if (e && (e.aborted || (ctl && ctl.stopped))) throw e;
+      if (contextOverflow(e) || imageUnsupported(e)) throw e;   // lỗi do nội dung → để vòng chính nén / bỏ ảnh rồi gửi lại
+      last = e;
+      const why = clip(String((e && e.message) || e), 200);
+      g.fails[p.id] = (g.fails[p.id] || 0) + 1;
+      if (g.fails[p.id] >= GROUP_MAX_FAILS) {
+        g.disabled[p.id] = { reason: why, t: Date.now() };
+        hook('api', `⛔ Đã ĐÓNG ${name} trong nhóm «${g.name}» sau ${GROUP_MAX_FAILS} lần lỗi liên tiếp`, why);
+        try { API_HOOK.onDisable && API_HOOK.onDisable(name, g.name, why); } catch (x) {}
+      } else hook('api', `↪ ${name} lỗi (${g.fails[p.id]}/${GROUP_MAX_FAILS}) — chuyển sang API kế trong nhóm «${g.name}»`, why);
+      if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
+    }
+  }
+  if (last) { last.message = `Mọi API trong nhóm «${g.name}» đều lỗi. Lỗi cuối: ${last.message}`; throw last; }
+  throw new Error('Nhóm API không có API nào dùng được.');
+}
 /** Lý do một lời gọi phụ không có chữ trả lời (để ghi vào Kiểm tra thay cho câu chung chung). */
 function emptyReason(r) {
   const stop = r && r.stop, why = (stop === 'length' || stop === 'max_tokens') ? 'hết token khi đang suy luận' : 'model trả về rỗng';
@@ -1548,8 +1615,14 @@ function sseLoop(onEvent) {
   };
 }
 
+// Trường riêng của máy chủ khác (vd chữ ký Gemini b.extra/b.fnExtra/b.extraFrom) KHÔNG được gửi sang Anthropic (API này từ chối trường lạ)
+const FOREIGN_KEYS = ['extra', 'fnExtra', 'extraFrom'];
+function anthClean(messages) {
+  return messages.map(m => !Array.isArray(m.content) || !m.content.some(b => b && FOREIGN_KEYS.some(k => k in b)) ? m
+    : Object.assign({}, m, { content: m.content.map(b => { if (!b || !FOREIGN_KEYS.some(k => k in b)) return b; const o = Object.assign({}, b); FOREIGN_KEYS.forEach(k => delete o[k]); return o; }) }));
+}
 async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
-  const body = { model: cfg.model, max_tokens: cfg.maxTokens, system, messages, stream: true };
+  const body = { model: cfg.model, max_tokens: cfg.maxTokens, system, messages: anthClean(messages), stream: true };
   if (tools.length) body.tools = tools.map(t => ({ name: t.name, description: toolDesc(t), input_schema: t.input_schema }));
   const blocks = []; let stop = null, usage = {}, apiErr = null, p;
   const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} });
@@ -1769,6 +1842,12 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
 const CTX_DEFAULT = { anthropic: 200000, openai: 128000, openrouter: 128000, gemini: 1000000, deepseek: 64000, groq: 128000, ollama: 8192, custom: 131072 };
 const ctxCache = {};   // base URL → n_ctx do máy chủ báo
 async function contextTokens(cfg, settings) {
+  if (cfg && cfg.group) {   // nhóm: lấy ngữ cảnh NHỎ NHẤT trong các API còn bật (để lời gọi nào cũng vừa)
+    const g = (settings.groups || []).find(x => x.id === cfg.group);
+    let m = Infinity;
+    for (const p of g ? groupMembers(settings, g) : []) { try { m = Math.min(m, await contextTokens(profileCfg(p, settings), settings)); } catch (e) {} }
+    if (isFinite(m) && m > 0) return m;
+  }
   const manual = +cfg.ctx || 0;
   if (manual > 0) return manual;
   const ck = cfg.base + '|' + cfg.model;   // cache theo CẢ base + model (OpenRouter: nhiều model chung một base URL)
@@ -2180,7 +2259,7 @@ GIỮ chính xác tên lệnh, đường dẫn, số liệu. BỎ lời qua lạ
 • Key decisions / findings.
 • Errors hit and how they were handled (if any).
 KEEP command names, paths, numbers exact. DROP small talk. These are OLD past messages — summarize only what was DONE, do NOT speculate about unfinished work or next steps. Max ~180 words.\n\n---\n${text}\n---`;
-      const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+      const fn = callModel;
       // Nén KHÔNG được treo cả lượt: truyền tín hiệu dừng (nút Dừng) + hẹn giờ 60s + giới hạn độ dài bản tóm tắt.
       const ctl = {}; Object.defineProperty(ctl, 'stopped', { get: () => this.stopped });
       const scfg = Object.assign({}, cfg, { maxTokens: freeCap(cfg) });   // bản cũ giới hạn 800 token → model suy luận (auto/free) tiêu hết cho phần nghĩ → bản tóm tắt RỖNG
@@ -2472,7 +2551,7 @@ ${prevSummary ? `\n=== BẢN TÓM TẮT TRƯỚC ĐÓ ===\n${prevSummary}\n` : '
 6. In progress right before now.
 7. Pending work and the NEXT STEP.
 ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVERSATION ===\n${convo}`;
-      const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+      const fn = callModel;
       const ctl = {}; Object.defineProperty(ctl, 'stopped', { get: () => this.stopped });
       const scfg = Object.assign({}, cfg, { maxTokens: freeCap(cfg), stripImages: true });   // bản cũ giới hạn 3000 token
       const p = fn(scfg, sys, [{ role: 'user', content: [{ type: 'text', text: prompt }] }], [], () => {}, ctl);
@@ -2755,7 +2834,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       ? 'Bạn là người giám sát một AI agent. CHỈ nhìn các hành động gần đây, đánh giá NGẮN GỌN: mỗi bước có đưa nhiệm vụ TIẾN thêm (thu được điều mới, tiến gần kết quả) không, hay đang QUAY vòng — lặp lại cùng một việc mà không tạo ra tiến triển mới? Lưu ý: đọc/tra cứu/phân tích để thu thập thông tin MỚI vẫn là tiến bộ; chỉ tính là quay khi lặp lại thứ đã biết hoặc đã thử. Nếu đang quay, nêu đúng việc nó đang NÉ. Trả lời 1–2 câu tiếng Việt, mở đầu bằng TIEN hoặc QUAY.'
       : 'You are supervising an AI agent. Look ONLY at the recent actions and judge BRIEFLY: is each step moving the task FORWARD (gaining something new, getting closer to a result), or going in CIRCLES — repeating the same thing without new progress? Note: reading/looking up/analyzing to gather NEW information still counts as progress; only count it as circling when it repeats what is already known or tried. If circling, name exactly what it is AVOIDING. Answer in 1–2 English sentences, starting with the word TIEN (progressing) or QUAY (circling).';
     const cfg = stuckCfg(this.settings, this.chat); this._stuckModel = cfg.model;   // model chọn riêng cho chống kẹt
-    const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+    const fn = callModel;
     const r = await fn(Object.assign({}, cfg, { maxTokens: freeCap(cfg), stripImages: true }),   // bản cũ 140 token → model suy luận trả về rỗng
        sys, [{ role: 'user', content: [{ type: 'text', text: (vi ? 'Các bước gần đây:\n' : 'Recent steps:\n') + lines.join('\n') }] }], [], () => {}, {});
     let out = (r.blocks || []).filter(b => b.type === 'text').map(b => b.text).join(' ').replace(/\s+/g, ' ').trim();
@@ -2794,7 +2873,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
     let cfg;
     try { cfg = stuckCfg(this.settings, this.chat); } catch (e) { return { error: 'không lấy được cấu hình model: ' + clip(e.message || String(e), 120) }; }
     this._stuckModel = cfg.model;   // model chọn riêng cho chống kẹt
-    const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+    const fn = callModel;
     const user = [{ role: 'user', content: [{ type: 'text', text: (vi ? 'Các bước gần đây của tôi:\n' : 'My recent steps:\n') + lines.join('\n') }] }];
     let last = '';
     for (const [k, sp] of [[0, sys], [1, sys2]]) {
@@ -2890,10 +2969,11 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       try { await this.ocrFallback(); } catch (e) {}
       if (this.h.onRetry) this.h.onRetry(null);
     }
+    if (cfg.groupEmpty) throw new Error(`Nhóm API «${cfg.groupName || ''}» không còn API nào bật — vào Cài đặt › Nhóm API để bật lại.`);
     if (cfg.wire === 'none') throw new Error('Chưa có mô hình nào. Vào Cài đặt › Mô hình AI › “Thêm mô hình”.');
-    if (cfg.wire === 'anthropic' && !cfg.key) throw new Error('Chưa có API key. Vào Cài đặt › Mô hình để nhập key Anthropic.');
-    if (cfg.wire === 'openai' && !cfg.base) throw new Error('Chưa có Base URL cho provider tuỳ chỉnh (Cài đặt › Mô hình).');
-    if (cfg.wire === 'openai' && !cfg.key && !['ollama', 'custom'].includes(cfg.provider)) throw new Error(`Chưa có API key cho ${PROVIDERS[cfg.provider].label}.`);
+    if (!cfg.group && cfg.wire === 'anthropic' && !cfg.key) throw new Error('Chưa có API key. Vào Cài đặt › Mô hình để nhập key Anthropic.');
+    if (!cfg.group && cfg.wire === 'openai' && !cfg.base) throw new Error('Chưa có Base URL cho provider tuỳ chỉnh (Cài đặt › Mô hình).');
+    if (!cfg.group && cfg.wire === 'openai' && !cfg.key && !['ollama', 'custom'].includes(cfg.provider)) throw new Error(`Chưa có API key cho ${PROVIDERS[cfg.provider].label}.`);
     // không giới hạn: chạy tới khi mô hình tự xong hoặc người dùng bấm Dừng
     const maxSteps = this._maxSteps || (this.settings.unlimitedSteps ? Infinity : (+this.settings.maxSteps || 60));   // sub-agent có thể đặt giới hạn bước riêng (nhỏ hơn)
     let nCtx = await contextTokens(cfg, this.settings);
@@ -2914,7 +2994,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       await this.maybeCompact(cfg, nCtx, systemPrompt(chat, this.settings).length);   // nén (tóm tắt) lịch sử cũ nếu quá dài
       if (this.stopped) return;
       if (step > 0) this.buildRecall();   // nhớ lại cả TRONG lượt: sau mỗi lần nén và theo việc agent đang làm
-      const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+      const fn = callModel;
       let res, overflowTries = 0, transientTries = 0, offlineWaits = 0;
       for (;;) {
         // ngân sách ký tự ≈ (ngữ cảnh − phần trả lời − system/tools) × ~2.6 ký tự/token × hệ số học được
@@ -3011,7 +3091,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       const amVerifying = this.verifying; this.verifying = false;
       // lượt tự-kiểm-tra mà model xác nhận đã xong (không gọi công cụ) → ẩn tin này để đoạn chat gọn như cũ
       const hideMsg = amVerifying && !calls.length;
-      chat.messages.push({ role: 'assistant', content: blocks, model: cfg.model, ts: Date.now(), ...(hideMsg ? { hidden: true } : {}) });
+      chat.messages.push({ role: 'assistant', content: blocks, model: (res && res.model) || cfg.model, ts: Date.now(), ...(hideMsg ? { hidden: true } : {}) });
       chat.usage = chat.usage || {}; for (const [k, v] of Object.entries(res.usage || {})) if (typeof v === 'number') chat.usage[k] = (chat.usage[k] || 0) + v;
       this.h.onChange();
       if (!calls.length) {
