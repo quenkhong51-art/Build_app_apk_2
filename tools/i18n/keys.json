@@ -851,5 +851,22 @@
 "Tắt tay",
 "Thứ tự API đang dùng trong nhóm",
 "Mở nhóm",
-"Thu gọn nhóm"
+"Thu gọn nhóm",
+"⏳ Mọi API trong nhóm «{}» đang tạm nghỉ — chờ API sớm nhất được bật lại",
+"⏳ Mọi API trong nhóm «{}» đang tạm nghỉ — thử lại sau {}",
+"⛔ Đã TẮT {} trong nhóm «{}» vì lỗi cần bạn sửa (key, tên model…) — chuyển sang API kế",
+"⛔ Đã TẮT {} trong nhóm «{}» vì hết lượt trong ngày — chuyển sang API kế",
+"⏸ {} tạm nghỉ {} phút vì lỗi tạm — chuyển sang API kế (nhóm «{}»)",
+"Tắt vì hết lượt trong ngày: {}",
+"Tắt vì lỗi cần bạn sửa (key, tên model…): {}",
+"Tạm nghỉ, tự bật lại lúc {} · {}",
+"Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì nghỉ 3 phút rồi tự bật lại; hết lượt trong ngày, sai key hay sai model thì tắt hẳn.",
+"Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì nghỉ 3 phút rồi tự bật lại; hết lượt trong ngày, sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế.",
+"Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết lượt trong ngày, sai key hay sai model thì tắt hẳn.",
+"Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết lượt trong ngày, sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế.",
+"Thời gian tạm nghỉ khi lỗi tạm",
+"phút",
+"Quá tải hay giới hạn theo phút: API nghỉ chừng này rồi tự bật lại. Máy chủ yêu cầu chờ lâu hơn thì chờ theo máy chủ.",
+"⏸ {} tạm nghỉ {} giây vì lỗi tạm — chuyển sang API kế (nhóm «{}»)",
+"giây"
 ]

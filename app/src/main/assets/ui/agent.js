@@ -1461,7 +1461,7 @@ function loopGuard(onLoop) {
 function activeProfile(settings) {
   const ps = settings.profiles || [];
   const g = activeGroup(settings);
-  if (g) return groupMembers(settings, g)[0] || null;   // nhóm API: hồ sơ "đang dùng" = API đầu tiên còn bật (cho ảnh/OCR, tên…)
+  if (g) return (groupMembers(settings, g)[0] || groupEnabled(settings, g)[0]) || null;   // nhóm API: hồ sơ "đang dùng" = API đầu tiên còn bật (cho ảnh/OCR, tên…)
   return ps.find(p => p.id === settings.activeProfile) || ps[0] || null;
 }
 /* ───── NHÓM API (bản 232) ─────
@@ -1471,9 +1471,41 @@ function activeProfile(settings) {
    roundrobin: mỗi lần gọi dùng API kế tiếp theo vòng; API lỗi → thử API sau (cũng tính lỗi như trên). */
 const GROUP_MAX_FAILS = 2;   // mỗi API: gọi 1 lần + thử lại 1 lần; vẫn lỗi thì tắt API đó trong nhóm (cả hai chế độ)
 function activeGroup(settings) { const id = settings && settings.activeProfile; return id ? (settings.groups || []).find(g => g.id === id) || null : null; }
-function groupMembers(settings, g) {
+const GROUP_COOL_SEC = 30;   // mặc định: lỗi tạm (quá tải, giới hạn theo phút, mạng) → API nghỉ 30 giây rồi tự bật lại (đặt riêng từng nhóm: g.coolSec)
+const groupCoolSec = g => +g.coolSec > 0 ? +g.coolSec : +g.coolMin > 0 ? +g.coolMin * 60 : GROUP_COOL_SEC;
+/** Máy chủ bảo chờ bao lâu (Gemini "retryDelay": "41s", "Please retry in 12.5s", "retry after 30 seconds"…) → mili giây, không có thì 0. */
+function retryAfterMs(e) {
+  const t = String((e && e.raw) || '') + ' ' + String((e && e.message) || '');
+  const m = t.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i) || t.match(/retry (?:again )?(?:in|after)\s+(\d+(?:\.\d+)?)\s*(?:s\b|sec|second)/i);
+  if (m) return Math.min(3600, +m[1]) * 1000;
+  const h = e && e.retryAfter; return h > 0 ? Math.min(3600, h) * 1000 : 0;
+}
+/** API đang tạm nghỉ trong nhóm? (hết hạn thì tự xoá) */
+function groupCool(g, id) {
+  const c = g && g.cool && g.cool[id];
+  if (!c) return null;
+  if (c.until > Date.now()) return c;
+  delete g.cool[id]; return null;
+}
+/** Các API được bật trong nhóm (kể cả đang tạm nghỉ). */
+function groupEnabled(settings, g) {
   const ps = settings.profiles || [], off = g.disabled || {};
   return (g.members || []).map(id => ps.find(p => p.id === id)).filter(p => p && !off[p.id]);
+}
+/** Các API dùng được NGAY (bật và không tạm nghỉ). */
+function groupMembers(settings, g) { return groupEnabled(settings, g).filter(p => !groupCool(g, p.id)); }
+/** Hết lượt gọi TRONG NGÀY (khác giới hạn theo phút): Gemini ghi quotaId/metric có "PerDay", máy chủ khác ghi "daily" / "per day". */
+function dailyQuotaError(e) {
+  if (!e || !(e.status === 429 || e.status === 403 || e.status === 402)) return false;
+  return /per[ _-]?day|perday|requestsperday|daily|quota.{0,40}\bday\b|lượt.{0,20}ngày/i.test(String(e.raw || '') + ' ' + String(e.message || ''));
+}
+/** Lỗi cần người dùng sửa (sai key, không có quyền, sai tên model, yêu cầu sai) → tắt hẳn. Còn lại là lỗi tạm. */
+function hardApiError(e) {
+  if (!e) return false;
+  if (e.hard) return true;
+  const s = e.status, m = String(e.message || '');
+  if (s === 400 || s === 401 || s === 403 || s === 404) return true;
+  return /api[ _-]?key (is )?(not valid|invalid)|invalid[ _-]api[ _-]?key|incorrect api key|unauthori[sz]ed|permission denied|no such model|model .{0,60}(not found|does not exist)/i.test(m) && !(s === 0 || s === 429 || s >= 500);
 }
 // Model KHÔNG xem được ảnh? → do công tắc hồ sơ "noVision" (người dùng bật khi server thiếu mmproj) HOẶC đã học qua lỗi 500 trong phiên.
 // Khi true: bỏ ảnh base64 khỏi prompt, và view_image tự OCR đọc chữ thay vì trả ảnh — để model không bao giờ bịa về ảnh nó không thấy.
@@ -1500,7 +1532,7 @@ function stuckCfg(settings, chat) { const p = stuckProfile(settings, chat).p; re
 function apiCfg(settings) {
   const g = activeGroup(settings);
   if (g) {
-    const ms = groupMembers(settings, g);
+    const ms = groupEnabled(settings, g);
     if (!ms.length) return { provider: 'none', wire: 'none', base: '', model: '', key: '', ctx: 0, maxTokens: +settings.maxTokens || 8192, group: g.id, groupName: g.name, groupEmpty: true };
     return Object.assign(profileCfg(ms[0], settings), { group: g.id, groupName: g.name || 'Nhóm' });
   }
@@ -1526,8 +1558,24 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
   if (!g) throw new Error('Nhóm API đã bị xoá — chọn lại mô hình.');
   const hook = (kind, text, detail) => { try { API_HOOK.onGroup && API_HOOK.onGroup(kind, text, detail); } catch (x) {} };
   g.fails = g.fails || {}; g.disabled = g.disabled || {};
+  g.cool = g.cool || {};
   let ms = groupMembers(st, g);
-  if (!ms.length) throw new Error(`Nhóm API «${g.name || ''}» không còn API nào bật — vào Cài đặt › Nhóm API để bật lại.`);
+  if (!ms.length) {
+    const en = groupEnabled(st, g);
+    if (!en.length) throw new Error(`Nhóm API «${g.name || ''}» không còn API nào bật — vào Cài đặt › Nhóm API để bật lại.`);
+    // mọi API đang tạm nghỉ → chờ API được bật lại sớm nhất rồi gọi tiếp (không báo lỗi)
+    const until = Math.min(...en.map(p => (groupCool(g, p.id) || { until: Date.now() }).until));
+    hook('api', `⏳ Mọi API trong nhóm «${g.name}» đang tạm nghỉ — chờ API sớm nhất được bật lại`, '');
+    while (Date.now() < until) {
+      if (ctl && ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
+      const left = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+      try { ctl && ctl.onWait && ctl.onWait(`⏳ Mọi API trong nhóm «${g.name}» đang tạm nghỉ — thử lại sau ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`); } catch (x) {}
+      await new Promise(res => setTimeout(res, Math.min(1000, until - Date.now() + 20)));
+    }
+    try { ctl && ctl.onWait && ctl.onWait(null); } catch (x) {}
+    ms = groupMembers(st, g);
+    if (!ms.length) ms = en;
+  }
   if (g.mode === 'roundrobin') { const k = (+g.rr || 0) % ms.length; g.rr = (k + 1) % ms.length; ms = ms.slice(k).concat(ms.slice(0, k)); }
   let last = null;
   for (let i = 0; i < ms.length; i++) {
@@ -1537,7 +1585,7 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
     const name = (p.name || '').trim() || mc.model;
     for (let att = 1; att <= GROUP_MAX_FAILS; att++) {
       try {
-        const bad = cfgProblem(mc); if (bad) throw new Error(bad);
+        const bad = cfgProblem(mc); if (bad) throw Object.assign(new Error(bad), { hard: true });
         const r = await (mc.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(mc, system, messages, tools, onUpdate, ctl);
         g.fails[p.id] = 0;
         r.model = mc.model; r.servedBy = name; g.lastId = p.id;
@@ -1556,10 +1604,18 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
           if (ctl && ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
           continue;
         }
-        g.disabled[p.id] = { reason: why, t: Date.now() };
         g.fails[p.id] = 0;
-        hook('api', `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì lỗi ${GROUP_MAX_FAILS} lần liên tiếp — chuyển sang API kế`, why);
-        try { API_HOOK.onDisable && API_HOOK.onDisable(name, g.name, why); } catch (x) {}
+        const daily = dailyQuotaError(e);
+        if (daily || hardApiError(e)) {
+          g.disabled[p.id] = { reason: why, t: Date.now(), hard: true, daily };
+          delete g.cool[p.id];
+          hook('api', daily ? `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì hết lượt trong ngày — chuyển sang API kế` : `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì lỗi cần bạn sửa (key, tên model…) — chuyển sang API kế`, why);
+          try { API_HOOK.onDisable && API_HOOK.onDisable(name, g.name, why); } catch (x) {}
+        } else {
+          const coolMs = Math.max(groupCoolSec(g) * 1000, retryAfterMs(e));   // lấy thời gian dài hơn giữa cài đặt và máy chủ yêu cầu
+          g.cool[p.id] = { until: Date.now() + coolMs, reason: why, t: Date.now() };
+          hook('api', `⏸ ${name} tạm nghỉ ${Math.round(coolMs / 1000)} giây vì lỗi tạm — chuyển sang API kế (nhóm «${g.name}»)`, why);
+        }
         if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
       }
     }
@@ -1852,7 +1908,7 @@ async function contextTokens(cfg, settings) {
   if (cfg && cfg.group) {   // nhóm: lấy ngữ cảnh NHỎ NHẤT trong các API còn bật (để lời gọi nào cũng vừa)
     const g = (settings.groups || []).find(x => x.id === cfg.group);
     let m = Infinity;
-    for (const p of g ? groupMembers(settings, g) : []) { try { m = Math.min(m, await contextTokens(profileCfg(p, settings), settings)); } catch (e) {} }
+    for (const p of g ? groupEnabled(settings, g) : []) { try { m = Math.min(m, await contextTokens(profileCfg(p, settings), settings)); } catch (e) {} }
     if (isFinite(m) && m > 0) return m;
   }
   const manual = +cfg.ctx || 0;
@@ -2241,7 +2297,7 @@ function buildContext(messages, budget, opts) {
 /* ───────────── vòng lặp agent ───────────── */
 class AgentRun {
   /** hooks: onStream(blocks), onToolStart(id), onToolEnd(id, result), onChange(), approve(tool, input) → Promise<'once'|'always'|'deny'> */
-  constructor(chat, settings, hooks) { this.chat = chat; this.settings = settings; this.h = hooks; this.ctl = {}; this.stopped = false; SETTINGS = settings || {}; }
+  constructor(chat, settings, hooks) { this.chat = chat; this.settings = settings; this.h = hooks; this.ctl = { onWait: m => { try { hooks && hooks.onRetry && hooks.onRetry(m); } catch (x) {} } }; this.stopped = false; SETTINGS = settings || {}; }
   stop() { this.stopped = true; this.ctl.stopped = true; if (this.ctl.cancel) this.ctl.cancel(); Linux.cancelOwner(this.chat.id); if (this.h.cancelApproval) this.h.cancelApproval(); (this._children || []).forEach(c => { try { c.stop(); } catch (e) {} }); }
 
   /** Gọi model để tóm tắt/gộp — tập trung vào VIỆC ĐÃ LÀM, LỆNH đã chạy làm gì và kết quả. */

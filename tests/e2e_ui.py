@@ -167,6 +167,12 @@ class Mock(BaseHTTPRequestHandler):
                 return self.sse([{"choices": [{"delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "g1", "type": "function", "function": {"name": "plan_write", "arguments": "{\"steps\":[\"a\"]}"}, "extra_content": {"google": {"thought_signature": "SIG-REAL-1"}}}]}}]},
                                  {"choices": [{"delta": {"tool_calls": [{"index": 1, "id": "g2", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}, "[DONE]"])
             return self.sse([{"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}, "[DONE]"])
+        if self.path.startswith("/daily/"):
+            return self.reply(429, json.dumps([{"error": {"code": 429, "message": "You exceeded your current quota.", "status": "RESOURCE_EXHAUSTED", "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests", "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}]))
+        if self.path.startswith("/minute/"):
+            return self.reply(429, json.dumps([{"error": {"code": 429, "message": "You exceeded your current quota.", "status": "RESOURCE_EXHAUSTED", "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]}, {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "90s"}]}}]))
+        if self.path.startswith("/badkey/"):
+            return self.reply(401, json.dumps({"error": {"message": "API key not valid. Please pass a valid API key.", "code": 401}}))
         if self.path.startswith("/down/"):
             return self.reply(503, json.dumps({"error": {"message": "quota exhausted", "code": 503}}))
         if self.path.startswith(("/srvA/", "/srvB/", "/srvC/")):
@@ -445,14 +451,14 @@ with sync_playwright() as p:
       SETTINGS = settings; const M='http://127.0.0.1:%d';
       const mk = (id, seg, name) => upsertProfile({id, name, provider:'custom', model:'m-'+seg, baseUrl:M+'/'+seg+'/v1', key:'k'});
       const keepActive = settings.activeProfile;
-      mk('gpD','down','Down'); mk('gpA','srvA','A'); mk('gpB','srvB','B'); mk('gpC','srvC','C');
+      mk('gpD','down','Down'); mk('gpA','srvA','A'); mk('gpB','srvB','B'); mk('gpC','srvC','C'); mk('gpK','badkey','Key hỏng'); mk('gpY','daily','Hết ngày'); mk('gpM','minute','Hết phút');
       settings.activeProfile = keepActive;
       const g1 = upsertGroup({id:'gF', name:'Dự phòng', mode:'failover', members:['gpD','gpA','gpB']});
       const g2 = upsertGroup({id:'gR', name:'Xoay', mode:'roundrobin', members:['gpA','gpB','gpC']});
       const msgs=[{role:'user',content:[{type:'text',text:'hi'}]}];
       const call = async gid => { settings.activeProfile = gid; const c = apiCfg(settings); const r = await callModel(c,'S',msgs,[],()=>{},{}); return [r.servedBy, r.blocks.map(b=>b.text).join('')]; };
       const f = []; for (let i=0;i<4;i++) f.push(await call('gF'));
-      const st1 = {fails: Object.assign({}, g1.fails), disabled: Object.keys(g1.disabled)};
+      const st1 = {fails: Object.assign({}, g1.fails), disabled: Object.keys(g1.disabled), cool: Object.keys(g1.cool||{})};
       const r = []; for (let i=0;i<4;i++) r.push(await call('gR'));
       // xoay vòng có API hỏng: lần gọi tới API hỏng thì chuyển sang API kế
       upsertGroup({id:'gR2', name:'Xoay2', mode:'roundrobin', members:['gpA','gpD','gpB']});
@@ -460,15 +466,34 @@ with sync_playwright() as p:
       // tất cả hỏng → báo lỗi rõ
       upsertGroup({id:'gX', name:'Hỏng', mode:'failover', members:['gpD','gpD2']});
       let allErr=''; try { await call('gX'); } catch(e) { allErr = e.message; }
+      // lỗi sai key → tắt hẳn (đỏ)
+      const gh = upsertGroup({id:'gH', name:'Key', mode:'failover', members:['gpK','gpA']});
+      const h1 = (await call('gH'))[0];
+      const hard = {disabled: Object.keys(gh.disabled), hardFlag: !!(gh.disabled.gpK||{}).hard, cool: Object.keys(gh.cool||{})};
+      // hết lượt trong ngày → tắt hẳn; giới hạn theo phút → tạm nghỉ
+      const gq = upsertGroup({id:'gQ', name:'Lượt', mode:'failover', members:['gpY','gpM','gpA']});
+      const q1 = (await call('gQ'))[0];
+      const quota = {by: q1, daily: !!(gq.disabled.gpY||{}).daily, minuteCool: !!(gq.cool||{}).gpM, minuteOff: !!gq.disabled.gpM};
+      const coolSec = {down: Math.round((g1.cool.gpD.until - g1.cool.gpD.t)/1000), minute: Math.round((gq.cool.gpM.until - gq.cool.gpM.t)/1000)};
+      // mọi API đang nghỉ → chờ API sớm nhất rồi gọi tiếp, không báo lỗi
+      const gw = upsertGroup({id:'gWt', name:'Chờ', mode:'failover', members:['gpA']});
+      gw.cool = {gpA: {until: Date.now() + 1500, reason: 'thử'}};
+      const waits = []; const t0 = Date.now(); settings.activeProfile = 'gWt';
+      const rw = await callModel(apiCfg(settings),'S',msgs,[],()=>{},{onWait: m => waits.push(m)});
+      const wait = {ms: Date.now() - t0, by: rw.servedBy, msg: waits.find(m => m && m.startsWith('⏳')) || '', cleared: waits[waits.length-1] === null};
       settings.activeProfile = 'gF'; const cfg = apiCfg(settings);
       const ev = (inspOf(chat).events||[]).filter(e=>e.kind==='api').map(e=>e.text);
-      return {f, st1, r, r2, allErr, ev, cfgGroup: cfg.group, cfgModel: cfg.model, active: (activeProfile(settings)||{}).id};
+      return {f, st1, r, r2, allErr, ev, h1, hard, wait, quota, coolSec, cfgGroup: cfg.group, cfgModel: cfg.model, active: (activeProfile(settings)||{}).id};
     }""" % MOCK)
     check([x[0] for x in grp["f"]] == ["A", "A", "A", "A"] and grp["f"][0][1] == "from srvA", "dự phòng: API đầu lỗi → dùng API kế (A) và trả lời được")
-    check(grp["st1"]["disabled"] == ["gpD"], "dự phòng: API lỗi, thử lại 1 lần vẫn lỗi → tắt ngay trong lần gọi đầu")
+    check(grp["st1"]["disabled"] == [] and grp["st1"]["cool"] == ["gpD"], "lỗi tạm (503 quá tải): thử lại 1 lần vẫn lỗi → API tạm nghỉ, KHÔNG tắt hẳn")
+    check(grp["h1"] == "A" and grp["hard"]["disabled"] == ["gpK"] and grp["hard"]["hardFlag"] and not grp["hard"]["cool"], "lỗi sai key (401): tắt hẳn API, dùng API kế")
+    check(grp["quota"] == {"by": "A", "daily": True, "minuteCool": True, "minuteOff": False}, "hết lượt trong ngày (Gemini PerDay) → tắt hẳn; giới hạn theo phút → chỉ tạm nghỉ: " + str(grp["quota"]))
+    check(grp["coolSec"] == {"down": 30, "minute": 90}, "tạm nghỉ mặc định 30 giây; máy chủ bảo chờ lâu hơn (retryDelay 90s) thì chờ theo máy chủ: " + str(grp["coolSec"]))
+    check(grp["wait"]["by"] == "A" and grp["wait"]["ms"] >= 1000 and "đang tạm nghỉ" in grp["wait"]["msg"] and grp["wait"]["cleared"], f"mọi API đang nghỉ → chờ API sớm nhất ({grp['wait']['ms']} ms) rồi gọi tiếp, có dòng chờ trong chat")
     ndown = sum(1 for (pp, b, h) in REQS if "/down/" in pp) - ndown0
     check(ndown == 6, f"mỗi lần gặp API hỏng chỉ gọi 2 lần (1 lần + thử lại 1 lần) rồi tắt, ở cả hai chế độ: {ndown} lần cho 3 nhóm")
-    check(any(t.startswith("↻") for t in grp["ev"]) and any("Đã TẮT" in t for t in grp["ev"]), "trang Kiểm tra ghi lần thử lại và lúc tắt API")
+    check(any(t.startswith("↻") for t in grp["ev"]) and any(t.startswith("⏸") for t in grp["ev"]) and any("Đã TẮT" in t for t in grp["ev"]), "trang Kiểm tra ghi lần thử lại, lúc API tạm nghỉ và lúc tắt API")
     check([x[0] for x in grp["r"]] == ["A", "B", "C", "A"], "xoay vòng: mỗi lần gọi đổi sang API kế tiếp")
     check(grp["r2"][:2] == ["A", "B"], "xoay vòng gặp API hỏng → chuyển sang API kế")
     check("Mọi API trong nhóm" in grp["allErr"] or "không còn API nào bật" in grp["allErr"], "mọi API đều hỏng → báo lỗi rõ ràng: " + grp["allErr"][:80])
@@ -483,7 +508,8 @@ with sync_playwright() as p:
     check(pg.locator("#model-name .gnum").inner_text() == "2", "khung chat hiện số thứ tự API vừa trả lời (A là API số 2 trong nhóm)")
     check("trả lời bởi" not in pg.locator("#toast").inner_text(), "không còn thông báo nổi 'trả lời bởi'")
     pg.evaluate("openSettings('groups')"); pg.wait_for_timeout(300)
-    check(pg.locator("#grp-list .gm.off").count() >= 1 and "Tắt vì lỗi 2 lần liên tiếp" in pg.locator("#grp-list").inner_text(), "Cài đặt: API bị tắt hiện đỏ kèm lý do")
+    check(pg.locator("#grp-list .grp-row[data-gid='gF'] .gm.cool").count() == 1 and "Tạm nghỉ, tự bật lại lúc" in pg.locator("#grp-list").inner_text(), "Cài đặt: API tạm nghỉ hiện màu vàng kèm giờ tự bật lại")
+    check(pg.evaluate("(() => { const c = document.querySelector('#grp-list .grp-row[data-gid=\\'gH\\']'); return c.querySelectorAll('.gm.off').length === 1 && c.textContent.includes('Tắt vì lỗi cần bạn sửa'); })()"), "Cài đặt: API sai key hiện đỏ kèm lý do")
     gw = pg.evaluate("(() => { const c = document.querySelector('#grp-list .grp-row[data-gid=\\'gF\\']'), m = c.querySelector('.gm'); return [c.getBoundingClientRect().width, m.getBoundingClientRect().width]; })()")
     check(gw[1] > gw[0] * 0.85, f"hàng API trong nhóm rộng gần hết thẻ ({int(gw[1])}/{int(gw[0])} px)")
     gfold0 = pg.evaluate("document.querySelector('#grp-list .grp-row[data-gid=\\'gR\\']').classList.contains('fold')")
@@ -493,10 +519,9 @@ with sync_playwright() as p:
     check(not pg.locator("#grp-list .grp-row[data-gid='gR'] .gm").first.is_visible() and pg.evaluate("settings.activeProfile") == "gF", "chạm ⌄ lần nữa để thu gọn, không đổi nhóm đang dùng")
     pg.screenshot(path=os.path.join(SHOTS, "api_groups.png"))
     pg.locator("#grp-list [data-gtog='gF|gpD']").click(); pg.wait_for_timeout(200)
-    check(not pg.evaluate("Object.keys(groups().find(g=>g.id==='gF').disabled||{}).length"), "gạt công tắc → API được bật lại trong nhóm")
-    pg.locator("#grp-list [data-gtog='gF|gpB']").click(); pg.wait_for_timeout(200)
-    check(pg.evaluate("!!(groups().find(g=>g.id==='gF').disabled||{}).gpB") and "Bạn đã tắt API này" in pg.locator("#grp-list").inner_text(), "gạt công tắc → tắt tay API trong nhóm")
-    pg.locator("#grp-list [data-gtog='gF|gpB']").click(); pg.wait_for_timeout(200)
+    check(pg.evaluate("!!(groups().find(g=>g.id==='gF').disabled||{}).gpD") and "Bạn đã tắt API này" in pg.locator("#grp-list").inner_text(), "gạt công tắc → tắt tay API trong nhóm")
+    pg.locator("#grp-list [data-gtog='gF|gpD']").click(); pg.wait_for_timeout(200)
+    check(pg.evaluate("(() => { const g = groups().find(g=>g.id==='gF'); return !Object.keys(g.disabled||{}).length && !Object.keys(g.cool||{}).length; })()"), "gạt lại → API bật và hết tạm nghỉ")
     # xem nhanh trong bảng chọn mô hình: nhóm đang dùng mở sẵn, bật/tắt từng API mà bảng không đóng
     pg.evaluate("closeAll(); updateComposer()"); pg.click("#btn-model"); pg.wait_for_timeout(300)
     check(pg.locator("#sheet .gq.open[data-gq='gF'] .gm").count() == 3 and "3/3" in pg.locator("#sheet .gq[data-gq='gF'] .gq-c").inner_text(), "bảng chọn mô hình: nhóm đang dùng mở sẵn danh sách API (3/3)")
@@ -520,11 +545,13 @@ with sync_playwright() as p:
     pg.locator("#gf-mode [data-gm='roundrobin']").click()
     pg.locator("#gf-mem [data-gp='gpC']").click(); pg.wait_for_timeout(100)
     check(pg.locator("#gf-count").inner_text().startswith("4"), "chạm hàng để thêm API, đếm số đã chọn")
+    check(pg.locator("#gf-cool").input_value() == "30", "bảng sửa nhóm: thời gian tạm nghỉ mặc định 30 giây")
+    pg.fill("#gf-cool", "45")
     pg.locator("#gf-save").click(); pg.wait_for_timeout(200)
-    gsv = pg.evaluate("(() => { const g = groups().find(x => x.id === 'gF'); return [g.mode, g.members]; })()")
-    check(gsv == ["roundrobin", ["gpD", "gpB", "gpA", "gpC"]], "lưu nhóm: đúng chế độ và thứ tự mới " + str(gsv))
+    gsv = pg.evaluate("(() => { const g = groups().find(x => x.id === 'gF'); return [g.mode, g.members, g.coolSec]; })()")
+    check(gsv == ["roundrobin", ["gpD", "gpB", "gpA", "gpC"], 45], "lưu nhóm: đúng chế độ, thứ tự mới và thời gian tạm nghỉ 45 giây " + str(gsv))
     pg.set_viewport_size({"width": 392, "height": 830})
-    pg.evaluate("closeAll(); for (const id of ['gF','gR','gR2','gX']) deleteGroup(id); for (const id of ['gpD','gpA','gpB','gpC']) deleteProfile(id); setActive(window.__pA || profiles()[0].id)")
+    pg.evaluate("closeAll(); for (const id of ['gF','gR','gR2','gX','gH','gWt','gQ']) deleteGroup(id); for (const id of ['gpD','gpA','gpB','gpC','gpK','gpY','gpM']) deleteProfile(id); setActive(window.__pA || profiles()[0].id)")
 
     print("== Lặp lại cùng một lệnh nhiều lượt → KHÔNG tự dừng, chỉ nhắc [LẶP LẠI]")
     pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.antiStuckMode='off'; chat=newChat(); render()")

@@ -152,7 +152,12 @@ function deleteProfile(id) {
 }
 function setActive(id) { settings.activeProfile = id; saveSettings(); updateComposer(); }
 /* ───── nhóm API ───── */
-const groups = () => settings.groups || (settings.groups = []);
+const groups = () => {
+  const gs = settings.groups || (settings.groups = []);
+  // bản cũ tắt hẳn API cả khi lỗi tạm (503 quá tải, 429…) → bật lại để chúng được nghỉ rồi tự dùng lại như luật mới
+  if (!groups._mig) { groups._mig = true; for (const g of gs) for (const [id, o] of Object.entries(g.disabled || {})) if (o && !o.manual && !o.hard && /HTTP (0|408|429|5\d\d)\b|high demand|overloaded|quá tải|timeout|kết nối/i.test(o.reason || '')) delete g.disabled[id]; }
+  return gs;
+};
 const groupModeName = m => m === 'roundrobin' ? 'Xoay vòng mỗi lần gọi' : 'Dự phòng khi lỗi';
 function upsertGroup(g, activate) {
   const gs = groups(); const i = g.id ? gs.findIndex(x => x.id === g.id) : -1;
@@ -171,15 +176,17 @@ API_HOOK.save = () => saveSettings();
 API_HOOK.onDisable = (name, gname, why) => { try { updateComposer(); } catch (e) {} toast('⛔ Đã đóng ' + name + ' trong nhóm ' + gname); try { if (!document.hasFocus()) Host.call('notify', 'Octopus', '⛔ Đã đóng ' + name + ' trong nhóm ' + gname + ': ' + why.slice(0, 120)); } catch (e) {} };
 /** Vị trí (1, 2, 3…) trong nhóm của API vừa trả lời; chưa gọi lần nào (hoặc API đó đã tắt) thì là API sẽ được dùng tiếp. */
 function groupCurIdx(g) {
-  const mem = g.members || [], off = g.disabled || {}, ok = id => profiles().some(p => p.id === id) && !off[id];
+  const mem = g.members || [], off = g.disabled || {}, ok = id => profiles().some(p => p.id === id) && !off[id] && !groupCool(g, id);
   if (g.lastId && ok(g.lastId)) return mem.indexOf(g.lastId) + 1;
   const k = mem.findIndex(ok); return k + 1;
 }
 /** Một API trong nhóm: số thứ tự, tên, trạng thái, công tắc bật/tắt nhanh. */
-function gmOffWhy(o) { return o.manual ? 'Bạn đã tắt API này' : `Tắt vì lỗi ${GROUP_MAX_FAILS} lần liên tiếp: ${String(o.reason || '').slice(0, 160)}`; }
+function gmOffWhy(o) { return o.manual ? 'Bạn đã tắt API này' : o.daily ? `Tắt vì hết lượt trong ngày: ${String(o.reason || '').slice(0, 160)}` : `Tắt vì lỗi cần bạn sửa (key, tên model…): ${String(o.reason || '').slice(0, 160)}`; }
+const hhmm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 function gmRowHTML(g, p, i) {
-  const o = (g.disabled || {})[p.id];
-  return `<div class="gm${o ? ' off' : ''}${!o && groupCurIdx(g) === i + 1 ? ' cur' : ''}"><span class="gm-n">${i + 1}</span><span class="gm-t"><b>${esc(profileName(p))}</b><small>${o ? esc(gmOffWhy(o)) : pSub(p)}</small></span><span class="sw${o ? '' : ' on'}" role="switch" aria-checked="${o ? 'false' : 'true'}" data-gtog="${esc(g.id)}|${esc(p.id)}"></span></div>`;
+  const o = (g.disabled || {})[p.id], c = !o && groupCool(g, p.id);
+  const sub = o ? esc(gmOffWhy(o)) : c ? esc(`Tạm nghỉ, tự bật lại lúc ${hhmm(c.until)} · ${String(c.reason || '').slice(0, 140)}`) : pSub(p);
+  return `<div class="gm${o ? ' off' : c ? ' cool' : ''}${!o && !c && groupCurIdx(g) === i + 1 ? ' cur' : ''}"><span class="gm-n">${i + 1}</span><span class="gm-t"><b>${esc(profileName(p))}</b><small>${sub}</small></span><span class="sw${o ? '' : ' on'}" role="switch" aria-checked="${o ? 'false' : 'true'}" data-gtog="${esc(g.id)}|${esc(p.id)}"></span></div>`;
 }
 /** Bật / tắt nhanh một API trong nhóm (tắt tay → không tự bật lại). Trả về trạng thái mới (true = bật). */
 function toggleGroupMember(gid, pid) {
@@ -188,7 +195,7 @@ function toggleGroupMember(gid, pid) {
   g.disabled = g.disabled || {}; g.fails = g.fails || {};
   const turnOn = !!g.disabled[pid];
   if (turnOn) delete g.disabled[pid]; else g.disabled[pid] = { manual: true, reason: 'Tắt tay', t: Date.now() };
-  g.fails[pid] = 0;
+  g.fails[pid] = 0; if (g.cool) delete g.cool[pid];
   saveSettings(); updateComposer();
   toast(turnOn ? `Đã bật ${profileName(p)} trong nhóm «${g.name}»` : `Đã tắt ${profileName(p)} trong nhóm «${g.name}»`);
   return turnOn;
@@ -210,7 +217,7 @@ function editGroup(id) {
   const ps = profiles(), off = (old && old.disabled) || {};
   let pick = ((old && old.members) || []).filter(x => ps.some(p => p.id === x));
   let mode = (old && old.mode) || 'failover';
-  const hint = () => mode === 'roundrobin' ? 'Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần, vẫn lỗi thì bị tắt.' : 'Luôn dùng API số 1; lỗi hoặc hết lượt thì thử lại 1 lần, vẫn lỗi thì tắt API đó và chuyển sang API kế.';
+  const hint = () => mode === 'roundrobin' ? 'Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết lượt trong ngày, sai key hay sai model thì tắt hẳn.' : 'Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết lượt trong ngày, sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế.';
   const rowHTML = p => {
     const k = pick.indexOf(p.id), on = k >= 0, dead = on && off[p.id];
     return `<div class="gfr${on ? ' on' : ''}${dead ? ' dead' : ''}" data-gp="${esc(p.id)}">
@@ -227,6 +234,8 @@ function editGroup(id) {
       <div class="gfx-l">Cách dùng</div>
       <div class="seg" id="gf-mode"><button type="button" data-gm="failover">Dự phòng khi lỗi</button><button type="button" data-gm="roundrobin">Xoay vòng</button></div>
       <small class="gfx-hint" id="gf-hint"></small>
+      <label class="gfx-l">Thời gian tạm nghỉ khi lỗi tạm<span class="gf-cool"><input id="gf-cool" type="number" inputmode="numeric" min="5" max="3600" step="5" value="${esc(String(old ? groupCoolSec(old) : GROUP_COOL_SEC))}"><span>giây</span></span></label>
+      <small class="gfx-hint">Quá tải hay giới hạn theo phút: API nghỉ chừng này rồi tự bật lại. Máy chủ yêu cầu chờ lâu hơn thì chờ theo máy chủ.</small>
       <div class="gfx-l gfx-row"><span>Chọn API</span><small id="gf-count"></small></div>
       <div id="gf-mem">${ps.length ? '' : '<small>Chưa có mô hình nào — thêm mô hình trước.</small>'}</div>
     </div>
@@ -252,7 +261,8 @@ function editGroup(id) {
   $('#gf-save').onclick = () => {
     const name = $('#gf-name').value.trim() || 'Nhóm API';
     if (pick.length < 2) return toast('Chọn ít nhất 2 API cho nhóm');
-    const g = upsertGroup({ id: old ? old.id : undefined, name, mode, members: pick.slice() }, !old);
+    const coolSec = Math.min(3600, Math.max(5, Math.round(+$('#gf-cool').value || GROUP_COOL_SEC)));
+    const g = upsertGroup({ id: old ? old.id : undefined, name, mode, coolSec, coolMin: undefined, members: pick.slice() }, !old);
     if (old) g.disabled = Object.fromEntries(Object.entries(off).filter(([k]) => pick.includes(k)));
     saveSettings(); closeSheet(); if ($('#settings').classList.contains('on')) renderSettings(); toast('Đã lưu nhóm ' + g.name);
   };
@@ -724,6 +734,8 @@ function openCtlMenu() {
   });
 }
 try { updateCtlBanner(); } catch (e) {}
+// nhóm API có API đang tạm nghỉ → cập nhật số API dùng được khi hết giờ nghỉ
+setInterval(() => { try { const g = activeGroup(settings); if (g && g.cool && Object.keys(g.cool).length && !document.hidden) updateComposer(); } catch (e) {} }, 10000);
 setInterval(() => { try { if (!document.hidden) updateCtlBanner(); } catch (e) {} }, 2500);
 
 let _ovTimer = null;

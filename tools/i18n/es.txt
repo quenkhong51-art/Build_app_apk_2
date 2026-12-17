@@ -841,3 +841,20 @@
 850|Posición de la API en uso en el grupo
 851|Desplegar grupo
 852|Contraer grupo
+853|⏳ Todas las API del grupo «{}» están en pausa — esperando a la primera que vuelva
+854|⏳ Todas las API del grupo «{}» están en pausa — reintento en {}
+855|⛔ {} DESACTIVADA en el grupo «{}» por un error que debes corregir (clave, nombre del modelo…) — pasando a la siguiente API
+856|⛔ {} DESACTIVADA en el grupo «{}» por agotar la cuota diaria — pasando a la siguiente API
+857|⏸ {} en pausa {} min por un error temporal — pasando a la siguiente API (grupo «{}»)
+858|Desactivada: cuota diaria agotada: {}
+859|Desactivada: error que debes corregir (clave, nombre del modelo…): {}
+860|En pausa, se reactiva a las {} · {}
+861|Cada llamada usa la siguiente API por turnos. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa 3 minutos y luego vuelve; la cuota diaria agotada, una clave o un modelo incorrectos la desactivan.
+862|Siempre usa la API 1. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa 3 minutos y luego vuelve; la cuota diaria agotada, una clave o un modelo incorrectos la desactivan. Mientras tanto se usa la siguiente API.
+863|Cada llamada usa la siguiente API por turnos. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa un rato y luego vuelve; la cuota diaria agotada, una clave o un modelo incorrectos la desactivan.
+864|Siempre usa la API 1. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa un rato y luego vuelve; la cuota diaria agotada, una clave o un modelo incorrectos la desactivan. Mientras tanto se usa la siguiente API.
+865|Tiempo de pausa tras un error temporal
+866|min
+867|Ante sobrecarga o límite por minuto, la API descansa este tiempo y luego vuelve. Si el servidor pide esperar más, se usa ese tiempo.
+868|⏸ {} en pausa {} s por un error temporal — pasando a la siguiente API (grupo «{}»)
+869|s

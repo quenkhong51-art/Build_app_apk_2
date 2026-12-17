@@ -841,3 +841,20 @@
 850|Position of the API in use in the group
 851|Expand group
 852|Collapse group
+853|⏳ Every API in group «{}» is resting — waiting for the first one to come back
+854|⏳ Every API in group «{}» is resting — retrying in {}
+855|⛔ Turned OFF {} in group «{}» because of an error you need to fix (key, model name…) — moving to the next API
+856|⛔ Turned OFF {} in group «{}» because its daily quota is used up — moving to the next API
+857|⏸ {} is resting for {} min after a temporary error — moving to the next API (group «{}»)
+858|Off: daily quota used up: {}
+859|Off: error you need to fix (key, model name…): {}
+860|Resting, turns back on at {} · {}
+861|Each call uses the next API in turn. A failing API is retried once: a temporary error (overload, per-minute limit) makes it rest 3 minutes and then turn back on; a used-up daily quota, a wrong key or a wrong model turns it off.
+862|Always uses API 1. A failing API is retried once: a temporary error (overload, per-minute limit) makes it rest 3 minutes and then turn back on; a used-up daily quota, a wrong key or a wrong model turns it off. Meanwhile the next API is used.
+863|Each call uses the next API in turn. A failing API is retried once: a temporary error (overload, per-minute limit) makes it rest and then turn back on; a used-up daily quota, a wrong key or a wrong model turns it off.
+864|Always uses API 1. A failing API is retried once: a temporary error (overload, per-minute limit) makes it rest and then turn back on; a used-up daily quota, a wrong key or a wrong model turns it off. Meanwhile the next API is used.
+865|Rest time after a temporary error
+866|min
+867|On overload or a per-minute limit, the API rests this long and then turns back on. If the server asks for a longer wait, that wait is used.
+868|⏸ {} is resting for {} s after a temporary error — moving to the next API (group «{}»)
+869|s
