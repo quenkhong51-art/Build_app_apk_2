@@ -1618,7 +1618,19 @@ function lastHumanTurn(messages) {
   for (let k = 0; k < messages.length; k++) { const m = messages[k]; if (m.role === 'user' && Array.isArray(m.content) && m.content.some(b => b.type === 'text') && !m.content.some(b => b.type === 'tool_result')) idx = k; }
   return idx;
 }
-function toOpenAI(system, messages, stripImages) {
+/* Trường LẠ trên tin trả lời / lệnh gọi công cụ (vd Gemini: tool_calls[i].extra_content.google.thought_signature)
+   phải được giữ NGUYÊN và gửi trả lại ở các lượt sau, nếu không Gemini báo 400 "missing a thought_signature".
+   Lưu vào khối (b.extra / b.fnExtra, kèm b.extraFrom = base URL) và chỉ gửi lại cho ĐÚNG máy chủ đã cấp. */
+function mergeExtra(a, b) {
+  const o = Object.assign({}, a || {});
+  for (const k in b) o[k] = (o[k] && typeof o[k] === 'object' && !Array.isArray(o[k]) && b[k] && typeof b[k] === 'object' && !Array.isArray(b[k])) ? mergeExtra(o[k], b[k]) : b[k];
+  return o;
+}
+const GEMINI_SKIP_SIG = 'skip_thought_signature_validator';   // chữ ký giả Google cho phép dùng với lệnh gọi KHÔNG do Gemini tạo (đổi model giữa chừng, lịch sử dựng lại)
+function hasSig(c) { return !!(c && c.extra_content && c.extra_content.google && c.extra_content.google.thought_signature); }
+function toOpenAI(system, messages, stripImages, opts) {
+  opts = opts || {};
+  const same = b => !!(b && b.extraFrom && opts.base && b.extraFrom === opts.base);
   // stripImages=true: BỎ ảnh toàn bộ (model không xem được ảnh). Ngoài ra ảnh của các lượt CŨ cũng bị bỏ — chỉ gửi ảnh của lượt hiện tại khi cần.
   const out = [{ role: 'system', content: system }];
   const lastHuman = lastHumanTurn(messages);
@@ -1652,7 +1664,14 @@ function toOpenAI(system, messages, stripImages) {
       else if (texts.length) out.push({ role: 'user', content: texts.join('\n') });
     } else {
       const msg = { role: 'assistant', content: m.content.filter(b => b.type === 'text').map(b => b.text).join('\n') || null };
-      const calls = m.content.filter(b => b.type === 'tool_use' && okIds.has(b.id)).map(b => ({ id: b.id, type: 'function', function: { name: String(b.name).trim(), arguments: JSON.stringify(b.input || {}) } }));
+      for (const b of m.content) if (b.type === 'text' && same(b) && b.extra) Object.assign(msg, b.extra);
+      const calls = m.content.filter(b => b.type === 'tool_use' && okIds.has(b.id)).map(b => {
+        const c = { id: b.id, type: 'function', function: { name: String(b.name).trim(), arguments: JSON.stringify(b.input || {}) } };
+        if (same(b)) { if (b.extra) Object.assign(c, b.extra); if (b.fnExtra) Object.assign(c.function, b.fnExtra); }
+        return c;
+      });
+      // Gemini: lệnh gọi ĐẦU của mỗi lượt cần chữ ký; lệnh không có (model khác tạo, hoặc bản cũ chưa lưu) → dùng chữ ký giả Google cho phép
+      if (opts.gemini && calls.length && !calls.some(hasSig)) calls[0].extra_content = mergeExtra(calls[0].extra_content, { google: { thought_signature: GEMINI_SKIP_SIG } });
       if (calls.length) msg.tool_calls = calls;
       if (!calls.length && msg.content == null) msg.content = '…';
       out.push(msg);
@@ -1665,6 +1684,7 @@ function toOpenAI(system, messages, stripImages) {
    trả 400 "Unknown name \"frequency_penalty\"". Gemini: không gửi phạt lặp. Máy chủ khác: gặp 400 nêu đúng tên
    một tham số tuỳ chọn → bỏ tham số đó, thử lại, NHỚ theo base URL (các lần sau không gửi nữa) và ghi vào trang Kiểm tra. */
 const OPTIONAL_PARAMS = ['frequency_penalty', 'presence_penalty', 'logit_bias', 'seed', 'top_k', 'top_p', 'min_p', 'repetition_penalty', 'parallel_tool_calls', 'stream_options', 'max_tokens'];
+const OAI_DELTA_KEYS = new Set(['role', 'content', 'tool_calls', 'reasoning', 'reasoning_content', 'reasoning_details', 'refusal', 'function_call', 'audio', 'annotations']);
 const paramDrops = {};                 // base URL → Set tên tham số đã bỏ
 const API_HOOK = { onDrop: null };     // app.js gắn hàm ghi sự kiện
 function noPenalty(cfg) { return cfg.provider === 'gemini' || /generativelanguage\.googleapis\.com/i.test(cfg.base || ''); }
@@ -1695,7 +1715,7 @@ async function streamOpenAI(cfg, system, messages, tools, onUpdate, ctl) {
 }
 async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omit) {
   // max_tokens (chặn sinh vô hạn) + phạt lặp lại để model nhỏ đỡ kẹt lặp (trừ Gemini: không nhận)
-  const body = { model: cfg.model, max_tokens: cfg.maxTokens, messages: toOpenAI(system, messages, cfg.stripImages), stream: true };
+  const body = { model: cfg.model, max_tokens: cfg.maxTokens, messages: toOpenAI(system, messages, cfg.stripImages, { base: cfg.base || '', gemini: noPenalty(cfg) }), stream: true };
   if (!noPenalty(cfg)) { body.frequency_penalty = 0.3; body.presence_penalty = 0.3; }
   if (omit) for (const f of omit) delete body[f];
   if (tools.length) body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: toolDesc(t), parameters: t.input_schema } }));
@@ -1716,12 +1736,16 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
     const ch = (e.choices || [])[0]; if (!ch) return;
     const d = ch.delta || ch.message || {};
     if (typeof d.content === 'string') { text.text += d.content; loop.check(text.text); }
+    for (const k in d) if (!OAI_DELTA_KEYS.has(k) && d[k] != null) { text.extra = mergeExtra(text.extra, { [k]: d[k] }); text.extraFrom = cfg.base || ''; }   // trường lạ ở tin trả lời (vd extra_content) → giữ
     { const rz = typeof d.reasoning === 'string' ? d.reasoning : typeof d.reasoning_content === 'string' ? d.reasoning_content : ''; if (rz && reasoning.length < 20000) reasoning += rz; }   // phần SUY LUẬN (OpenRouter/DeepSeek…) — trước đây bỏ qua
     (d.tool_calls || []).forEach((tc, k) => {
       const idx = tc.index == null ? k : tc.index;
       const c = calls[idx] || (calls[idx] = { type: 'tool_use', id: tc.id || `call_${Date.now()}_${idx}`, name: '', input: {}, _json: '' });
       if (tc.id) c.id = tc.id;
       if (tc.function) { if (tc.function.name) c.name += tc.function.name; if (tc.function.arguments) c._json += tc.function.arguments; }
+      // giữ NGUYÊN mọi trường lạ (Gemini: extra_content.google.thought_signature) để gửi trả lại đúng như nhận
+      for (const k in tc) if (!['index', 'id', 'type', 'function'].includes(k) && tc[k] != null) { c.extra = mergeExtra(c.extra, { [k]: tc[k] }); c.extraFrom = cfg.base || ''; }
+      if (tc.function) for (const k in tc.function) if (k !== 'name' && k !== 'arguments' && tc.function[k] != null) { c.fnExtra = mergeExtra(c.fnExtra, { [k]: tc.function[k] }); c.extraFrom = cfg.base || ''; }
     });
     if (ch.finish_reason) stop = ch.finish_reason;
     onUpdate(view());

@@ -11,6 +11,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "sr
 SHOTS = os.environ.get("SHOTS", "/tmp/octopus-shots")
 os.makedirs(SHOTS, exist_ok=True)
 HOME = tempfile.mkdtemp(prefix="termux-home-")
+GEMSIG = []
 MOCK = 18901
 fails = 0
 
@@ -155,6 +156,17 @@ class Mock(BaseHTTPRequestHandler):
                     f"Ý số {i}: nội dung khác nhau phần {i} để kéo dài câu trả lời mà không lặp lại đoạn nào." for i in range(14))
                 return self.sse(a_msg([a_text(0, slow, 60)], "end_turn"), delay=0.15)
             return self.sse(turn)
+        if self.path.startswith("/gemsig/"):
+            # giống Gemini: lệnh gọi công cụ ĐẦU của mỗi lượt trợ lý phải kèm extra_content.google.thought_signature
+            for i, m in enumerate(body.get("messages", [])):
+                tcs = m.get("tool_calls") or []
+                if m.get("role") == "assistant" and tcs and not ((tcs[0].get("extra_content") or {}).get("google") or {}).get("thought_signature"):
+                    return self.reply(400, json.dumps([{"error": {"code": 400, "message": f"Function call is missing a thought_signature in functionCall parts. function call `default_api:{tcs[0]['function']['name']}`, position {i}.", "status": "INVALID_ARGUMENT"}}]))
+            GEMSIG.append([((tc.get("extra_content") or {}).get("google") or {}).get("thought_signature") for m in body.get("messages", []) if m.get("role") == "assistant" for tc in (m.get("tool_calls") or [])])
+            if not any(m.get("role") == "tool" for m in body.get("messages", [])):
+                return self.sse([{"choices": [{"delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "g1", "type": "function", "function": {"name": "plan_write", "arguments": "{\"steps\":[\"a\"]}"}, "extra_content": {"google": {"thought_signature": "SIG-REAL-1"}}}]}}]},
+                                 {"choices": [{"delta": {"tool_calls": [{"index": 1, "id": "g2", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}, "[DONE]"])
+            return self.sse([{"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}, "[DONE]"])
         if self.path.startswith("/gemstrict/"):
             # giống Gemini OpenAI-compat: từ chối tham số lạ bằng 400 dạng mảng JSON
             bad = next((k for k in ("frequency_penalty", "presence_penalty") if k in body), None)
@@ -399,6 +411,26 @@ with sync_playwright() as p:
     gem = pg.evaluate("""async () => { const r = await streamOpenAI({base:'http://127.0.0.1:%d/gemstrict/v1beta/openai', model:'gemini', provider:'gemini', wire:'openai', maxTokens:100},'S',[{role:'user',content:[{type:'text',text:'hi'}]}],[],()=>{},{}); return (r.dropped||[]).length; }""" % MOCK)
     gq = [b for (p_, b, h) in REQS[n0:] if p_.startswith("/gemstrict/")]
     check(gem == 0 and len(gq) == 1 and "frequency_penalty" not in gq[0] and "presence_penalty" not in gq[0], "provider Gemini: không gửi frequency/presence_penalty ngay từ đầu")
+
+    print("== Gemini: giữ thought_signature của lệnh gọi công cụ và gửi trả lại")
+    gs = pg.evaluate("""async () => { const B='http://127.0.0.1:%d/gemsig/v1beta/openai';
+      const cfg={base:B, model:'gemini-3.5-flash-lite', provider:'gemini', wire:'openai', maxTokens:100};
+      const msgs=[{role:'user',content:[{type:'text',text:'tìm tin'}]}];
+      const r1 = await streamOpenAI(cfg,'S',msgs,[],()=>{},{});
+      const asst = JSON.parse(JSON.stringify({role:'assistant', content:r1.blocks}));   // như lưu ra đĩa rồi đọc lại
+      const tr = {role:'user', content: asst.content.filter(b=>b.type==='tool_use').map(b=>({type:'tool_result', tool_use_id:b.id, content:'xong'}))};
+      const r2 = await streamOpenAI(cfg,'S',[...msgs, asst, tr],[],()=>{},{});
+      // lượt cũ do model KHÁC tạo (không có chữ ký) → Gemini vẫn nhận nhờ chữ ký giả
+      const other = {role:'assistant', content:[{type:'tool_use', id:'o1', name:'plan_write', input:{}}]};
+      const r3 = await streamOpenAI(cfg,'S',[msgs[0], other, {role:'user',content:[{type:'tool_result',tool_use_id:'o1',content:'ok'}]}],[],()=>{},{});
+      // máy chủ KHÁC không nhận extra_content của Gemini
+      const o = toOpenAI('S',[...msgs, asst, tr], false, {base:'https://api.openai.com/v1'});
+      return {n1: r1.blocks.filter(b=>b.type==='tool_use').length, t2: r2.blocks.map(b=>b.text).join(''), t3: r3.blocks.map(b=>b.text).join(''),
+              leak: JSON.stringify(o).includes('SIG-REAL-1') || JSON.stringify(o).includes('extra_content')}; }""" % MOCK)
+    check(gs["n1"] == 2 and gs["t2"] == "OK", "lượt sau gửi lại đúng chữ ký Gemini → không còn lỗi 400 thiếu thought_signature")
+    check(len(GEMSIG) >= 3 and GEMSIG[-2] == ["SIG-REAL-1", None], "chữ ký gửi lại NGUYÊN VĂN, chỉ ở lệnh gọi đầu (lệnh song song thứ 2 không kèm)")
+    check(gs["t3"] == "OK" and GEMSIG[-1] == ["skip_thought_signature_validator"], "lịch sử do model khác tạo: dùng chữ ký giả Google cho phép")
+    check(not gs["leak"], "không gửi extra_content của Gemini sang máy chủ khác")
 
     print("== Lặp lại cùng một lệnh nhiều lượt → KHÔNG tự dừng, chỉ nhắc [LẶP LẠI]")
     pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.antiStuckMode='off'; chat=newChat(); render()")
