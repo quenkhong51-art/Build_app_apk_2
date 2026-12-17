@@ -1532,7 +1532,7 @@ function stuckCfg(settings, chat) { const p = stuckProfile(settings, chat).p; re
 function apiCfg(settings) {
   const g = activeGroup(settings);
   if (g) {
-    const ms = groupEnabled(settings, g);
+    const ms = groupMembers(settings, g).length ? groupMembers(settings, g) : groupEnabled(settings, g);
     if (!ms.length) return { provider: 'none', wire: 'none', base: '', model: '', key: '', ctx: 0, maxTokens: +settings.maxTokens || 8192, group: g.id, groupName: g.name, groupEmpty: true };
     return Object.assign(profileCfg(ms[0], settings), { group: g.id, groupName: g.name || 'Nhóm' });
   }
