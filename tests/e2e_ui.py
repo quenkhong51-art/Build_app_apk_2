@@ -473,7 +473,7 @@ with sync_playwright() as p:
         c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'o1', content:'dau...\\n[Kết quả dài 90000 ký tự đã được lưu ra file: /root/.octopus/artifacts/bash-abc.txt]'}]});
         c.plan = {title:'KH-CU', steps:[{text:'buoc-cu-1', done:true, note:'KET-QUA-CU'},{text:'buoc-cu-2', done:false}]};
         var n0 = c.messages.length;
-        var run = new AgentRun(c, settings, {confirm: async () => true}); run.instant = (call, f) => f();
+        var run = new AgentRun(c, settings, {confirm: async () => true, onToolStart(){}, onToolEnd(){}, onDebug(){}, notify(){}, onChange(){}}); run.instant = (call, f) => f();
         await run.runTool({id:'p2', name:'plan_write', input:{title:'KH-MOI', steps:['buoc-moi-1','buoc-moi-2']}});
         out.plan = c.plan.title; out.notes = c.notes; out.kept = c.messages.length >= n0;
         var ctx = JSON.stringify(buildContext(c.messages, Infinity, {keep:100}));
