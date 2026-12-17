@@ -1409,6 +1409,32 @@ with sync_playwright() as p:
     check(r["a"] == ["active", True] and r["x"] == "active", f"chống kẹt mặc định dùng model đang dùng {r}")
     check(r["s"] == ["settings", True] and r["c"] == ["chat", True], "chọn trong Cài đặt thì theo Cài đặt; chọn ở trang Kiểm tra thì ưu tiên hơn")
     check(r["ui"] and r["after"] == [True, True], "trang Kiểm tra có ô chọn model chống kẹt, chọn xong hiện đang dùng model nào và lấy từ đâu")
+    # kiểm tra định kỳ với model "auto"/suy luận/miễn phí: câu trả lời rỗng, bọc ```json, chỉ có trong phần suy luận, lỗi 429
+    r = pg.evaluate("""(async () => {
+        const oO = window.streamOpenAI, oA = window.streamAnthropic; const out = {}; let mode = '', calls = 0;
+        const fake = async (cfg, sys) => { calls++; out.tok = cfg.maxTokens;
+          if (mode === 'empty') return { blocks: [], stop: 'length', reasoning: 'Let me think about whether...' };
+          if (mode === 'fence') return { blocks: [{ type: 'text', text: 'Sure!\\n```json\\n{"giai_thich":"đọc lại cùng file","ket_qua":true}\\n```' }], stop: 'stop' };
+          if (mode === 'reason') return { blocks: [], stop: 'stop', reasoning: '... so "ket_qua": false since steps differ' };
+          if (mode === 'word') return { blocks: [{ type: 'text', text: calls === 1 ? 'Let me analyze the steps carefully.' : 'OK — mỗi bước đều mới.' }], stop: 'stop' };
+          if (mode === '429') throw Object.assign(new Error('Rate limit exceeded (HTTP 429)'), { status: 429 });
+        };
+        window.streamOpenAI = fake; window.streamAnthropic = fake;
+        try {
+          const run = new AgentRun(chat, settings, {}); run._recentSteps = () => ['bash: cat a.txt', 'bash: cat a.txt'];
+          for (const m of ['empty', 'fence', 'reason', 'word', '429']) { mode = m; calls = 0; out[m] = Object.assign({ calls: 0 }, await run.stuckCheckLLM()); out[m].calls = calls; }
+        } finally { window.streamOpenAI = oO; window.streamAnthropic = oA; }
+        return out; })()""")
+    check(r["tok"] >= 1000, f"kiểm tra chống kẹt cho model đủ token để suy luận rồi trả lời ({r['tok']})")
+    check("hết token" in str(r["empty"].get("error", "")) and r["empty"]["calls"] == 2, f"câu trả lời rỗng: thử lại một lần, ghi đúng lý do {r['empty']}")
+    check(r["fence"].get("stuck") is True and "đọc lại" in r["fence"].get("why", ""), f"đọc được JSON bọc trong ```json và chữ thừa {r['fence']}")
+    check(r["reason"].get("stuck") is False, f"đọc được kết quả chỉ nằm trong phần suy luận {r['reason']}")
+    check(r["word"].get("stuck") is False and r["word"]["calls"] == 2, f"lần đầu không có JSON → hỏi lại kiểu một từ OK/KET {r['word']}")
+    check("429" in str(r["429"].get("error", "")) and r["429"]["calls"] == 2, f"lỗi giới hạn tốc độ: chờ, thử lại một lần, ghi lý do thật {r['429']}")
+    pg.evaluate("chat._asLog=[{t:Date.now(), kind:'định kỳ', res:'lỗi', why:'model trả về RỖNG — hết token khi đang suy luận (finish=length)', model:'openrouter/auto'}]; openInspect()")
+    it = pg.evaluate("document.querySelector('#inspect-body').textContent")
+    check("hết token khi đang suy luận" not in it and "không có kết quả" not in it and ("Chu kỳ kiểm tra" in it or "Chống kẹt đang TẮT" in it), "trang Kiểm tra: bỏ dòng định kỳ → không có kết quả, vẫn giữ dòng Chu kỳ kiểm tra")
+    pg.evaluate("chat._asLog=[]")
     pg.evaluate("document.querySelector('#inspect-body [data-inspall=\"compact\"]').click()")
     check(pg.evaluate("[...document.querySelectorAll('#inspect-body .ah b')].filter(x=>/^nén /.test(x.textContent)).length") == 8, "bấm 'Xem tất cả' → hiện đủ 8")
     check("SYSTEM:" in pg.locator("#inspect-body").inner_text(), "bảng Kiểm tra hiện prompt đầy đủ")

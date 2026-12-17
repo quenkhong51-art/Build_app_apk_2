@@ -1489,6 +1489,30 @@ function apiCfg(settings) {
   return p ? profileCfg(p, settings) : { provider: 'none', wire: 'none', base: '', model: '', key: '', ctx: 0, maxTokens: +settings.maxTokens || 8192 };
 }
 
+/** Đọc kết luận chống kẹt từ câu trả lời của model, CHỊU được: khối ```json, nháy đơn, True/False, chữ thừa,
+ *  JSON bị cắt, hoặc trả lời bằng chữ (KET/OK, STUCK/NOT STUCK, "có lặp"/"không lặp"). loose=true: chỉ tìm khoá ket_qua (dùng cho phần suy luận). */
+function parseStuckVerdict(raw, loose) {
+  const t = String(raw || '').replace(/<\/?think>/gi, ' ').trim();
+  if (!t) return null;
+  const why0 = (t.match(/["']?giai_thich["']?\s*[:=]\s*["']([^"'\n]{0,400})/i) || [])[1] || '';
+  const mk = (stuck, why) => ({ stuck, why: String(why || '').replace(/\s+/g, ' ').trim().slice(0, 300) });
+  const objs = t.match(/\{[^{}]*\}/g) || [];
+  for (const o of objs.reverse()) {
+    for (const cand of [o, o.replace(/'/g, '"').replace(/\bTrue\b/g, 'true').replace(/\bFalse\b/g, 'false').replace(/,\s*\}/g, '}')]) {
+      try { const j = JSON.parse(cand); if (j && 'ket_qua' in j) { const kq = j.ket_qua; const st = kq === true || /^\s*(true|1|có|co|yes)\s*$/i.test(String(kq)); return mk(st, j.giai_thich || why0); } } catch (e) {}
+    }
+  }
+  const kv = t.match(/["']?ket_qua["']?\s*[:=]\s*["']?(true|false|1|0|có|không|yes|no)\b/i);
+  if (kv) return mk(/^(true|1|có|yes)$/i.test(kv[1]), why0);
+  if (loose) return null;
+  const head = t.replace(/^[`*_#>\s-]+/, '').slice(0, 200);
+  const rest = () => head.replace(/^\S+[\s.:,-]*/, '');
+  if (/^(KHÔNG\s+KẸT|KHONG\s+KET|NOT\s+STUCK|OK|ỔN|KHÔNG)\b/i.test(head)) return mk(false, why0 || rest());
+  if (/^(KẸT|KET|STUCK|CÓ\s+KẸT|CÓ)\b/i.test(head)) return mk(true, why0 || rest());
+  if (/^\s*(true|false)\s*\.?\s*$/i.test(t)) return mk(/true/i.test(t), '');
+  return null;
+}
+
 function apiError(status, text) {
   return Object.assign(new Error(parseApiError(status, text)), { status, raw: String(text || '') });
 }
@@ -1634,7 +1658,7 @@ async function streamOpenAI(cfg, system, messages, tools, onUpdate, ctl) {
   const headers = { 'content-type': 'application/json' };
   if (cfg.key) headers.authorization = 'Bearer ' + cfg.key;
   if (cfg.provider === 'openrouter') { headers['HTTP-Referer'] = 'https://github.com/thanhminh97'; headers['X-Title'] = 'Octopus'; }
-  const text = { type: 'text', text: '' }; const calls = []; let stop = null, usage = {}, apiErr = null, p;
+  const text = { type: 'text', text: '' }; const calls = []; let stop = null, usage = {}, apiErr = null, p, reasoning = '';
   const view = () => [text, ...calls].filter(b => b && (b.type !== 'text' || b.text));
   const finalCalls = () => { const out = []; for (const c of calls) { if (!c) continue; if (c._json !== undefined) { try { c.input = c._json ? JSON.parse(c._json) : {}; } catch (x) { c.input = { _raw: c._json }; } delete c._json; } c.name = String(c.name || '').trim(); if (c.name) out.push(c); } return out; };   // bỏ lệnh gọi công cụ TÊN RỖNG (gây lỗi HTTP 400 khi gửi lại)
   const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} });
@@ -1648,6 +1672,7 @@ async function streamOpenAI(cfg, system, messages, tools, onUpdate, ctl) {
     const ch = (e.choices || [])[0]; if (!ch) return;
     const d = ch.delta || ch.message || {};
     if (typeof d.content === 'string') { text.text += d.content; loop.check(text.text); }
+    { const rz = typeof d.reasoning === 'string' ? d.reasoning : typeof d.reasoning_content === 'string' ? d.reasoning_content : ''; if (rz && reasoning.length < 20000) reasoning += rz; }   // phần SUY LUẬN (OpenRouter/DeepSeek…) — trước đây bỏ qua
     (d.tool_calls || []).forEach((tc, k) => {
       const idx = tc.index == null ? k : tc.index;
       const c = calls[idx] || (calls[idx] = { type: 'tool_use', id: tc.id || `call_${Date.now()}_${idx}`, name: '', input: {}, _json: '' });
@@ -1669,7 +1694,7 @@ async function streamOpenAI(cfg, system, messages, tools, onUpdate, ctl) {
   const good = finalCalls();
   // một số model bọc phân tích trong <think>...</think>: bỏ THẺ nhưng GIỮ nội dung để hiện cùng câu trả lời/lệnh
   if (/<\/?think>/i.test(text.text)) text.text = text.text.replace(/<\/?think>/gi, '').replace(/^\s+/, '');
-  return { blocks: [text, ...good].filter(b => b.type !== 'text' || b.text), stop, usage };
+  return { blocks: [text, ...good].filter(b => b.type !== 'text' || b.text), stop, usage, reasoning };
 }
 
 /* ───────────── ngữ cảnh ───────────── */
@@ -2677,22 +2702,43 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
 
   /** CƠ CHẾ MỚI — hỏi model TỰ KIỂM TRA, trả JSON {giai_thich, ket_qua}. */
   async stuckCheckLLM() {
-    try {
-      const lines = this._recentSteps();
-      if (!lines.length) return null;
-      const vi = (this.settings.promptLang || 'vi') === 'vi';
-      const sys = vi
-        ? 'Bạn đang TỰ KIỂM TRA chính mình. Nhìn các bước GẦN ĐÂY của BẠN và trả lời: bạn có đang LẶP LẠI những thông tin/thao tác đã biết, HOẶC đang đi SAI hướng để tới mục tiêu không? CHỈ trả về JSON đúng dạng: {"giai_thich":"ngắn gọn vì sao", "ket_qua": true hoặc false}. ket_qua=true nghĩa là ĐANG lặp/sai hướng; false nghĩa là vẫn đang tiến bình thường (đọc/tra cứu thu thập thông tin MỚI vẫn là tiến bộ).'
-        : 'You are SELF-CHECKING. Look at YOUR RECENT steps and answer: are you REPEATING information/actions you already know, OR going the WRONG way toward the goal? Return ONLY JSON in exactly this shape: {"giai_thich":"short why", "ket_qua": true or false}. ket_qua=true means you ARE looping/off-track; false means still progressing normally (reading/looking up NEW information still counts as progress).';
-      const cfg = stuckCfg(this.settings, this.chat); this._stuckModel = cfg.model;   // model chọn riêng cho chống kẹt
-      const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
-      const r = await fn(Object.assign({}, cfg, { maxTokens: 200, stripImages: true }), sys, [{ role: 'user', content: [{ type: 'text', text: (vi ? 'Các bước gần đây của tôi:\n' : 'My recent steps:\n') + lines.join('\n') }] }], [], () => {}, {});
-      const txt = (r.blocks || []).filter(b => b.type === 'text').map(b => b.text).join(' ');
-      const mt = txt.match(/\{[\s\S]*\}/); if (!mt) return null;
-      let j; try { j = JSON.parse(mt[0]); } catch (e) { return null; }
-      const stuck = j.ket_qua === true || /^\s*true\s*$/i.test(String(j.ket_qua));
-      return { stuck, why: String(j.giai_thich || '').replace(/\s+/g, ' ').trim().slice(0, 300) };
-    } catch (e) { return null; }
+    // Trả về { stuck, why } khi đọc được kết quả, hoặc { error: 'lý do' } khi không — để trang Kiểm tra hiện LÝ DO THẬT.
+    const lines = this._recentSteps();
+    if (!lines.length) return { error: 'chưa có bước nào để xem' };
+    const vi = (this.settings.promptLang || 'vi') === 'vi';
+    const sys = vi
+      ? 'Bạn đang TỰ KIỂM TRA chính mình. Nhìn các bước GẦN ĐÂY của BẠN và trả lời: bạn có đang LẶP LẠI những thông tin/thao tác đã biết, HOẶC đang đi SAI hướng để tới mục tiêu không? KHÔNG gọi công cụ, KHÔNG viết dài. CHỈ trả về MỘT dòng JSON đúng dạng: {"giai_thich":"lý do ngắn","ket_qua":true hoặc false} (true = có lặp/sai hướng).'
+      : 'You are SELF-CHECKING. Look at YOUR RECENT steps: are you REPEATING information/actions you already know, OR going the WRONG way toward the goal? Do NOT call tools, keep it short. Return ONLY one line of JSON exactly like: {"giai_thich":"short why","ket_qua":true or false} (true = repeating/wrong way).';
+    const sys2 = vi
+      ? 'Trả lời đúng MỘT từ: KET nếu các bước dưới đây đang lặp lại hoặc đi sai hướng, OK nếu không. Sau đó một câu ngắn giải thích.'
+      : 'Answer with exactly ONE word: STUCK if the steps below are repeating or going the wrong way, OK if not. Then one short sentence why.';
+    let cfg;
+    try { cfg = stuckCfg(this.settings, this.chat); } catch (e) { return { error: 'không lấy được cấu hình model: ' + clip(e.message || String(e), 120) }; }
+    this._stuckModel = cfg.model;   // model chọn riêng cho chống kẹt
+    const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
+    const user = [{ role: 'user', content: [{ type: 'text', text: (vi ? 'Các bước gần đây của tôi:\n' : 'My recent steps:\n') + lines.join('\n') }] }];
+    let last = '';
+    for (const [k, sp] of [[0, sys], [1, sys2]]) {
+      let r;
+      // 2000 token: model "auto"/suy luận (o1, R1, Gemini thinking…) tiêu hết 200 token cũ cho phần suy nghĩ → câu trả lời RỖNG
+      try { r = await fn(Object.assign({}, cfg, { maxTokens: 2000, stripImages: true }), sp, user, [], () => {}, {}); }
+      catch (e) {
+        if (e && e.aborted) return { error: 'đã dừng' };
+        last = 'lỗi mạng/API: ' + clip((e && e.message) || String(e), 160);
+        const st = e && e.status;
+        if (st === 429 || st >= 500 || st === 0) { await new Promise(res => setTimeout(res, 2500)); continue; }   // giới hạn tốc độ / máy chủ bận → thử lại một lần
+        return { error: last };
+      }
+      const txt = (r.blocks || []).filter(b => b.type === 'text').map(b => b.text).join(' ').trim();
+      const think = String(r.reasoning || '') + ' ' + (r.blocks || []).filter(b => b.type === 'thinking').map(b => b.thinking || b.text || '').join(' ');
+      const v = parseStuckVerdict(txt) || (!txt ? parseStuckVerdict(think, true) : null);
+      if (v) { if (k) v.why = v.why || (vi ? '(lần hỏi thứ hai)' : '(second try)'); return v; }
+      if (!txt) last = (r.stop === 'length' || r.stop === 'max_tokens')
+        ? 'model trả về RỖNG — hết token khi đang suy luận (finish=' + r.stop + ')'
+        : 'model trả về RỖNG' + (r.stop ? ' (finish=' + r.stop + ')' : '') + ((r.blocks || []).some(b => b.type === 'tool_use') ? ' — nó gọi công cụ thay vì trả lời' : '');
+      else last = 'không đọc được kết quả, model viết: «' + clip(txt.replace(/\s+/g, ' '), 140) + '»';
+    }
+    return { error: last || 'không rõ' };
   }
 
   /**
@@ -2718,11 +2764,12 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
     const periodic = S.sinceCheck >= every;                                     // HOẶC đã tới kỳ kiểm tra định kỳ
     if (!suspect && !periodic) return;
     if (this.h.onRetry) this.h.onRetry(suspect ? 'Nghi kẹt — đang hỏi model tự kiểm tra…' : 'Kiểm tra định kỳ — hỏi model…');
-    const v = await this.stuckCheckLLM().catch(() => null);
+    let v = await this.stuckCheckLLM().catch(e => ({ error: clip((e && e.message) || String(e), 160) }));
+    const vErr = v && v.error ? v.error : (!v ? 'không rõ' : ''); if (vErr) v = null;
     if (this.h.onRetry) this.h.onRetry(null);
     S.sinceCheck = 0; chat._asSince = 0;   // RESET bộ đếm định kỳ sau MỖI lần kiểm tra (kể cả khi do phát hiện kẹt)
-    chat._asLog = [...(chat._asLog || []), { t: Date.now(), kind: suspect ? 'nghi kẹt' : 'định kỳ', res: !v ? 'lỗi' : (v.stuck ? 'kẹt' : 'ok'), why: v ? clip(v.why || '', 200) : '', model: this._stuckModel || '' }].slice(-30);   // lịch sử kiểm tra (xem ở trang Kiểm tra)
-    if (!v && this.h.onDebug) this.h.onDebug('stuck-detect', suspect ? '🔎 Hỏi model tự kiểm tra → KHÔNG có kết quả' : '🔎 Kiểm tra định kỳ → KHÔNG có kết quả', 'Model không trả về JSON hợp lệ hoặc lỗi mạng — bỏ qua lần này', '');
+    chat._asLog = [...(chat._asLog || []), { t: Date.now(), kind: suspect ? 'nghi kẹt' : 'định kỳ', res: !v ? 'lỗi' : (v.stuck ? 'kẹt' : 'ok'), why: v ? clip(v.why || '', 200) : clip(vErr, 200), model: this._stuckModel || '' }].slice(-30);   // lịch sử kiểm tra (xem ở trang Kiểm tra)
+    if (!v && this.h.onDebug) this.h.onDebug('stuck-detect', suspect ? '🔎 Hỏi model tự kiểm tra → KHÔNG có kết quả' : '🔎 Kiểm tra định kỳ → KHÔNG có kết quả', 'Lý do: ' + vErr + ' — bỏ qua lần này', 'Model kiểm tra: ' + (this._stuckModel || '?'));
     if (!v || !v.stuck) { S.skip = Math.min(every, 8); S.hits = 0; if (v && this.h.onDebug) this.h.onDebug('stuck-detect', suspect ? '🔎 Hỏi model tự kiểm tra → KHÔNG kẹt' : '🔎 Kiểm tra định kỳ → KHÔNG kẹt', 'Model trả về: KHÔNG kẹt (ket_qua=false) — vẫn đang tiến, bỏ qua', 'Giải thích của model: ' + (v.why || '(model không nêu lý do)')); return; }
     // ĐANG kẹt/sai hướng → chèn MỘT tin như người dùng gửi (model coi là góp ý của người dùng). KHÔNG BAO GIỜ tự dừng.
     S.hits = (S.hits || 0) + 1;   // leo thang: kẹt thật càng nhiều lần, nhắc càng mạnh (vẫn không dừng)

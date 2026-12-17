@@ -1508,7 +1508,7 @@ function openInspect() {
   const asStatus = () => {   // bản 232: chu kỳ đã lưu + số lượt tới kỳ kiểm tra + lịch sử các lần hỏi
     const off = settings.antiStuckMode === 'off' || settings.antiStuck === false || (chat && chat.asOff === true);
     const every = Math.max(5, Math.round(+settings.stuckCheckEvery || 20)), since = (chat && chat._asSince) || 0;
-    const log = ((chat && chat._asLog) || []).filter(x => !(x.kind === 'định kỳ' && x.res === 'ok')).slice(-8).reverse();   // bỏ dòng "định kỳ → không kẹt" (theo yêu cầu)
+    const log = ((chat && chat._asLog) || []).filter(x => !(x.kind === 'định kỳ' && x.res !== 'kẹt')).slice(-8).reverse();   // bỏ dòng "định kỳ → không kẹt" và "định kỳ → không có kết quả" (theo yêu cầu); chỉ giữ lần định kỳ TÌM RA kẹt
     const rows = log.map(x => `${esc(tmf(x.t))} · ${esc(x.kind)}${x.model ? ' · ' + esc(x.model) : ''} → <b>${x.res === 'kẹt' ? 'CÓ kẹt' : x.res === 'ok' ? 'không kẹt' : 'không có kết quả'}</b>${x.why ? ' — ' + esc(x.why) : ''}`).join('<br>');
     // bản 232: chọn model cho kiểm tra chống kẹt RIÊNG đoạn chat này (mặc định theo Cài đặt → theo model đang dùng)
     const ps = settings.profiles || [], sp = ps.find(p => p.id === settings.stuckProfile), cur = stuckProfile(settings, chat);
