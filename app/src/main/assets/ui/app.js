@@ -1508,13 +1508,12 @@ function openInspect() {
   const asStatus = () => {   // bản 232: chu kỳ đã lưu + số lượt tới kỳ kiểm tra + lịch sử các lần hỏi
     const off = settings.antiStuckMode === 'off' || settings.antiStuck === false || (chat && chat.asOff === true);
     const every = Math.max(5, Math.round(+settings.stuckCheckEvery || 20)), since = (chat && chat._asSince) || 0;
-    const log = ((chat && chat._asLog) || []).filter(x => !(x.kind === 'định kỳ' && x.res !== 'kẹt')).slice(-8).reverse();   // bỏ dòng "định kỳ → không kẹt" và "định kỳ → không có kết quả" (theo yêu cầu); chỉ giữ lần định kỳ TÌM RA kẹt
-    const rows = log.map(x => `${esc(tmf(x.t))} · ${esc(x.kind)}${x.model ? ' · ' + esc(x.model) : ''} → <b>${x.res === 'kẹt' ? 'CÓ kẹt' : x.res === 'ok' ? 'không kẹt' : 'không có kết quả'}</b>${x.why ? ' — ' + esc(x.why) : ''}`).join('<br>');
+    // bản 232: KHÔNG hiện lịch sử các lần kiểm tra ở đây (kẹt hay không) — khi có kẹt, nhắc đã hiện ngay trong đoạn chat (theo yêu cầu)
     // bản 232: chọn model cho kiểm tra chống kẹt RIÊNG đoạn chat này (mặc định theo Cài đặt → theo model đang dùng)
     const ps = settings.profiles || [], sp = ps.find(p => p.id === settings.stuckProfile), cur = stuckProfile(settings, chat);
     const srcTxt = { chat: 'chọn ở trang này', settings: 'theo Cài đặt', active: 'theo model đang dùng' }[cur.src];
     const pick = `<div class="insp-pick">Model kiểm tra: <select id="insp-stuckmodel"><option value="">Mặc định (${sp ? 'Cài đặt: ' + esc(profileName(sp)) : 'model đang dùng'})</option>${ps.map(p => `<option value="${esc(p.id)}"${chat && chat.stuckProfile === p.id ? ' selected' : ''}>${esc(profileName(p))}</option>`).join('')}</select><br>Đang dùng: <b>${cur.p ? esc(profileName(cur.p)) : 'chưa có model'}</b> (${srcTxt})</div>`;
-    return `<div class="aud"><div class="ao">${off ? 'Chống kẹt đang TẮT.' : `Chu kỳ kiểm tra: mỗi <b>${every}</b> lượt (đã lưu trong Cài đặt) · đã đếm <b>${since}</b> lượt, còn <b>${Math.max(0, every - since)}</b> lượt tới kỳ kiểm tra.`}${pick}${rows ? '<br>' + rows : ''}</div></div>`;
+    return `<div class="aud"><div class="ao">${off ? 'Chống kẹt đang TẮT.' : `Chu kỳ kiểm tra: mỗi <b>${every}</b> lượt (đã lưu trong Cài đặt) · đã đếm <b>${since}</b> lượt, còn <b>${Math.max(0, every - since)}</b> lượt tới kỳ kiểm tra.`}${pick}</div></div>`;
   };
   const compacts = D.events.filter(e => e.kind === 'compact');
   const offloads = D.events.filter(e => e.kind === 'offload');

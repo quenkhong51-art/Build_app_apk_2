@@ -1390,8 +1390,8 @@ with sync_playwright() as p:
     pg.evaluate("""chat._asLog=[{t:Date.now(), kind:'định kỳ', res:'ok', why:'ĐK-OK-XYZ'}, {t:Date.now(), kind:'định kỳ', res:'kẹt', why:'ĐK-KET-XYZ'},
         {t:Date.now(), kind:'nghi kẹt', res:'ok', why:'NGHI-OK-XYZ'}]; openInspect()""")
     it = pg.evaluate("document.querySelector('#inspect-body').textContent")
-    flags = [("Chu kỳ kiểm tra" in it) or ("Chống kẹt đang TẮT" in it), "ĐK-OK-XYZ" not in it, "ĐK-KET-XYZ" in it, "NGHI-OK-XYZ" in it]
-    check(all(flags), f"Chống kẹt: ẩn dòng định kỳ → không kẹt, vẫn hiện chu kỳ và lần có kẹt {flags}")
+    flags = [("Chu kỳ kiểm tra" in it) or ("Chống kẹt đang TẮT" in it), "ĐK-OK-XYZ" not in it, "ĐK-KET-XYZ" not in it, "NGHI-OK-XYZ" not in it]
+    check(all(flags), f"Chống kẹt: chỉ hiện dòng Chu kỳ kiểm tra, không hiện lịch sử các lần kiểm tra (kể cả có kẹt) {flags}")
     pg.evaluate("chat._asLog=[]")
     # chọn model cho kiểm tra chống kẹt: trang Kiểm tra (theo chat) > Cài đặt > model đang dùng
     r = pg.evaluate("""(() => { var ps = settings.profiles || [], act = activeProfile(settings), c = chat, out = {};
@@ -1412,7 +1412,7 @@ with sync_playwright() as p:
     # kiểm tra định kỳ với model "auto"/suy luận/miễn phí: câu trả lời rỗng, bọc ```json, chỉ có trong phần suy luận, lỗi 429
     r = pg.evaluate("""(async () => {
         const oO = window.streamOpenAI, oA = window.streamAnthropic; const out = {}; let mode = '', calls = 0;
-        const fake = async (cfg, sys) => { calls++; out.tok = cfg.maxTokens;
+        const fake = async (cfg, sys) => { calls++; out.tok = cfg.maxTokens === undefined ? null : cfg.maxTokens; out.wire = cfg.wire;
           if (mode === 'empty') return { blocks: [], stop: 'length', reasoning: 'Let me think about whether...' };
           if (mode === 'fence') return { blocks: [{ type: 'text', text: 'Sure!\\n```json\\n{"giai_thich":"đọc lại cùng file","ket_qua":true}\\n```' }], stop: 'stop' };
           if (mode === 'reason') return { blocks: [], stop: 'stop', reasoning: '... so "ket_qua": false since steps differ' };
@@ -1425,7 +1425,7 @@ with sync_playwright() as p:
           for (const m of ['empty', 'fence', 'reason', 'word', '429']) { mode = m; calls = 0; out[m] = Object.assign({ calls: 0 }, await run.stuckCheckLLM()); out[m].calls = calls; }
         } finally { window.streamOpenAI = oO; window.streamAnthropic = oA; }
         return out; })()""")
-    check(r["tok"] >= 1000, f"kiểm tra chống kẹt cho model đủ token để suy luận rồi trả lời ({r['tok']})")
+    check((r["tok"] is None) if r.get("wire") != "anthropic" else (r["tok"] or 0) >= 4096, f"kiểm tra chống kẹt không giới hạn token ({r.get('wire')}: {r['tok']})")
     check("hết token" in str(r["empty"].get("error", "")) and r["empty"]["calls"] == 2, f"câu trả lời rỗng: thử lại một lần, ghi đúng lý do {r['empty']}")
     check(r["fence"].get("stuck") is True and "đọc lại" in r["fence"].get("why", ""), f"đọc được JSON bọc trong ```json và chữ thừa {r['fence']}")
     check(r["reason"].get("stuck") is False, f"đọc được kết quả chỉ nằm trong phần suy luận {r['reason']}")

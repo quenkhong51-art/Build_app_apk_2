@@ -2720,8 +2720,9 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
     let last = '';
     for (const [k, sp] of [[0, sys], [1, sys2]]) {
       let r;
-      // 2000 token: model "auto"/suy luận (o1, R1, Gemini thinking…) tiêu hết 200 token cũ cho phần suy nghĩ → câu trả lời RỖNG
-      try { r = await fn(Object.assign({}, cfg, { maxTokens: 2000, stripImages: true }), sp, user, [], () => {}, {}); }
+      // KHÔNG giới hạn token: model "auto"/suy luận tiêu hết giới hạn cũ (200) cho phần suy nghĩ → câu trả lời RỖNG. Giao thức OpenAI: bỏ hẳn max_tokens (model dùng mặc định của nó).
+      // Riêng giao thức Anthropic BẮT BUỘC có max_tokens → dùng đúng số đã cài cho model đó.
+      try { r = await fn(Object.assign({}, cfg, { maxTokens: cfg.wire === 'anthropic' ? (cfg.maxTokens || 8192) : undefined, stripImages: true }), sp, user, [], () => {}, {}); }
       catch (e) {
         if (e && e.aborted) return { error: 'đã dừng' };
         last = 'lỗi mạng/API: ' + clip((e && e.message) || String(e), 160);
