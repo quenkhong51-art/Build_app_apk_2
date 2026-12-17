@@ -1489,6 +1489,16 @@ function apiCfg(settings) {
   return p ? profileCfg(p, settings) : { provider: 'none', wire: 'none', base: '', model: '', key: '', ctx: 0, maxTokens: +settings.maxTokens || 8192 };
 }
 
+/** Giới hạn độ dài trả lời cho các lời gọi model PHỤ (tóm tắt, giám sát, chống kẹt, thử kết nối):
+ *  giao thức OpenAI → KHÔNG gửi max_tokens (model dùng mặc định; model suy luận không bị hết token giữa chừng);
+ *  giao thức Anthropic BẮT BUỘC có max_tokens → dùng số đã cài cho model (mặc định 8192). */
+function freeCap(cfg) { return cfg && cfg.wire === 'anthropic' ? (+cfg.maxTokens || 8192) : undefined; }
+/** Lý do một lời gọi phụ không có chữ trả lời (để ghi vào Kiểm tra thay cho câu chung chung). */
+function emptyReason(r) {
+  const stop = r && r.stop, why = (stop === 'length' || stop === 'max_tokens') ? 'hết token khi đang suy luận' : 'model trả về rỗng';
+  return why + (stop ? ' (finish=' + stop + ')' : '') + (r && r.reasoning ? ' — chỉ có phần suy luận, không có câu trả lời' : '');
+}
+
 /** Đọc kết luận chống kẹt từ câu trả lời của model, CHỊU được: khối ```json, nháy đơn, True/False, chữ thừa,
  *  JSON bị cắt, hoặc trả lời bằng chữ (KET/OK, STUCK/NOT STUCK, "có lặp"/"không lặp"). loose=true: chỉ tìm khoá ket_qua (dùng cho phần suy luận). */
 function parseStuckVerdict(raw, loose) {
@@ -1918,6 +1928,8 @@ function systemPrompt(chat, settings) {
     settings.instructions ? (vi ? `Yêu cầu riêng của người dùng: ${settings.instructions}` : `User's custom instructions: ${settings.instructions}`) : '',
     chat && chat.notes ? `\n${vi ? 'GHI CHÚ CÔNG VIỆC (do bạn ghi bằng notes; giữ nguyên qua nén — cập nhật khi có điều mới, xoá dòng đã lỗi thời):' : 'WORKING NOTES (written by you with notes; kept across compaction — update when something changes, drop stale lines):'}\n${clip(chat.notes, 4000)}` : '',
     chat && chat.plan && chat.plan.steps ? `\n${vi ? 'KẾ HOẠCH ĐANG CÓ (chỉ là bối cảnh: nếu YÊU CẦU MỚI NHẤT của người dùng nói về việc khác thì làm/trả lời yêu cầu đó TRƯỚC; chỉ làm tiếp kế hoạch khi người dùng muốn vậy; đánh dấu xong bằng plan_step, bước đánh số từ 1):' : 'EXISTING PLAN (context only: if the user\'s LATEST REQUEST is about something else, handle THAT first; continue the plan only when the user wants it; mark steps with plan_step, index starts at 1):'}\n${chat.plan.steps.map((s, i) => `${s.done ? '[x]' : '[ ]'} ${i + 1}. ${s.text}${s.note ? ' — ' + s.note : ''}`).join('\n')}` : '',
+    // bản 232: kế hoạch TRƯỚC đã bị thay — vẫn cho model biết đã làm tới đâu (bước xong + ghi chú kết quả), để không làm lại hay quên kết quả cũ
+    chat && chat.prevPlan && chat.prevPlan.steps ? `\n${vi ? 'KẾ HOẠCH TRƯỚC (đã được thay bằng kế hoạch trên; chỉ để biết đã làm gì):' : 'PREVIOUS PLAN (replaced by the plan above; for reference only):'}${chat.prevPlan.title ? ' «' + clip(chat.prevPlan.title, 120) + '»' : ''}\n${chat.prevPlan.steps.slice(0, 20).map((s, i) => `${s.done ? '[x]' : '[ ]'} ${i + 1}. ${clip(s.text, 160)}${s.note ? ' — ' + clip(s.note, 160) : ''}`).join('\n')}` : '',
     chat && ((chat.messages || []).some(m => m.folded) || History.list(chat).length > 120) ? `\n${vi ? 'BỘ NHỚ: các tin cũ của chat này đã nén thành tóm tắt, nhưng mọi tin gốc vẫn được lưu (đánh số #1..). Cần một chi tiết chính xác mà tóm tắt thiếu (một lệnh, output, đường dẫn, IP, số, hay điều người dùng nói) thì gọi history_search rồi history_read — đừng đoán và đừng làm lại việc đã xong chỉ để tìm lại. history_search scope="all" tìm cả các đoạn chat cũ của người dùng. Mẹo tìm: 2–4 từ khoá ngắn, đặc trưng (tên file/lệnh/IP/số), không cần câu đầy đủ; role="user" để tìm điều người dùng đã dặn; errors_only=true để tìm lỗi cũ; output dài thì history_read kèm grep=<từ>.' : 'MEMORY: older messages of this chat were compacted into summaries, but every original message is still stored (numbered #1..). If you need an exact detail the summaries lack (a command, its output, a path, IP, number, or what the user said), call history_search then history_read — never guess and never redo finished work just to recover it. history_search scope="all" also searches the user\'s previous chats. Search tips: 2–4 short, distinctive keywords (file/command/IP/number), not a full sentence; role="user" to find what the user asked for; errors_only=true for past errors; for long output use history_read with grep=<word>.'}` : '',
     chat && chat._recall ? `\n${vi ? 'TIN CŨ LIÊN QUAN (tự nhớ lại từ lịch sử đã nén; history_read from=<#> để xem đủ):' : 'RELATED OLD MESSAGES (auto-recalled from compacted history; history_read from=<#> for full text):'}\n${chat._recall}` : '',
     settings.selfEdit ? (vi
@@ -2113,12 +2125,18 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
       const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
       // Nén KHÔNG được treo cả lượt: truyền tín hiệu dừng (nút Dừng) + hẹn giờ 60s + giới hạn độ dài bản tóm tắt.
       const ctl = {}; Object.defineProperty(ctl, 'stopped', { get: () => this.stopped });
-      const scfg = Object.assign({}, cfg, { maxTokens: Math.min(+cfg.maxTokens || 1024, 800) });
+      const scfg = Object.assign({}, cfg, { maxTokens: freeCap(cfg) });   // bản cũ giới hạn 800 token → model suy luận (auto/free) tiêu hết cho phần nghĩ → bản tóm tắt RỖNG
       const p = fn(scfg, sys, [{ role: 'user', content: [{ type: 'text', text: prompt }] }], [], () => {}, ctl);
       const mins = +(this.settings && this.settings.sumTimeout) > 0 ? +this.settings.sumTimeout : 10;   // thời gian chờ tóm tắt (phút), mặc định 10
       const timer = setTimeout(() => { try { ctl.cancel && ctl.cancel(); } catch (e) {} }, mins * 60000);
-      try { const res = await p; return textOf(res.blocks).trim(); } finally { clearTimeout(timer); }
-    } catch (e) { return ''; }
+      try { const res = await p; const t = textOf(res.blocks).trim(); if (!t) this._sumFail(emptyReason(res), cfg.model); return t; } finally { clearTimeout(timer); }
+    } catch (e) { if (!(e && e.aborted)) this._sumFail('lỗi mạng/API: ' + clip((e && e.message) || String(e), 160), cfg && cfg.model); return ''; }
+  }
+
+  /** Ghi lý do THẬT khi model tóm tắt không trả kết quả (app tự dùng bản trích thay thế). */
+  _sumFail(reason, model) {
+    this._lastSumErr = reason;
+    if (this.h.onDebug) this.h.onDebug('compact', '⚠ Model tóm tắt không có kết quả', 'Lý do: ' + reason + ' — dùng bản trích tự động thay thế', 'Model tóm tắt: ' + (model || '?'));
   }
 
   /** TỰ trích THÔNG TIN từ các tin bị nén (không nhờ model): mỗi lệnh/thao tác + kết quả ngắn. Luôn giữ được dù model tóm tắt yếu. */
@@ -2398,12 +2416,12 @@ ${prevSummary ? `\n=== BẢN TÓM TẮT TRƯỚC ĐÓ ===\n${prevSummary}\n` : '
 ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVERSATION ===\n${convo}`;
       const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
       const ctl = {}; Object.defineProperty(ctl, 'stopped', { get: () => this.stopped });
-      const scfg = Object.assign({}, cfg, { maxTokens: Math.min(+cfg.maxTokens || 4096, 3000), stripImages: true });
+      const scfg = Object.assign({}, cfg, { maxTokens: freeCap(cfg), stripImages: true });   // bản cũ giới hạn 3000 token
       const p = fn(scfg, sys, [{ role: 'user', content: [{ type: 'text', text: prompt }] }], [], () => {}, ctl);
       const mins = +(this.settings && this.settings.sumTimeout) > 0 ? +this.settings.sumTimeout : 10;
       const timer = setTimeout(() => { try { ctl.cancel && ctl.cancel(); } catch (e) {} }, mins * 60000);
-      try { const res = await p; return textOf(res.blocks).trim(); } finally { clearTimeout(timer); }
-    } catch (e) { return ''; }
+      try { const res = await p; const t = textOf(res.blocks).trim(); if (!t) this._sumFail(emptyReason(res), cfg.model); return t; } finally { clearTimeout(timer); }
+    } catch (e) { if (!(e && e.aborted)) this._sumFail('lỗi mạng/API: ' + clip((e && e.message) || String(e), 160), cfg && cfg.model); return ''; }
   }
 
   /** Ghi MỘT sự kiện nén vào Kiểm tra — chỉ phần vừa nén ở bước này (không liệt kê lại các bản tóm tắt cũ). */
@@ -2680,8 +2698,11 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       : 'You are supervising an AI agent. Look ONLY at the recent actions and judge BRIEFLY: is each step moving the task FORWARD (gaining something new, getting closer to a result), or going in CIRCLES — repeating the same thing without new progress? Note: reading/looking up/analyzing to gather NEW information still counts as progress; only count it as circling when it repeats what is already known or tried. If circling, name exactly what it is AVOIDING. Answer in 1–2 English sentences, starting with the word TIEN (progressing) or QUAY (circling).';
     const cfg = stuckCfg(this.settings, this.chat); this._stuckModel = cfg.model;   // model chọn riêng cho chống kẹt
     const fn = cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI;
-    const r = await fn(Object.assign({}, cfg, { maxTokens: 140, stripImages: true }), sys, [{ role: 'user', content: [{ type: 'text', text: (vi ? 'Các bước gần đây:\n' : 'Recent steps:\n') + lines.join('\n') }] }], [], () => {}, {});
-    return (r.blocks || []).filter(b => b.type === 'text').map(b => b.text).join(' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+    const r = await fn(Object.assign({}, cfg, { maxTokens: freeCap(cfg), stripImages: true }),   // bản cũ 140 token → model suy luận trả về rỗng
+       sys, [{ role: 'user', content: [{ type: 'text', text: (vi ? 'Các bước gần đây:\n' : 'Recent steps:\n') + lines.join('\n') }] }], [], () => {}, {});
+    let out = (r.blocks || []).filter(b => b.type === 'text').map(b => b.text).join(' ').replace(/\s+/g, ' ').trim();
+    if (!out && r.reasoning) { const ms = String(r.reasoning).match(/(QUAY\s*:[^\n]{0,200}|TIEN)/g); if (ms) out = ms[ms.length - 1]; }   // model suy luận chỉ để kết luận trong phần nghĩ
+    return out.slice(0, 300);
   }
 
   /** Tóm tắt các bước gần đây (dùng chung cho critic & self-check). */
@@ -2722,7 +2743,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       let r;
       // KHÔNG giới hạn token: model "auto"/suy luận tiêu hết giới hạn cũ (200) cho phần suy nghĩ → câu trả lời RỖNG. Giao thức OpenAI: bỏ hẳn max_tokens (model dùng mặc định của nó).
       // Riêng giao thức Anthropic BẮT BUỘC có max_tokens → dùng đúng số đã cài cho model đó.
-      try { r = await fn(Object.assign({}, cfg, { maxTokens: cfg.wire === 'anthropic' ? (cfg.maxTokens || 8192) : undefined, stripImages: true }), sp, user, [], () => {}, {}); }
+      try { r = await fn(Object.assign({}, cfg, { maxTokens: freeCap(cfg), stripImages: true }), sp, user, [], () => {}, {}); }
       catch (e) {
         if (e && e.aborted) return { error: 'đã dừng' };
         last = 'lỗi mạng/API: ' + clip((e && e.message) || String(e), 160);
@@ -3277,6 +3298,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
         if (tool.name === 'plan_write') {
           const steps = (Array.isArray(input.steps) ? input.steps : []).map(x => ({ text: String(x).slice(0, 300), done: false }));
           if (!steps.length) return { text: 'Cần ít nhất một bước.', isError: true };
+          if (chat.plan && chat.plan.steps && chat.plan.steps.length) chat.prevPlan = chat.plan;   // giữ kế hoạch cũ để model vẫn biết đã làm gì (không xoá gì khác)
           chat.plan = { title: String(input.title || '').slice(0, 200), steps, t: Date.now() }; if (this.h.onChange) this.h.onChange();
           return { text: `Đã lập kế hoạch ${steps.length} bước. Làm lần lượt và plan_step để cập nhật.` };
         }

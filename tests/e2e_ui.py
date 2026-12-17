@@ -465,6 +465,24 @@ with sync_playwright() as p:
         await run.runTool({id:'x', name:'plan_step', input:{index:3, done:true}});
         return c.plan.steps.map(s => s.done); })()""")
     check(r == [True, True, True, False], "đánh dấu bước 3 xong → bước 1,2 tự xong, bước 4 vẫn chưa")
+    # lập KẾ HOẠCH MỚI không xoá gì: ghi chú, kết quả lớn đã lưu ra file, tin nhắn cũ vẫn gửi đủ cho model; kế hoạch cũ vẫn được nhắc
+    r = pg.evaluate("""(async () => { var c = newChat(); var out = {};
+        c.notes = 'GHI-CHU-GIU-NGUYEN';
+        c.messages.push({role:'user', content:[{type:'text', text:'TIN-DAU-TIEN-XYZ'}]});
+        c.messages.push({role:'assistant', content:[{type:'tool_use', id:'o1', name:'bash', input:{command:'cat big'}}]});
+        c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'o1', content:'dau...\\n[Kết quả dài 90000 ký tự đã được lưu ra file: /root/.octopus/artifacts/bash-abc.txt]'}]});
+        c.plan = {title:'KH-CU', steps:[{text:'buoc-cu-1', done:true, note:'KET-QUA-CU'},{text:'buoc-cu-2', done:false}]};
+        var n0 = c.messages.length;
+        var run = new AgentRun(c, settings, {confirm: async () => true}); run.instant = (call, f) => f();
+        await run.runTool({id:'p2', name:'plan_write', input:{title:'KH-MOI', steps:['buoc-moi-1','buoc-moi-2']}});
+        out.plan = c.plan.title; out.notes = c.notes; out.kept = c.messages.length >= n0;
+        var ctx = JSON.stringify(buildContext(c.messages, Infinity, {keep:100}));
+        out.first = ctx.includes('TIN-DAU-TIEN-XYZ'); out.file = ctx.includes('/root/.octopus/artifacts/bash-abc.txt');
+        var sp = systemPrompt(c, settings); out.prev = sp.includes('KH-CU') && sp.includes('KET-QUA-CU') && sp.includes('KH-MOI');
+        return out; })()""")
+    check(r["plan"] == "KH-MOI" and r["notes"] == "GHI-CHU-GIU-NGUYEN" and r["kept"], f"lập kế hoạch mới: chỉ thay kế hoạch, ghi chú và tin nhắn giữ nguyên {r}")
+    check(r["first"] and r["file"], "sau kế hoạch mới, model vẫn nhận các tin trước đó và đường dẫn file kết quả lớn đã lưu")
+    check(r["prev"], "kế hoạch cũ (bước đã xong + kết quả) vẫn được nhắc cho model sau khi thay")
     check(pg.locator(".plan .pstep").count() == 3 and pg.locator(".plan .pstep.done").count() == 1 and "1/3" in pg.locator(".plan .pc").inner_text(), "kế hoạch hiện thành checklist có tiến độ")
     check(pg.evaluate("getComputedStyle(document.querySelector('.plan')).position") == "sticky", "kế hoạch được ghim lên đầu (sticky) — cuộn vẫn thấy")
     pg.evaluate("document.querySelector('.plan .ph[data-box]').click()")
@@ -1809,12 +1827,12 @@ with sync_playwright() as p:
       const n1 = '🔔 [Thông báo tự động] Lệnh chạy nền #bgx1 «build_x» bị lỗi (exit 135) sau 7 giây.\\n20 dòng cuối của đầu ra:\\nDONG-CUOI-XYZ\\nEXIT:1\\n(Log đầy đủ: /root/.octo-bg/bgx1.log). Hãy xử lý tiếp theo kết quả này.';
       const n2 = '⏰ Việc hẹn giờ «sao lưu» (mỗi ngày 8:00):\\nSao lưu thư mục work';
       c.messages.push({role:'user', auto:true, ts: 111, content:[{type:'text', text: n1 + '\\n\\n' + n2}]}); render();
-      const rows = [...document.querySelectorAll('#thread .autonote')];
+      const rows = [...document.querySelectorAll('#thread .autonote[data-tid^="auto-111-"]')];
       out.n = rows.length; out.lab = rows.map(x => x.querySelector('.trh').textContent);
       out.bubble = [...document.querySelectorAll('#thread .u .b')].some(b => b.textContent.includes('Thông báo tự động'));
       out.err = !!(rows[0] && rows[0].querySelector('.errc')); out.ok = !!(rows[1] && rows[1].querySelector('.okc'));
       rows[0].querySelector('.trh').click();
-      const r0 = document.querySelector('#thread .autonote'); out.body = r0 ? r0.querySelector('.trb').textContent : '';
+      const r0 = document.querySelector('#thread .autonote[data-tid="auto-111-0"]'); out.body = r0 ? r0.querySelector('.trb').textContent : '';
       out.agent = c.messages[c.messages.length - 1].content[0].text.includes('Hãy xử lý tiếp');
       c.messages.pop(); render(); return out; }""")
     check(r["n"] == 2 and not r["bubble"], f"thông báo tự động hiện thành dòng gọn như lệnh, không còn bong bóng ({r['n']}, {r['bubble']})")

@@ -815,7 +815,7 @@ function rebuildPlan(messages) {
       const inp = b.input || {};
       if (b.name === 'plan_write') {
         const steps = (Array.isArray(inp.steps) ? inp.steps : []).map(x => ({ text: String(x).slice(0, 300), done: false }));
-        if (steps.length) plan = { title: String(inp.title || '').slice(0, 200), steps, t: Date.now() };
+        if (steps.length) plan = { title: String(inp.title || '').slice(0, 200), steps, t: Date.now(), _prev: plan ? Object.assign({}, plan, { _prev: undefined }) : null };
       } else if (b.name === 'plan_step' && plan && plan.steps) {
         let i = Math.floor(+inp.index) - 1; if (i < 0) i = 0;
         if (plan.steps[i]) { const done = inp.done !== false; plan.steps[i].done = done; if (done) for (let j = 0; j < i; j++) plan.steps[j].done = true; }
@@ -853,7 +853,7 @@ function rebuildNotes(messages) {
 function cleanTruncated(chat) {
   chat.messages = (chat.messages || []).filter(m => !m.summary);
   chat.messages.forEach(m => { if (m.folded) m.folded = false; delete m.ccCleared; delete m.ccClip; });
-  const p = rebuildPlan(chat.messages); if (p) chat.plan = p; else delete chat.plan;
+  const p = rebuildPlan(chat.messages); if (p) { if (p._prev) chat.prevPlan = p._prev; else delete chat.prevPlan; delete p._prev; chat.plan = p; } else { delete chat.plan; delete chat.prevPlan; }
   const nt = rebuildNotes(chat.messages); if (nt) chat.notes = nt; else delete chat.notes;
   const ids = new Set();
   chat.messages.forEach(m => (m.content || []).forEach(b => { if (b.type === 'tool_use') ids.add(b.id); if (b.type === 'tool_result') ids.add(b.tool_use_id); }));
@@ -1660,8 +1660,9 @@ function editProfile(id) {
     const c = profileCfg(formProfile(), settings); out('Đang kiểm tra…');
     try {
       const msgs = [{ role: 'user', content: [{ type: 'text', text: 'Trả lời đúng một từ: OK' }] }];
-      const r = await (c.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(Object.assign({}, c, { maxTokens: 20 }), 'Test', msgs, [], () => {}, {});
-      out('✓ Kết nối được — mô hình trả lời: ' + r.blocks.filter(b => b.type === 'text').map(b => b.text).join(' ').slice(0, 80));
+      const r = await (c.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(Object.assign({}, c, { maxTokens: freeCap(c) }), 'Test', msgs, [], () => {}, {});   // bản cũ 20 token → model suy luận trả về rỗng
+      const said = r.blocks.filter(b => b.type === 'text').map(b => b.text).join(' ').trim();
+      out('✓ Kết nối được — mô hình trả lời: ' + (said ? said.slice(0, 80) : '(' + emptyReason(r) + ')'));
     } catch (e) { out('✕ ' + e.message.slice(0, 400)); }
   };
   f('pf-save').onclick = () => {
