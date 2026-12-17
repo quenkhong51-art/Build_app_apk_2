@@ -386,7 +386,7 @@ function knownTool(n) {
 }
 function toolRow(b, st, mi) {
   const h = toolHead(b.name, b.input), v = chat.views[b.id];
-  const unk = !!(v && v.isError && !st.running && !knownTool(b.name));   // model gọi tên công cụ không có (vd ghép nhầm "plan_stepbash") → hiện đỏ
+  const unk = !st.running && !st.partial && !st.waiting && (!v || v.isError) && !knownTool(b.name);   // model gọi tên công cụ không có (vd ghép nhầm "plan_stepbash") → hiện đỏ
   let status = '';
   if (st.running) status = '<div class="spin"></div>';
   else if (st.waiting) status = '<span class="errc">?</span>';
