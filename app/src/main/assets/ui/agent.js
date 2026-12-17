@@ -1500,18 +1500,23 @@ function dailyQuotaError(e) {
   const t = String(e.raw || '') + ' ' + String(e.message || '');
   if (/insufficient_quota/i.test(t)) return true;                                                       // OpenAI: hết tiền / hết hạn mức
   if (/per[ _-]?day|perday|requestsperday|daily|quota.{0,40}\bday\b|lượt.{0,20}ngày/i.test(t)) return true;   // Gemini QuotaFailure ghi rõ theo NGÀY
-  if (/per[ _-]?minute|perminute|per[ _-]?second|persecond|requests per min|tokens per min|\b[RT]PM\b/i.test(t)) return false;   // ghi rõ theo phút/giây → chỉ tạm nghỉ
-  return /exceeded your current quota|check your plan and billing|quota exceeded|exceeded.{0,20}quota|RESOURCE_EXHAUSTED|out of credits|insufficient (credits|balance)/i.test(t);   // hết hạn mức mà không ghi theo phút → tắt hẳn
+  return false;   // còn lại (kể cả "exceeded your current quota" không ghi rõ theo ngày) → chỉ tạm nghỉ rồi thử lại
+}
+/** quotaId / quotaMetric trong lỗi (Gemini QuotaFailure) để ghi vào nhật ký Kiểm tra. */
+function quotaIdOf(e) {
+  const r = String((e && e.raw) || ''), ids = [];
+  r.replace(/"(quotaId|quotaMetric)"\s*:\s*"([^"]+)"/g, (m, k, v) => { ids.push(k + ': ' + v); return m; });
+  return ids.join(', ');
 }
 /** Lý do ngắn, dễ đọc cho dòng API trong nhóm (lỗi gốc vẫn giữ trong nhật ký Kiểm tra). */
 function apiShortWhy(e) {
   const s = e && e.status, m = String((e && e.message) || '');
-  if (dailyQuotaError(e)) return 'hết hạn mức (quota)';
+  if (dailyQuotaError(e)) return 'hết hạn mức ngày';
   if (s === 401 || /api[ _-]?key (is )?(not valid|invalid)|invalid[ _-]api[ _-]?key|incorrect api key/i.test(m)) return 'API key sai hoặc hết hiệu lực';
   if (s === 403) return 'không có quyền dùng model này';
   if (s === 404 || /no such model|model .{0,60}(not found|does not exist)/i.test(m)) return 'không tìm thấy model';
   if (s === 400) return 'máy chủ từ chối yêu cầu';
-  if (s === 429) return 'vượt giới hạn theo phút';
+  if (s === 429) return /quota/i.test(String((e && e.raw) || '') + m) ? 'vượt hạn mức theo phút' : 'vượt giới hạn theo phút';
   if (s === 503 || /overloaded|high demand|quá tải/i.test(m)) return 'máy chủ quá tải';
   if (s >= 500) return 'lỗi máy chủ';
   if (!s || /network|timeout|timed out|fetch/i.test(m)) return 'lỗi mạng';
@@ -1615,6 +1620,8 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
         if (contextOverflow(e) || imageUnsupported(e)) throw e;   // lỗi do nội dung → để vòng chính nén / bỏ ảnh rồi gửi lại
         last = e;
         const why = clip(String((e && e.message) || e), 200);
+        const qid = e && e.status === 429 ? quotaIdOf(e) : '';
+        const whyLog = e && e.status === 429 ? why + ' · ' + (qid || 'không có quotaId') : why;   // ghi quotaId gốc để kiểm tra trên máy
         g.fails[p.id] = att;
         if (att < GROUP_MAX_FAILS) {
           hook('api', `↻ ${name} lỗi — thử lại 1 lần (nhóm «${g.name}»)`, why);
@@ -1627,12 +1634,12 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
         if (daily || hardApiError(e)) {
           g.disabled[p.id] = { reason: why, short: apiShortWhy(e), status: e && e.status, t: Date.now(), hard: true, daily };
           delete g.cool[p.id];
-          hook('api', daily ? `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì hết hạn mức — chuyển sang API kế` : `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì lỗi cần bạn sửa (key, tên model…) — chuyển sang API kế`, why);
+          hook('api', daily ? `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì hết hạn mức ngày — chuyển sang API kế` : `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì lỗi cần bạn sửa (key, tên model…) — chuyển sang API kế`, whyLog);
           try { API_HOOK.onDisable && API_HOOK.onDisable(name, g.name, why); } catch (x) {}
         } else {
           const coolMs = Math.max(groupCoolSec(g) * 1000, retryAfterMs(e));   // lấy thời gian dài hơn giữa cài đặt và máy chủ yêu cầu
           g.cool[p.id] = { until: Date.now() + coolMs, reason: why, short: apiShortWhy(e), status: e && e.status, t: Date.now() };
-          hook('api', `⏸ ${name} tạm nghỉ ${Math.round(coolMs / 1000)} giây vì lỗi tạm — chuyển sang API kế (nhóm «${g.name}»)`, why);
+          hook('api', `⏸ ${name} tạm nghỉ ${Math.round(coolMs / 1000)} giây vì lỗi tạm — chuyển sang API kế (nhóm «${g.name}»)`, whyLog);
         }
         if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
       }

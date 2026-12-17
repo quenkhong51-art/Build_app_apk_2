@@ -884,3 +884,19 @@
 893|⛔ {} DESACTIVADA en el grupo «{}» por cuota agotada — pasando a la siguiente API
 894|Cada llamada usa la siguiente API por turnos. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa y luego vuelve; la cuota agotada, una clave o un modelo incorrectos la desactivan.
 895|Siempre usa la API 1. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa y luego vuelve; la cuota agotada, una clave o un modelo incorrectos la desactivan. Mientras tanto se usa la siguiente API.
+896|cuota diaria agotada
+897|cuota por minuto superada
+882|la clave API es incorrecta o caducó
+883|sin permiso para usar este modelo
+884|modelo no encontrado
+885|el servidor rechazó la solicitud
+886|límite por minuto alcanzado
+887|servidor sobrecargado
+888|error del servidor
+889|error de red
+898|Desactivada: cuota diaria agotada
+891|Desactivada: error que debes corregir: {}
+892|En pausa, se reactiva a las {}
+899|⛔ {} DESACTIVADA en el grupo «{}» por cuota agotada — pasando a la siguiente API
+900|Cada llamada usa la siguiente API por turnos. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa y luego vuelve; la cuota diaria agotada, una clave o un modelo incorrectos la desactivan.
+901|Siempre usa la API 1. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa y luego vuelve; la cuota diaria agotada, una clave o un modelo incorrectos la desactivan. Mientras tanto se usa la siguiente API.

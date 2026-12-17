@@ -481,7 +481,9 @@ with sync_playwright() as p:
       // "exceeded your current quota" không ghi theo phút (Gemini) và insufficient_quota (OpenAI) → tắt hẳn, lý do ngắn
       const gb = upsertGroup({id:'gB', name:'Hạn mức', mode:'failover', members:['gpQ','gpO','gpA']});
       const b1 = (await call('gB'))[0];
-      const bill = {by: b1, q: !!(gb.disabled.gpQ||{}).daily, o: !!(gb.disabled.gpO||{}).daily, cool: Object.keys(gb.cool||{}), short: (gb.disabled.gpQ||{}).short, raw: /aistudio|ai\.google\.dev/.test((gb.disabled.gpQ||{}).reason||'')};
+      const evs = (inspOf(chat).events||[]).filter(e => e.kind === 'api');
+      const bill = {by: b1, q: !!gb.disabled.gpQ, o: !!(gb.disabled.gpO||{}).daily, cool: Object.keys(gb.cool||{}), short: (gb.cool.gpQ||{}).short, raw: /ai\.google\.dev/.test((gb.cool.gpQ||{}).reason||''),
+        qlog: evs.some(e => /quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier/.test(e.detail || '')), nolog: evs.some(e => /không có quotaId/.test(e.detail || ''))};
       const coolSec = {down: Math.round((g1.cool.gpD.until - g1.cool.gpD.t)/1000), minute: Math.round((gq.cool.gpM.until - gq.cool.gpM.t)/1000)};
       // mọi API đang nghỉ → chờ API sớm nhất rồi gọi tiếp, không báo lỗi
       const gw = upsertGroup({id:'gWt', name:'Chờ', mode:'failover', members:['gpA']});
@@ -497,7 +499,7 @@ with sync_playwright() as p:
     check(grp["st1"]["disabled"] == [] and grp["st1"]["cool"] == ["gpD"], "lỗi tạm (503 quá tải): thử lại 1 lần vẫn lỗi → API tạm nghỉ, KHÔNG tắt hẳn")
     check(grp["h1"] == "A" and grp["hard"]["disabled"] == ["gpK"] and grp["hard"]["hardFlag"] and not grp["hard"]["cool"], "lỗi sai key (401): tắt hẳn API, dùng API kế")
     check(grp["quota"] == {"by": "A", "daily": True, "minuteCool": True, "minuteOff": False}, "hết lượt trong ngày (Gemini PerDay) → tắt hẳn; giới hạn theo phút → chỉ tạm nghỉ: " + str(grp["quota"]))
-    check(grp["bill"] == {"by": "A", "q": True, "o": True, "cool": [], "short": "hết hạn mức (quota)", "raw": True}, "hết hạn mức (Gemini không ghi theo phút, OpenAI insufficient_quota) → tắt hẳn, lý do ngắn, lỗi gốc vẫn giữ: " + str(grp["bill"]))
+    check(grp["bill"] == {"by": "A", "q": False, "o": True, "cool": ["gpQ"], "short": "vượt hạn mức theo phút", "raw": True, "qlog": True, "nolog": True}, "\"exceeded your current quota\" không ghi theo ngày → chỉ tạm nghỉ; OpenAI insufficient_quota → tắt; quotaId gốc ghi vào Kiểm tra: " + str(grp["bill"]))
     check(grp["coolSec"] == {"down": 30, "minute": 90}, "tạm nghỉ mặc định 30 giây; máy chủ bảo chờ lâu hơn (retryDelay 90s) thì chờ theo máy chủ: " + str(grp["coolSec"]))
     check(grp["wait"]["by"] == "A" and grp["wait"]["ms"] >= 1000 and "đang tạm nghỉ" in grp["wait"]["msg"] and grp["wait"]["cleared"], f"mọi API đang nghỉ → chờ API sớm nhất ({grp['wait']['ms']} ms) rồi gọi tiếp, có dòng chờ trong chat")
     ndown = sum(1 for (pp, b, h) in REQS if "/down/" in pp) - ndown0

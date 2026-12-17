@@ -187,7 +187,7 @@ function gmShort(o) {
   const r = String(o.reason || ''), st = +((r.match(/HTTP (\d{3})/) || [])[1] || o.status || 0);
   return apiShortWhy({ status: st, message: r, raw: r });
 }
-function gmOffWhy(o) { return o.manual ? 'Bạn đã tắt API này' : o.daily ? 'Tắt vì hết hạn mức (quota)' : `Tắt vì lỗi cần bạn sửa: ${gmShort(o)}`; }
+function gmOffWhy(o) { return o.manual ? 'Bạn đã tắt API này' : o.daily ? 'Tắt vì hết hạn mức ngày' : `Tắt vì lỗi cần bạn sửa: ${gmShort(o)}`; }
 const hhmm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 function gmRowHTML(g, p, i) {
   const o = (g.disabled || {})[p.id], c = !o && groupCool(g, p.id);
@@ -224,7 +224,7 @@ function editGroup(id) {
   const ps = profiles(), off = (old && old.disabled) || {};
   let pick = ((old && old.members) || []).filter(x => ps.some(p => p.id === x));
   let mode = (old && old.mode) || 'failover';
-  const hint = () => mode === 'roundrobin' ? 'Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức (quota), sai key hay sai model thì tắt hẳn.' : 'Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức (quota), sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế.';
+  const hint = () => mode === 'roundrobin' ? 'Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn.' : 'Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế.';
   const rowHTML = p => {
     const k = pick.indexOf(p.id), on = k >= 0, dead = on && off[p.id];
     return `<div class="gfr${on ? ' on' : ''}${dead ? ' dead' : ''}" data-gp="${esc(p.id)}">
