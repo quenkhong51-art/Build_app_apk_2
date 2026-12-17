@@ -1497,7 +1497,25 @@ function groupMembers(settings, g) { return groupEnabled(settings, g).filter(p =
 /** Hết lượt gọi TRONG NGÀY (khác giới hạn theo phút): Gemini ghi quotaId/metric có "PerDay", máy chủ khác ghi "daily" / "per day". */
 function dailyQuotaError(e) {
   if (!e || !(e.status === 429 || e.status === 403 || e.status === 402)) return false;
-  return /per[ _-]?day|perday|requestsperday|daily|quota.{0,40}\bday\b|lượt.{0,20}ngày/i.test(String(e.raw || '') + ' ' + String(e.message || ''));
+  const t = String(e.raw || '') + ' ' + String(e.message || '');
+  if (/insufficient_quota/i.test(t)) return true;                                                       // OpenAI: hết tiền / hết hạn mức
+  if (/per[ _-]?day|perday|requestsperday|daily|quota.{0,40}\bday\b|lượt.{0,20}ngày/i.test(t)) return true;   // Gemini QuotaFailure ghi rõ theo NGÀY
+  if (/per[ _-]?minute|perminute|per[ _-]?second|persecond|requests per min|tokens per min|\b[RT]PM\b/i.test(t)) return false;   // ghi rõ theo phút/giây → chỉ tạm nghỉ
+  return /exceeded your current quota|check your plan and billing|quota exceeded|exceeded.{0,20}quota|RESOURCE_EXHAUSTED|out of credits|insufficient (credits|balance)/i.test(t);   // hết hạn mức mà không ghi theo phút → tắt hẳn
+}
+/** Lý do ngắn, dễ đọc cho dòng API trong nhóm (lỗi gốc vẫn giữ trong nhật ký Kiểm tra). */
+function apiShortWhy(e) {
+  const s = e && e.status, m = String((e && e.message) || '');
+  if (dailyQuotaError(e)) return 'hết hạn mức (quota)';
+  if (s === 401 || /api[ _-]?key (is )?(not valid|invalid)|invalid[ _-]api[ _-]?key|incorrect api key/i.test(m)) return 'API key sai hoặc hết hiệu lực';
+  if (s === 403) return 'không có quyền dùng model này';
+  if (s === 404 || /no such model|model .{0,60}(not found|does not exist)/i.test(m)) return 'không tìm thấy model';
+  if (s === 400) return 'máy chủ từ chối yêu cầu';
+  if (s === 429) return 'vượt giới hạn theo phút';
+  if (s === 503 || /overloaded|high demand|quá tải/i.test(m)) return 'máy chủ quá tải';
+  if (s >= 500) return 'lỗi máy chủ';
+  if (!s || /network|timeout|timed out|fetch/i.test(m)) return 'lỗi mạng';
+  return 'lỗi ' + s;
 }
 /** Lỗi cần người dùng sửa (sai key, không có quyền, sai tên model, yêu cầu sai) → tắt hẳn. Còn lại là lỗi tạm. */
 function hardApiError(e) {
@@ -1607,13 +1625,13 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
         g.fails[p.id] = 0;
         const daily = dailyQuotaError(e);
         if (daily || hardApiError(e)) {
-          g.disabled[p.id] = { reason: why, t: Date.now(), hard: true, daily };
+          g.disabled[p.id] = { reason: why, short: apiShortWhy(e), status: e && e.status, t: Date.now(), hard: true, daily };
           delete g.cool[p.id];
-          hook('api', daily ? `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì hết lượt trong ngày — chuyển sang API kế` : `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì lỗi cần bạn sửa (key, tên model…) — chuyển sang API kế`, why);
+          hook('api', daily ? `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì hết hạn mức — chuyển sang API kế` : `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì lỗi cần bạn sửa (key, tên model…) — chuyển sang API kế`, why);
           try { API_HOOK.onDisable && API_HOOK.onDisable(name, g.name, why); } catch (x) {}
         } else {
           const coolMs = Math.max(groupCoolSec(g) * 1000, retryAfterMs(e));   // lấy thời gian dài hơn giữa cài đặt và máy chủ yêu cầu
-          g.cool[p.id] = { until: Date.now() + coolMs, reason: why, t: Date.now() };
+          g.cool[p.id] = { until: Date.now() + coolMs, reason: why, short: apiShortWhy(e), status: e && e.status, t: Date.now() };
           hook('api', `⏸ ${name} tạm nghỉ ${Math.round(coolMs / 1000)} giây vì lỗi tạm — chuyển sang API kế (nhóm «${g.name}»)`, why);
         }
         if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}

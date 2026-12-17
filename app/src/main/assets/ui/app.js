@@ -181,12 +181,19 @@ function groupCurIdx(g) {
   const k = mem.findIndex(ok); return k + 1;
 }
 /** Một API trong nhóm: số thứ tự, tên, trạng thái, công tắc bật/tắt nhanh. */
-function gmOffWhy(o) { return o.manual ? 'Bạn đã tắt API này' : o.daily ? `Tắt vì hết lượt trong ngày: ${String(o.reason || '').slice(0, 160)}` : `Tắt vì lỗi cần bạn sửa (key, tên model…): ${String(o.reason || '').slice(0, 160)}`; }
+/** Lý do ngắn cho bản ghi cũ (chưa có .short): đoán từ chữ lỗi gốc. */
+function gmShort(o) {
+  if (o.short) return o.short;
+  const r = String(o.reason || ''), st = +((r.match(/HTTP (\d{3})/) || [])[1] || o.status || 0);
+  return apiShortWhy({ status: st, message: r, raw: r });
+}
+function gmOffWhy(o) { return o.manual ? 'Bạn đã tắt API này' : o.daily ? 'Tắt vì hết hạn mức (quota)' : `Tắt vì lỗi cần bạn sửa: ${gmShort(o)}`; }
 const hhmm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 function gmRowHTML(g, p, i) {
   const o = (g.disabled || {})[p.id], c = !o && groupCool(g, p.id);
-  const sub = o ? esc(gmOffWhy(o)) : c ? esc(`Tạm nghỉ, tự bật lại lúc ${hhmm(c.until)} · ${String(c.reason || '').slice(0, 140)}`) : pSub(p);
-  return `<div class="gm${o ? ' off' : c ? ' cool' : ''}${!o && !c && groupCurIdx(g) === i + 1 ? ' cur' : ''}"><span class="gm-n">${i + 1}</span><span class="gm-t"><b>${esc(profileName(p))}</b><small>${sub}</small></span><span class="sw${o ? '' : ' on'}" role="switch" aria-checked="${o ? 'false' : 'true'}" data-gtog="${esc(g.id)}|${esc(p.id)}"></span></div>`;
+  const sub = o ? esc(gmOffWhy(o)) : c ? `<span>Tạm nghỉ, tự bật lại lúc ${hhmm(c.until)}</span> · <span>${esc(gmShort(c))}</span>` : pSub(p);
+  const raw = (o && !o.manual && o.reason) || (c && c.reason) || '';
+  return `<div class="gm${o ? ' off' : c ? ' cool' : ''}${!o && !c && groupCurIdx(g) === i + 1 ? ' cur' : ''}"><span class="gm-n">${i + 1}</span><span class="gm-t"${raw ? ` title="${esc(raw)}"` : ''}><b>${esc(profileName(p))}</b><small>${sub}</small></span><span class="sw${o ? '' : ' on'}" role="switch" aria-checked="${o ? 'false' : 'true'}" data-gtog="${esc(g.id)}|${esc(p.id)}"></span></div>`;
 }
 /** Bật / tắt nhanh một API trong nhóm (tắt tay → không tự bật lại). Trả về trạng thái mới (true = bật). */
 function toggleGroupMember(gid, pid) {
@@ -217,7 +224,7 @@ function editGroup(id) {
   const ps = profiles(), off = (old && old.disabled) || {};
   let pick = ((old && old.members) || []).filter(x => ps.some(p => p.id === x));
   let mode = (old && old.mode) || 'failover';
-  const hint = () => mode === 'roundrobin' ? 'Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết lượt trong ngày, sai key hay sai model thì tắt hẳn.' : 'Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết lượt trong ngày, sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế.';
+  const hint = () => mode === 'roundrobin' ? 'Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức (quota), sai key hay sai model thì tắt hẳn.' : 'Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức (quota), sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế.';
   const rowHTML = p => {
     const k = pick.indexOf(p.id), on = k >= 0, dead = on && off[p.id];
     return `<div class="gfr${on ? ' on' : ''}${dead ? ' dead' : ''}" data-gp="${esc(p.id)}">

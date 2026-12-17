@@ -879,5 +879,20 @@
 "Chọn mô hình",
 "Chống kẹt",
 "nhắc model đổi hướng",
-"Tin tự động"
+"Tin tự động",
+"hết hạn mức (quota)",
+"API key sai hoặc hết hiệu lực",
+"không có quyền dùng model này",
+"không tìm thấy model",
+"máy chủ từ chối yêu cầu",
+"vượt giới hạn theo phút",
+"máy chủ quá tải",
+"lỗi máy chủ",
+"lỗi mạng",
+"Tắt vì hết hạn mức (quota)",
+"Tắt vì lỗi cần bạn sửa: {}",
+"Tạm nghỉ, tự bật lại lúc {}",
+"⛔ Đã TẮT {} trong nhóm «{}» vì hết hạn mức — chuyển sang API kế",
+"Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức (quota), sai key hay sai model thì tắt hẳn.",
+"Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức (quota), sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế."
 ]
