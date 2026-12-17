@@ -800,10 +800,32 @@ function rebuildPlan(messages) {
    - bỏ các tin TÓM TẮT tổng hợp và MỞ NÉN mọi tin còn lại → lịch sử literal sạch (nội dung gốc vẫn còn đủ);
    - dựng lại kế hoạch đúng; views chỉ giữ cho tool còn lại;
    - xoá mọi cache/ghi chú phái sinh (kiểm tra, ledger, nhớ-lại, ghi chú kẹt, bộ đếm nén, cờ mù ảnh, lỗi). */
+/* Dựng lại GHI CHÚ CÔNG VIỆC đúng tại điểm cắt: phát lại các lệnh notes (append/write/clear) còn trong phạm vi
+   và đã chạy thành công. Ghi chú viết SAU điểm cắt không mang sang. */
+function rebuildNotes(messages) {
+  const bad = new Set();
+  for (const m of (messages || [])) for (const b of ((m && m.content) || [])) if (b && b.type === 'tool_result' && b.is_error) bad.add(b.tool_use_id);
+  let notes = '';
+  for (const m of (messages || [])) {
+    if (!m || m.role !== 'assistant') continue;
+    for (const b of (m.content || [])) {
+      if (!b || b.type !== 'tool_use' || b.name !== 'notes' || bad.has(b.id)) continue;
+      const i = b.input || {}, a = i.action || (i.text ? 'append' : 'read');
+      if (a === 'clear') { notes = ''; continue; }
+      if (a !== 'append' && a !== 'write') continue;
+      const t = String(i.text || '').trim(); if (!t) continue;
+      let next = a === 'write' ? t : (notes ? notes + '\n' : '') + (/^[-•*]/.test(t) ? t : '- ' + t);
+      if (next.length > 4000) { next = next.slice(next.length - 4000); next = next.slice(next.indexOf('\n') + 1); }
+      notes = next;
+    }
+  }
+  return notes;
+}
 function cleanTruncated(chat) {
   chat.messages = (chat.messages || []).filter(m => !m.summary);
   chat.messages.forEach(m => { if (m.folded) m.folded = false; delete m.ccCleared; delete m.ccClip; });
   const p = rebuildPlan(chat.messages); if (p) chat.plan = p; else delete chat.plan;
+  const nt = rebuildNotes(chat.messages); if (nt) chat.notes = nt; else delete chat.notes;
   const ids = new Set();
   chat.messages.forEach(m => (m.content || []).forEach(b => { if (b.type === 'tool_use') ids.add(b.id); if (b.type === 'tool_result') ids.add(b.tool_use_id); }));
   if (chat.views) { const v = {}; for (const k in chat.views) if (ids.has(k)) v[k] = chat.views[k]; chat.views = v; }
@@ -820,6 +842,8 @@ function forkFrom(mi) {
   nc.cwd = src.cwd || null;
   nc.allow = Object.assign({}, src.allow || {});
   nc.views = Object.assign({}, src.views || {});
+  if (src.stuckProfile) nc.stuckProfile = src.stuckProfile;   // lựa chọn của bạn cho đoạn chat (model chống kẹt, tắt chống kẹt) giữ nguyên
+  if (src.asOff != null) nc.asOff = src.asOff;
   cleanTruncated(nc);   // dọn sạch: kế hoạch/views/tóm tắt/cache — chỉ còn đúng lịch sử tới điểm fork
   nc.title = (src.title || 'Nhánh').slice(0, 40) + ' (nhánh)';
   chat = nc; saveChat(nc); render(); scrollBottom();
@@ -1063,6 +1087,8 @@ async function openFind(q0) {
   const q = q0 != null ? q0 : await uiPrompt('Tìm trong đoạn chat', '', { ok: 'Tìm', placeholder: 'từ khoá, tên file, "cụm từ"…' });
   if (!q || !String(q).trim()) return;
   const list = History.list(chat);
+  const idxOf = new Map(); chat.messages.forEach((mm, i) => idxOf.set(mm, i));   // tra vị trí tin O(1) thay vì indexOf (chậm ở 100.000 tin)
+  const ix = m => idxOf.has(m) ? idxOf.get(m) : -1;
   let pq = History.parseQuery(q), ranked = History.rank(list, pq, {}), note = '';
   if (!ranked.length && pq.terms.length) {
     const fx = History.fuzzyFix([list], pq.terms);
@@ -1076,10 +1102,10 @@ async function openFind(q0) {
   const hitTerms = [...new Set([String(q).replace(/"/g, ' ').replace(/\s+/g, ' ').trim(), ...String(q).replace(/"/g, ' ').split(/\s+/), ...pq.terms, ...(pq.phrases || [])].map(w => String(w || '').trim()).filter(w => w.length > 1))];
   const termsF = hitTerms.map(foldStr).filter(t => t.length > 1);
   // chỉ giữ tin THẬT SỰ có chữ cần tìm, xếp theo thứ tự trong đoạn chat (↑/↓ đi từ trên xuống)
-  let order = ranked.filter(d => findHas(findMsgText(d.m), termsF)).map(d => chat.messages.indexOf(d.m)).filter(i => i >= 0).sort((a, b) => a - b);
+  let order = ranked.filter(d => findHas(findMsgText(d.m), termsF)).map(d => ix(d.m)).filter(i => i >= 0).sort((a, b) => a - b);
   { const seenT = new Set(); order = order.filter(i => { const ids = findToolIds(i, termsF), keep = findInText(i, termsF) || ids.some(id => !seenT.has(id)); ids.forEach(id => seenT.add(id)); return keep; }); }   // 1 dòng công cụ chỉ tính 1 lần
-  if (!order.length) order = ranked.map(d => chat.messages.indexOf(d.m)).filter(i => i >= 0).sort((a, b) => a - b);
-  sheet(`<h3>“${esc(q)}” · ${ranked.length} tin${esc(note)}</h3><div class="find-list">${top.map(d => `<button class="find-res" data-s="${chat.messages.indexOf(d.m)}"><small>#${d.n} · ${esc(History.who(d.m))}${d.m.folded ? ' · đã nén' : ''}</small>${mark(esc(History.snippet(d.raw, pq, 200)))}</button>`).join('')}</div>`,
+  if (!order.length) order = ranked.map(d => ix(d.m)).filter(i => i >= 0).sort((a, b) => a - b);
+  sheet(`<h3>“${esc(q)}” · ${ranked.length} tin${esc(note)}</h3><div class="find-list">${top.map(d => `<button class="find-res" data-s="${ix(d.m)}"><small>#${d.n} · ${esc(History.who(d.m))}${d.m.folded ? ' · đã nén' : ''}</small>${mark(esc(History.snippet(d.raw, pq, 200)))}</button>`).join('')}</div>`,
     v => { FIND = { chatId: chat.id, q: String(q), terms: hitTerms, termsF, order, pos: Math.max(0, order.indexOf(+v)), hit: 0 }; findGo(0); });
 }
 /* ───── bản 232 · tìm trong chat: nhảy tới ĐÚNG CHỮ đã tìm, tô sáng, ↑/↓ giữa các chỗ khớp ───── */

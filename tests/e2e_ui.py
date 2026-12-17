@@ -1796,6 +1796,56 @@ with sync_playwright() as p:
     pg.wait_for_timeout(300)
     check(pg.locator(".chartbox img.ch-img").count() == 1 and pg.evaluate("!window.__pwn && document.querySelectorAll('.chartbox script').length === 0"), "SVG tự viết hiện như ảnh, script bên trong không chạy")
 
+    print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
+    r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
+      const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});
+        M.push({role:'user', content:[{type:'tool_result', tool_use_id:id, content: err ? 'Lỗi' : 'ok', is_error: !!err}]}); };
+      M.push({role:'user', content:[{type:'text', text:'YEU-CAU-GOC làm việc dài'}]});
+      tu('plan_write', {title:'Kế hoạch sớm', steps:['một','hai','ba']});
+      tu('notes', {action:'append', text:'GHI-A đường dẫn /root/work/a'});
+      tu('notes', {action:'append', text:'GHI-LOI không được lưu'}, true);
+      tu('plan_step', {index:1, done:true});
+      for (let i = 0; i < 1200; i++) { if (i % 2) M.push({role:'user', content:[{type:'text', text:'tin người dùng ' + i}]}); else M.push({role:'assistant', content:[{type:'text', text:'trả lời ' + i}]}); }
+      M.push({role:'user', content:[{type:'text', text:'TIN-CAT tới đây'}]});
+      tu('bash', {command:'echo diem-cat'});
+      const cutAt = M.length - 2;   // tin assistant gọi bash → fork phải kéo theo kết quả của nó
+      tu('notes', {action:'write', text:'GHI-B TUONG-LAI'});
+      tu('plan_write', {title:'KE-HOACH-TUONG-LAI', steps:['x']});
+      for (let i = 0; i < 800; i++) M.push({role: i % 2 ? 'user' : 'assistant', content:[{type:'text', text:'sau điểm cắt ' + i}]});
+      M.slice(0, 400).forEach(m => { m.folded = true; });
+      M.push({role:'user', summary:true, content:[{type:'text', text:'[TÓM TẮT HỘI THOẠI] bản tóm tắt cũ'}]});
+      c.notes = 'GHI-B TUONG-LAI'; c.plan = {title:'KE-HOACH-TUONG-LAI', steps:[{text:'x', done:false}]}; c.stuckProfile = 'p-test'; c.asOff = true;
+      saveChat(c); chat = c; render();
+      const srcLen = M.length, srcId = c.id, t0 = performance.now();
+      openMsgMenu(cutAt, false);
+      const b = document.querySelector('.sheet [data-s="fork"], [data-s="fork"]'); b.click();
+      const ms = Math.round(performance.now() - t0), n = chat;
+      const tail = n.messages[n.messages.length - 1], prev = n.messages[n.messages.length - 2];
+      const txt = JSON.stringify(n.messages);
+      return { ms, newId: n.id !== srcId, len: n.messages.length, want: cutAt + 2, srcLen, srcNow: c.messages.length,
+        tailOk: tail.role === 'user' && tail.content[0].type === 'tool_result' && tail.content[0].tool_use_id === prev.content[1].id,
+        future: /sau điểm cắt|TUONG-LAI|bản tóm tắt cũ/.test(txt), summ: n.messages.filter(m => m.summary).length, folded: n.messages.filter(m => m.folded).length,
+        first: (n.messages[0].content[0] || {}).text, plan: n.plan ? n.plan.title + '|' + n.plan.steps.map(s => s.done ? 1 : 0).join('') : null,
+        notes: n.notes || '', sp: n.stuckProfile, asOff: n.asOff, title: n.title, cOld: c.notes, cPlan: c.plan && c.plan.title }; }""")
+    print("   fork:", r, flush=True)
+    check(r["newId"] and r["len"] == r["want"] and r["tailOk"], f"fork: phiên mới có đúng {r['want']} tin tới điểm cắt, kèm kết quả công cụ của tin đó ({r['len']} tin, {r['ms']} ms)")
+    check(r["srcNow"] == r["srcLen"] and r["cOld"] == "GHI-B TUONG-LAI" and r["cPlan"] == "KE-HOACH-TUONG-LAI", "fork: đoạn chat gốc giữ nguyên, không bị cắt hay đổi ghi chú/kế hoạch")
+    check(not r["future"] and r["summ"] == 0 and r["folded"] == 0, "fork: không mang tin sau điểm cắt, không mang bản tóm tắt cũ, mọi tin được mở nén")
+    check("YEU-CAU-GOC" in (r["first"] or ""), "fork: giữ nguyên yêu cầu gốc ở đầu")
+    check(r["plan"] == "Kế hoạch sớm|100", f"fork: kế hoạch dựng lại đúng tại điểm cắt ({r['plan']})")
+    check(r["notes"] == "- GHI-A đường dẫn /root/work/a", f"fork: ghi chú công việc dựng lại đúng tại điểm cắt, bỏ ghi chú lỗi và ghi chú tương lai ({r['notes']!r})")
+    check(r["sp"] == "p-test" and r["asOff"] is True, "fork: giữ lựa chọn model chống kẹt và công tắc chống kẹt của đoạn chat")
+    nreq = len(REQS)
+    pg.fill("#input", "TIEP-TUC trong phiên mới"); pg.click("#btn-send")
+    try:
+        wait_idle(pg, 60000)
+    except Exception as e:
+        print("   chờ lượt fork quá lâu:", e)
+    sent = [json.dumps(b, ensure_ascii=False) for (path, b, h) in REQS[nreq:] if "bộ nén ngữ cảnh" not in json.dumps(b, ensure_ascii=False)]
+    last = sent[-1] if sent else ""
+    check(bool(last) and "GHI-A" in last and "Kế hoạch sớm" in last and "TIEP-TUC" in last, "fork: lượt đầu của phiên mới gửi cho model đúng ghi chú, kế hoạch và tin mới")
+    check(bool(last) and "TUONG-LAI" not in last and "sau điểm cắt" not in last, "fork: model không thấy gì từ sau điểm cắt")
+
     browser.close()
 
 real = [e for e in errors if "Failed to load resource" not in e]

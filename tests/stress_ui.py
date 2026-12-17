@@ -24,12 +24,15 @@ def _stress_post(self):
     k = None
     for i in range(len(msgs) - 1, -1, -1):
         m = msgs[i]
-        if m.get("role") == "user" and "STRESS-" in json.dumps(m.get("content"), ensure_ascii=False):
+        c = m.get("content")
+        txt = c if isinstance(c, str) else " ".join(b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text")
+        # chỉ tin người dùng GÕ (khối text), không lấy kết quả công cụ có chứa chữ STRESS (vd history_read đọc lại tin cũ)
+        if m.get("role") == "user" and "chạy thử mọi công cụ" in txt and "STRESS-" in txt:
             k = i; break
     if k is None or not body.get("tools"):
         TURN.setdefault("other", []).append(s[-300:])
         return self.sse(a_msg([a_text(0, "Đã xong.")], "end_turn"), delay=0)
-    tag = re.search(r"STRESS-([\w-]+)", json.dumps(msgs[k]["content"], ensure_ascii=False)).group(1)
+    tag = re.search(r"STRESS-([\w-]+) chạy thử", json.dumps(msgs[k]["content"], ensure_ascii=False)).group(1)
     sysTxt = json.dumps(body.get("system", ""), ensure_ascii=False)
     TURN.setdefault("reqs", []).append({"kb": len(raw) // 1024, "msgs": len(msgs), "tag": True,
         "note": ("GHI-CHU-" + tag) in s, "plan": ("Kiểm thử " + tag) in sysTxt or ("Kiểm thử " + tag) in s,
@@ -174,6 +177,15 @@ with sync_playwright() as p:
             check(t["max_kb"] < 900, f"{N} tin: prompt gửi mô hình được giữ gọn ({t['max_kb']} KB/lần, nén {t['compact']} lần)")
             r["heap2"] = heap(pg)
             r["save2"] = ms(pg, "saveChat(chat)")
+            # tạo phiên mới từ một tin ở GIỮA đoạn chat dài: đúng số tin, có ghi chú & kế hoạch tại điểm cắt, gốc giữ nguyên
+            fk = pg.evaluate("""() => { const src = chat, all = src.messages, mid = Math.floor(all.length / 2), t0 = performance.now();
+              forkFrom(mid); const n = chat, ms = Math.round(performance.now() - t0);
+              let want = Math.min(mid + 1, all.length); while (want < all.length && all[want].role === 'user' && (all[want].content || []).every(b => b.type === 'tool_result')) want++;
+              const out = { ms, ok: n !== src && n.messages.length === want && all.length === src.messages.length,
+                same: JSON.stringify(n.messages[want - 1].content) === JSON.stringify(all[want - 1].content), summ: n.messages.some(m => m.summary || m.folded) };
+              chat = src; render(); return out; }""")
+            r["fork"] = fk["ms"]
+            check(fk["ok"] and fk["same"] and not fk["summ"], f"{N} tin: tạo phiên mới từ tin ở giữa đúng số tin và nội dung ({fk['ms']} ms)")
         except Exception as e:
             check(False, f"{N} tin: lỗi khi chạy ({str(e)[:300]})")
         bad = [e for e in errors if "ResizeObserver" not in e]
@@ -216,7 +228,7 @@ with sync_playwright() as p:
     pg.evaluate("settings.compactMode = 'claude'; saveSettings()")
     browser.close()
 
-cols = ["N", "build", "save", "mb", "load", "open", "dom", "heap", "more_old", "find", "jump_old", "dom_jump", "find_next", "back_bottom", "hsearch", "hread", "turn", "req_kb", "compact", "heap2", "save2"]
+cols = ["N", "build", "save", "mb", "load", "open", "dom", "heap", "more_old", "find", "jump_old", "dom_jump", "find_next", "back_bottom", "hsearch", "hread", "turn", "req_kb", "compact", "heap2", "save2", "fork"]
 print("\n== Bảng số đo (ms trừ khi ghi khác; mb = dung lượng file chat; dom = số nút trang; heap = MB bộ nhớ JS)")
 print(" | ".join(cols))
 for r in rows:

@@ -10,7 +10,7 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 150
     outputs:
       apk: ${{ steps.build.outputs.apk }}
     steps:
