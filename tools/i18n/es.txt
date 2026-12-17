@@ -818,3 +818,12 @@
 827|Todas las API del grupo «{}» fallaron. Último error: {}
 828|El grupo de API «{}» no tiene API activas: ve a Ajustes › Grupos de API para reactivar una.
 829|El grupo de API se eliminó: elige otro modelo.
+830|Cada llamada usa la siguiente API por turnos.
+831|Siempre usa la API n.º 1; si falla o se agota la cuota pasa a la siguiente. Tras {} errores seguidos la API se cierra.
+832|Editar grupo de API
+833|Crear grupo de API
+834|Rotar
+835|Elegir API
+836|{} elegidas
+837|Subir
+838|Bajar

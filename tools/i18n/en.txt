@@ -818,3 +818,12 @@
 827|Every API in group «{}» failed. Last error: {}
 828|API group «{}» has no enabled APIs left — open Settings › API groups to re-enable one.
 829|The API group was deleted — pick a model again.
+830|Each call uses the next API in turn.
+831|Always uses API no. 1; on an error or exhausted quota it switches to the next API. After {} failures in a row an API is closed.
+832|Edit API group
+833|Create API group
+834|Rotate
+835|Choose APIs
+836|{} selected
+837|Move up
+838|Move down

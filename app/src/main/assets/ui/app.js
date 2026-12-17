@@ -173,37 +173,63 @@ function groupHTML(g) {
   const on = settings.activeProfile === g.id, off = g.disabled || {}, fails = g.fails || {};
   const ms = (g.members || []).map(id => profiles().find(p => p.id === id)).filter(Boolean);
   const live = ms.filter(p => !off[p.id]).length;
-  return `<div class="row prof grp-row${on ? ' on' : ''}${ms.length && !live ? ' gdead' : ''}" data-gid="${esc(g.id)}"><span class="oi">⇄</span><div class="rl"><b>${esc(g.name || 'Nhóm API')}</b>${on ? ' <span class="pon">Đang dùng</span>' : ''}<small>${esc(groupModeName(g.mode))} · ${live}/${ms.length} API đang bật</small>
+  return `<div class="row prof grp-row${on ? ' on' : ''}${ms.length && !live ? ' gdead' : ''}" data-gid="${esc(g.id)}"><span class="gav">⇄</span><div class="rl"><b>${esc(g.name || 'Nhóm API')}</b>${on ? ' <span class="pon">Đang dùng</span>' : ''}<small>${esc(groupModeName(g.mode))} · ${live}/${ms.length} API đang bật</small>
     <div class="gmem">${ms.map((p, i) => off[p.id]
-      ? `<div class="gm off"><span>${i + 1}. ${esc(profileName(p))}</span><small>Đã đóng sau ${GROUP_MAX_FAILS} lần lỗi: ${esc(String(off[p.id].reason || '').slice(0, 160))}</small><button class="btn sm" data-genable="${esc(g.id)}|${esc(p.id)}">Bật lại</button></div>`
-      : `<div class="gm"><span>${i + 1}. ${esc(profileName(p))}</span>${fails[p.id] ? `<small class="gwarn">Lỗi ${fails[p.id]}/${GROUP_MAX_FAILS} lần liên tiếp</small>` : ''}</div>`).join('') || '<small>Chưa có API nào trong nhóm</small>'}</div></div>
-    <button class="ib sm" data-gedit="${esc(g.id)}" aria-label="Sửa">✎</button><button class="ib sm" data-gdel="${esc(g.id)}" aria-label="Xoá">🗑</button></div>`;
+      ? `<div class="gm off"><span class="gm-n">${i + 1}</span><span class="gm-t"><b>${esc(profileName(p))}</b><small>Đã đóng sau ${GROUP_MAX_FAILS} lần lỗi: ${esc(String(off[p.id].reason || '').slice(0, 160))}</small></span><button class="btn sm" data-genable="${esc(g.id)}|${esc(p.id)}">Bật lại</button></div>`
+      : `<div class="gm"><span class="gm-n">${i + 1}</span><span class="gm-t"><b>${esc(profileName(p))}</b>${fails[p.id] ? `<small class="gwarn">Lỗi ${fails[p.id]}/${GROUP_MAX_FAILS} lần liên tiếp</small>` : ''}</span></div>`).join('') || '<small>Chưa có API nào trong nhóm</small>'}</div></div>
+    <div class="gbtns"><button class="ib sm" data-gedit="${esc(g.id)}" aria-label="Sửa">✎</button><button class="ib sm" data-gdel="${esc(g.id)}" aria-label="Xoá">🗑</button></div></div>`;
 }
-function groupFormHTML(g) {
-  g = g || { name: '', mode: 'failover', members: [] };
-  const sel = g.members || [], ps = profiles();
-  const order = [...sel.map(id => ps.find(p => p.id === id)).filter(Boolean), ...ps.filter(p => !sel.includes(p.id))];
-  return `<div class="grp" style="margin:6px 0">
-    <div class="row"><div class="rl">Tên nhóm</div><input id="gf-name" value="${esc(g.name || '')}" placeholder="Vd: Gemini + OpenRouter"></div>
-    <div class="row col"><div class="rl">Cách dùng<small>Dự phòng khi lỗi: luôn thử API đầu tiên; lỗi hoặc hết lượt thì dùng API kế, lần sau lại thử API cũ. Lỗi ${GROUP_MAX_FAILS} lần liên tiếp thì API đó bị đóng và hiện đỏ. Xoay vòng: mỗi lần gọi đổi sang API kế tiếp.</small></div>
-      <select id="gf-mode"><option value="failover"${g.mode !== 'roundrobin' ? ' selected' : ''}>Dự phòng khi lỗi</option><option value="roundrobin"${g.mode === 'roundrobin' ? ' selected' : ''}>Xoay vòng mỗi lần gọi</option></select></div>
-    <div class="row col"><div class="rl">Chọn API cho nhóm<small>Thứ tự trong nhóm theo thứ tự bạn chọn.</small></div>
-      <div id="gf-mem">${order.map(p => `<label class="gf-p"><input type="checkbox" value="${esc(p.id)}"${sel.includes(p.id) ? ' checked' : ''}> <span>${esc(profileName(p))}</span><b class="gf-n">${sel.includes(p.id) ? sel.indexOf(p.id) + 1 : ''}</b></label>`).join('') || '<small>Chưa có mô hình nào — thêm mô hình trước.</small>'}</div></div>
-    <div class="btns"><button class="btn pri" id="gf-save">Lưu nhóm</button><button class="btn" id="gf-cancel">Huỷ</button></div>
-  </div>`;
-}
-let _groupEdit = null;
-function wireGroupForm() {
-  const pick = (_groupEdit && (groups().find(g => g.id === _groupEdit) || {}).members || []).slice();
+/** Tạo / sửa nhóm API — bảng trượt từ dưới lên, mỗi API một hàng đầy đủ (chạm để chọn, ↑↓ đổi thứ tự). */
+function editGroup(id) {
+  const old = id ? groups().find(g => g.id === id) : null;
+  const ps = profiles(), off = (old && old.disabled) || {};
+  let pick = ((old && old.members) || []).filter(x => ps.some(p => p.id === x));
+  let mode = (old && old.mode) || 'failover';
+  const hint = () => mode === 'roundrobin' ? 'Mỗi lần gọi dùng API kế tiếp theo vòng.' : `Luôn dùng API số 1; lỗi hoặc hết lượt thì chuyển sang API kế. Lỗi ${GROUP_MAX_FAILS} lần liên tiếp thì API bị đóng.`;
+  const rowHTML = p => {
+    const k = pick.indexOf(p.id), on = k >= 0, dead = on && off[p.id];
+    return `<div class="gfr${on ? ' on' : ''}${dead ? ' dead' : ''}" data-gp="${esc(p.id)}">
+      <span class="gfr-ck">${on ? k + 1 : ''}</span>
+      <span class="gfr-t"><b>${esc(profileName(p))}</b><small>${pSub(p)}</small>${dead ? `<small class="gfr-why">Đã đóng sau ${GROUP_MAX_FAILS} lần lỗi: ${esc(String(off[p.id].reason || '').slice(0, 120))}</small>` : ''}</span>
+      ${dead ? `<button class="btn sm gfr-en" data-gen="${esc(p.id)}">Bật lại</button>` : ''}
+      ${on ? `<span class="gfr-mv"><button class="ib sm" data-gup="${esc(p.id)}" aria-label="Lên"${k === 0 ? ' disabled' : ''}>↑</button><button class="ib sm" data-gdn="${esc(p.id)}" aria-label="Xuống"${k === pick.length - 1 ? ' disabled' : ''}>↓</button></span>` : ''}
+    </div>`;
+  };
+  const list = () => [...pick.map(x => ps.find(p => p.id === x)).filter(Boolean), ...ps.filter(p => !pick.includes(p.id))].map(rowHTML).join('');
+  sheet(`<h3>${old ? 'Sửa nhóm API' : 'Tạo nhóm API'}</h3>
+    <div class="gfx">
+      <label class="gfx-l">Tên nhóm<input id="gf-name" value="${esc((old && old.name) || '')}" placeholder="Vd: Gemini + OpenRouter" autocomplete="off"></label>
+      <div class="gfx-l">Cách dùng</div>
+      <div class="seg" id="gf-mode"><button type="button" data-gm="failover">Dự phòng khi lỗi</button><button type="button" data-gm="roundrobin">Xoay vòng</button></div>
+      <small class="gfx-hint" id="gf-hint"></small>
+      <div class="gfx-l gfx-row"><span>Chọn API</span><small id="gf-count"></small></div>
+      <div id="gf-mem">${ps.length ? '' : '<small>Chưa có mô hình nào — thêm mô hình trước.</small>'}</div>
+    </div>
+    <div class="gfx-foot"><button class="btn" id="gf-cancel" type="button">Huỷ</button><button class="btn pri" id="gf-save" type="button">Lưu nhóm</button></div>`);
   const box = $('#gf-mem');
-  const num = () => box.querySelectorAll('.gf-p').forEach(l => { const v = l.querySelector('input').value, k = pick.indexOf(v); l.querySelector('.gf-n').textContent = k >= 0 ? k + 1 : ''; });
-  if (box) box.onchange = e => { const v = e.target.value; if (e.target.checked) { if (!pick.includes(v)) pick.push(v); } else { const k = pick.indexOf(v); if (k >= 0) pick.splice(k, 1); } num(); };
-  $('#gf-cancel').onclick = () => { _groupEdit = null; $('#group-form').style.display = 'none'; };
+  const sync = () => {
+    $$('#gf-mode [data-gm]').forEach(b => b.classList.toggle('on', b.dataset.gm === mode));
+    $('#gf-hint').textContent = hint();
+    $('#gf-count').textContent = pick.length ? `${pick.length} đã chọn` : '';
+    if (ps.length) box.innerHTML = list();
+  };
+  sync();
+  $('#gf-mode').onclick = e => { const b = e.target.closest('[data-gm]'); if (b) { mode = b.dataset.gm; sync(); } };
+  box.onclick = e => {
+    const up = e.target.closest('[data-gup]'), dn = e.target.closest('[data-gdn]'), en = e.target.closest('[data-gen]'), row = e.target.closest('[data-gp]');
+    const mv = (id, d) => { const k = pick.indexOf(id), j = k + d; if (k < 0 || j < 0 || j >= pick.length) return; [pick[k], pick[j]] = [pick[j], pick[k]]; };
+    if (up) { mv(up.dataset.gup, -1); return sync(); }
+    if (dn) { mv(dn.dataset.gdn, 1); return sync(); }
+    if (en) { delete off[en.dataset.gen]; if (old && old.fails) old.fails[en.dataset.gen] = 0; return sync(); }
+    if (row) { const v = row.dataset.gp, k = pick.indexOf(v); if (k >= 0) pick.splice(k, 1); else pick.push(v); sync(); }
+  };
+  $('#gf-cancel').onclick = closeSheet;
   $('#gf-save').onclick = () => {
     const name = $('#gf-name').value.trim() || 'Nhóm API';
     if (pick.length < 2) return toast('Chọn ít nhất 2 API cho nhóm');
-    const g = upsertGroup({ id: _groupEdit || undefined, name, mode: $('#gf-mode').value, members: pick.slice() }, !_groupEdit);
-    _groupEdit = null; renderSettings(); toast('Đã lưu nhóm ' + g.name);
+    const g = upsertGroup({ id: old ? old.id : undefined, name, mode, members: pick.slice() }, !old);
+    if (old) g.disabled = Object.fromEntries(Object.entries(off).filter(([k]) => pick.includes(k)));
+    saveSettings(); closeSheet(); if ($('#settings').classList.contains('on')) renderSettings(); toast('Đã lưu nhóm ' + g.name);
   };
 }
 /** Chuyển cấu hình cũ (mỗi provider một key) sang danh sách hồ sơ. */
@@ -1858,7 +1884,6 @@ function renderSettings() {
 
   <div class="sec" id="sec-groups">Nhóm API</div>
   <div class="grp" id="grp-list">${groups().length ? groups().map(groupHTML).join('') : '<div class="row"><div class="rl">Chưa có nhóm nào<small>Gộp nhiều API vào một nhóm: dùng API kế khi API đang dùng lỗi hoặc hết lượt, hoặc xoay vòng API mỗi lần gọi.</small></div></div>'}</div>
-  <div id="group-form" style="display:none"></div>
   <div class="btns" style="margin-top:10px"><button class="btn" id="grp-add">＋ Tạo nhóm API</button></div>
 
   <div class="sec" id="sec-linux">Linux tích hợp — terminal của agent</div>
@@ -2123,11 +2148,11 @@ function renderSettings() {
     settings.patches = (settings.patches || []).filter(p => p.name !== n);
     saveSettings(); renderSettings(); toast('Đã xoá bản vá ' + n);
   };
-  $('#grp-add').onclick = () => { if (profiles().length < 2) return toast('Cần ít nhất 2 mô hình đã lưu để tạo nhóm'); _groupEdit = null; const f = $('#group-form'); f.style.display = ''; f.innerHTML = groupFormHTML(); wireGroupForm(); };
+  $('#grp-add').onclick = () => { if (profiles().length < 2) return toast('Cần ít nhất 2 mô hình đã lưu để tạo nhóm'); editGroup(null); };
   $('#grp-list').onclick = async e => {
     const ed = e.target.closest('[data-gedit]'), dl = e.target.closest('[data-gdel]'), en = e.target.closest('[data-genable]'), row = e.target.closest('[data-gid]');
     if (en) { const [gid, pid] = en.dataset.genable.split('|'); const g = groups().find(x => x.id === gid); if (g) { if (g.disabled) delete g.disabled[pid]; if (g.fails) g.fails[pid] = 0; saveSettings(); renderSettings(); toast('Đã bật lại API trong nhóm'); } return; }
-    if (ed) { const g = groups().find(x => x.id === ed.dataset.gedit); if (g) { _groupEdit = g.id; const f = $('#group-form'); f.style.display = ''; f.innerHTML = groupFormHTML(g); wireGroupForm(); f.scrollIntoView({ block: 'nearest' }); } return; }
+    if (ed) { editGroup(ed.dataset.gedit); return; }
     if (dl) { const g = groups().find(x => x.id === dl.dataset.gdel); if (g && await uiConfirm(`Xoá nhóm “${g.name}”? Các mô hình trong nhóm vẫn được giữ.`, { ok: 'Xoá', danger: true })) { deleteGroup(g.id); renderSettings(); toast('Đã xoá nhóm'); } return; }
     if (row) { setActive(row.dataset.gid); renderSettings(); toast('Đang dùng nhóm: ' + (activeGroup(settings) || {}).name); }
   };

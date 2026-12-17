@@ -828,5 +828,14 @@
 "máy chủ không nhận tham số {} nên app đã tự bỏ",
 "Mọi API trong nhóm «{}» đều lỗi. Lỗi cuối: {}",
 "Nhóm API «{}» không còn API nào bật — vào Cài đặt › Nhóm API để bật lại.",
-"Nhóm API đã bị xoá — chọn lại mô hình."
+"Nhóm API đã bị xoá — chọn lại mô hình.",
+"Mỗi lần gọi dùng API kế tiếp theo vòng.",
+"Luôn dùng API số 1; lỗi hoặc hết lượt thì chuyển sang API kế. Lỗi {} lần liên tiếp thì API bị đóng.",
+"Sửa nhóm API",
+"Tạo nhóm API",
+"Xoay vòng",
+"Chọn API",
+"{} đã chọn",
+"Lên",
+"Xuống"
 ]
