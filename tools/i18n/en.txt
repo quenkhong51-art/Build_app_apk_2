@@ -839,3 +839,5 @@
 848|Usable APIs / total
 849|Turned off manually
 850|Position of the API in use in the group
+851|Expand group
+852|Collapse group

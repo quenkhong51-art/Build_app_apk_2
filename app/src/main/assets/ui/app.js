@@ -193,13 +193,16 @@ function toggleGroupMember(gid, pid) {
   toast(turnOn ? `Đã bật ${profileName(p)} trong nhóm «${g.name}»` : `Đã tắt ${profileName(p)} trong nhóm «${g.name}»`);
   return turnOn;
 }
+/** Nhóm đang thu gọn? Bạn chưa chọn thì: nhóm đang dùng mở, các nhóm khác thu gọn. */
+function groupFolded(g) { return typeof g.fold === 'boolean' ? g.fold : settings.activeProfile !== g.id; }
 function groupHTML(g) {
-  const on = settings.activeProfile === g.id, off = g.disabled || {}, fails = g.fails || {};
+  const on = settings.activeProfile === g.id, off = g.disabled || {}, fold = groupFolded(g);
   const ms = (g.members || []).map(id => profiles().find(p => p.id === id)).filter(Boolean);
   const live = ms.filter(p => !off[p.id]).length;
-  return `<div class="row prof grp-row${on ? ' on' : ''}${ms.length && !live ? ' gdead' : ''}" data-gid="${esc(g.id)}"><span class="gav">⇄</span><div class="rl"><b>${esc(g.name || 'Nhóm API')}</b>${on ? ' <span class="pon">Đang dùng</span>' : ''}<small>${esc(groupModeName(g.mode))} · ${live}/${ms.length} API đang bật</small>
-    <div class="gmem">${ms.map((p, i) => gmRowHTML(g, p, i)).join('') || '<small>Chưa có API nào trong nhóm</small>'}</div></div>
-    <div class="gbtns"><button class="ib sm" data-gedit="${esc(g.id)}" aria-label="Sửa">✎</button><button class="ib sm" data-gdel="${esc(g.id)}" aria-label="Xoá">🗑</button></div></div>`;
+  return `<div class="row prof grp-row${on ? ' on' : ''}${fold ? ' fold' : ''}${ms.length && !live ? ' gdead' : ''}" data-gid="${esc(g.id)}">
+    <div class="grp-h"><span class="gav">⇄</span><div class="rl"><b>${esc(g.name || 'Nhóm API')}</b>${on ? ' <span class="pon">Đang dùng</span>' : ''}<small><span>${esc(groupModeName(g.mode))}</span> · <span class="gq-c ${live === ms.length ? 'ok' : live ? 'part' : 'none'}">${live}/${ms.length} API đang bật</span></small></div>
+      <div class="gbtns"><button class="ib sm" data-gedit="${esc(g.id)}" aria-label="Sửa">✎</button><button class="ib sm" data-gdel="${esc(g.id)}" aria-label="Xoá">🗑</button><button class="ib sm gfold" data-gfold="${esc(g.id)}" aria-label="${fold ? 'Mở nhóm' : 'Thu gọn nhóm'}" aria-expanded="${fold ? 'false' : 'true'}"><i class="chev"></i></button></div></div>
+    <div class="gmem">${ms.map((p, i) => gmRowHTML(g, p, i)).join('') || '<small>Chưa có API nào trong nhóm</small>'}</div></div>`;
 }
 /** Tạo / sửa nhóm API — bảng trượt từ dưới lên, mỗi API một hàng đầy đủ (chạm để chọn, ↑↓ đổi thứ tự). */
 function editGroup(id) {
@@ -2190,7 +2193,9 @@ function renderSettings() {
   };
   $('#grp-add').onclick = () => { if (profiles().length < 2) return toast('Cần ít nhất 2 mô hình đã lưu để tạo nhóm'); editGroup(null); };
   $('#grp-list').onclick = async e => {
-    const ed = e.target.closest('[data-gedit]'), dl = e.target.closest('[data-gdel]'), en = e.target.closest('[data-gtog]'), row = e.target.closest('[data-gid]');
+    const ed = e.target.closest('[data-gedit]'), dl = e.target.closest('[data-gdel]'), en = e.target.closest('[data-gtog]'), fd = e.target.closest('[data-gfold]'), row = e.target.closest('[data-gid]');
+    if (fd) { const g = groups().find(x => x.id === fd.dataset.gfold); if (g) { g.fold = !groupFolded(g); saveSettings(); const el = fd.closest('.grp-row'); el.classList.toggle('fold', g.fold); fd.setAttribute('aria-expanded', g.fold ? 'false' : 'true'); fd.setAttribute('aria-label', g.fold ? 'Mở nhóm' : 'Thu gọn nhóm'); } return; }
+    if (!en && e.target.closest('.gmem')) return;
     if (en) { const [gid, pid] = en.dataset.gtog.split('|'); if (toggleGroupMember(gid, pid) !== null) renderSettings(); return; }
     if (ed) { editGroup(ed.dataset.gedit); return; }
     if (dl) { const g = groups().find(x => x.id === dl.dataset.gdel); if (g && await uiConfirm(`Xoá nhóm “${g.name}”? Các mô hình trong nhóm vẫn được giữ.`, { ok: 'Xoá', danger: true })) { deleteGroup(g.id); renderSettings(); toast('Đã xoá nhóm'); } return; }

@@ -839,3 +839,5 @@
 848|API disponibles / total
 849|Desactivada a mano
 850|Posición de la API en uso en el grupo
+851|Desplegar grupo
+852|Contraer grupo
