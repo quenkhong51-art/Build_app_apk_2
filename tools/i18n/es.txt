@@ -827,3 +827,14 @@
 836|{} elegidas
 837|Subir
 838|Bajar
+839|Desactivaste esta API
+840|Desactivada tras {} errores seguidos: {}
+841|{} activada en el grupo «{}»
+842|{} desactivada en el grupo «{}»
+843|Cada llamada usa la siguiente API por turnos. Una API que falla se reintenta 1 vez; si sigue fallando, se desactiva.
+844|Siempre usa la API 1; ante un error o falta de cuota reintenta 1 vez y, si sigue fallando, la desactiva y pasa a la siguiente.
+845|↻ {} falló — reintentando 1 vez (grupo «{}»)
+846|⛔ {} DESACTIVADA en el grupo «{}» tras {} errores seguidos — pasando a la siguiente API
+847|Ver las API del grupo
+848|API disponibles / total
+849|Desactivada a mano

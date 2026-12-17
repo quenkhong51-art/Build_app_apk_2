@@ -837,5 +837,16 @@
 "Chọn API",
 "{} đã chọn",
 "Lên",
-"Xuống"
+"Xuống",
+"Bạn đã tắt API này",
+"Tắt vì lỗi {} lần liên tiếp: {}",
+"Đã bật {} trong nhóm «{}»",
+"Đã tắt {} trong nhóm «{}»",
+"Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần, vẫn lỗi thì bị tắt.",
+"Luôn dùng API số 1; lỗi hoặc hết lượt thì thử lại 1 lần, vẫn lỗi thì tắt API đó và chuyển sang API kế.",
+"↻ {} lỗi — thử lại 1 lần (nhóm «{}»)",
+"⛔ Đã TẮT {} trong nhóm «{}» vì lỗi {} lần liên tiếp — chuyển sang API kế",
+"Xem API trong nhóm",
+"API dùng được / tổng số",
+"Tắt tay"
 ]

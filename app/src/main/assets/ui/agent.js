@@ -1469,7 +1469,7 @@ function activeProfile(settings) {
    failover  : mỗi lần gọi thử API đầu tiên còn bật; lỗi/hết lượt → sang API kế; lần gọi sau lại thử API cũ trước.
                Lỗi 3 lần LIÊN TIẾP → ĐÓNG API đó trong nhóm (hiện đỏ kèm lý do, bật lại trong Cài đặt).
    roundrobin: mỗi lần gọi dùng API kế tiếp theo vòng; API lỗi → thử API sau (cũng tính lỗi như trên). */
-const GROUP_MAX_FAILS = 3;
+const GROUP_MAX_FAILS = 2;   // mỗi API: gọi 1 lần + thử lại 1 lần; vẫn lỗi thì tắt API đó trong nhóm (cả hai chế độ)
 function activeGroup(settings) { const id = settings && settings.activeProfile; return id ? (settings.groups || []).find(g => g.id === id) || null : null; }
 function groupMembers(settings, g) {
   const ps = settings.profiles || [], off = g.disabled || {};
@@ -1535,26 +1535,33 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
     const mc = Object.assign({}, cfg, base, { group: g.id, groupName: g.name, maxTokens: cfg.maxTokens, stripImages: !!(cfg.stripImages || p.noVision) });
     if (mc.wire === 'anthropic' && !mc.maxTokens) mc.maxTokens = +st.maxTokens || 8192;
     const name = (p.name || '').trim() || mc.model;
-    try {
-      const bad = cfgProblem(mc); if (bad) throw new Error(bad);
-      const r = await (mc.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(mc, system, messages, tools, onUpdate, ctl);
-      g.fails[p.id] = 0;
-      r.model = mc.model; r.servedBy = name;
-      hook('api', `⇄ Nhóm «${g.name}» (${g.mode === 'roundrobin' ? 'xoay vòng' : 'dự phòng'}) · trả lời bởi ${name}`, (i ? `đã thử ${i} API lỗi trước đó · ` : '') + mc.base + ' · ' + mc.model);
-      if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
-      return r;
-    } catch (e) {
-      if (e && (e.aborted || (ctl && ctl.stopped))) throw e;
-      if (contextOverflow(e) || imageUnsupported(e)) throw e;   // lỗi do nội dung → để vòng chính nén / bỏ ảnh rồi gửi lại
-      last = e;
-      const why = clip(String((e && e.message) || e), 200);
-      g.fails[p.id] = (g.fails[p.id] || 0) + 1;
-      if (g.fails[p.id] >= GROUP_MAX_FAILS) {
+    for (let att = 1; att <= GROUP_MAX_FAILS; att++) {
+      try {
+        const bad = cfgProblem(mc); if (bad) throw new Error(bad);
+        const r = await (mc.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(mc, system, messages, tools, onUpdate, ctl);
+        g.fails[p.id] = 0;
+        r.model = mc.model; r.servedBy = name;
+        hook('api', `⇄ Nhóm «${g.name}» (${g.mode === 'roundrobin' ? 'xoay vòng' : 'dự phòng'}) · trả lời bởi ${name}`, (i ? `đã thử ${i} API lỗi trước đó · ` : '') + mc.base + ' · ' + mc.model);
+        if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
+        return r;
+      } catch (e) {
+        if (e && (e.aborted || (ctl && ctl.stopped))) throw e;
+        if (contextOverflow(e) || imageUnsupported(e)) throw e;   // lỗi do nội dung → để vòng chính nén / bỏ ảnh rồi gửi lại
+        last = e;
+        const why = clip(String((e && e.message) || e), 200);
+        g.fails[p.id] = att;
+        if (att < GROUP_MAX_FAILS) {
+          hook('api', `↻ ${name} lỗi — thử lại 1 lần (nhóm «${g.name}»)`, why);
+          await new Promise(res => setTimeout(res, 800));
+          if (ctl && ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
+          continue;
+        }
         g.disabled[p.id] = { reason: why, t: Date.now() };
-        hook('api', `⛔ Đã ĐÓNG ${name} trong nhóm «${g.name}» sau ${GROUP_MAX_FAILS} lần lỗi liên tiếp`, why);
+        g.fails[p.id] = 0;
+        hook('api', `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì lỗi ${GROUP_MAX_FAILS} lần liên tiếp — chuyển sang API kế`, why);
         try { API_HOOK.onDisable && API_HOOK.onDisable(name, g.name, why); } catch (x) {}
-      } else hook('api', `↪ ${name} lỗi (${g.fails[p.id]}/${GROUP_MAX_FAILS}) — chuyển sang API kế trong nhóm «${g.name}»`, why);
-      if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
+        if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
+      }
     }
   }
   if (last) { last.message = `Mọi API trong nhóm «${g.name}» đều lỗi. Lỗi cuối: ${last.message}`; throw last; }

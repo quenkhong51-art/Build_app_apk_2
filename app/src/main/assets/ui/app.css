@@ -524,3 +524,22 @@ mark.find-hit.cur{background:#FF7A1A !important;color:#fff !important;-webkit-te
 .gfr-en{flex:none}
 .gfx-foot{position:sticky;bottom:-18px;display:flex;gap:10px;justify-content:flex-end;background:var(--surface);padding:12px 4px 16px;margin-top:6px;border-top:1px solid var(--line)}
 .gfx-foot .btn{min-width:96px}
+
+/* nhóm API: xem nhanh trong bảng chọn mô hình + số API dùng được ở khung chat */
+.gq{border-radius:13px}
+.gq.open{background:var(--bg2)}
+.gq-h{display:flex;align-items:center;gap:2px}
+.gq-h .opt{flex:1;min-width:0}
+.gq-x{flex:none;width:44px;height:44px;display:grid;place-items:center;border-radius:12px;color:var(--muted)}
+.gq-x .chev{margin:0;transition:transform .2s}
+.gq.open .gq-x .chev{transform:rotate(225deg) translate(-2px,-2px)}
+.gq-l{display:none;flex-direction:column;gap:6px;padding:0 8px 10px 44px}
+.gq.open .gq-l{display:flex}
+.gq-l .gm{background:var(--surface)}
+.gq-c.ok{color:var(--ok)}.gq-c.part{color:#b7791f}.gq-c.none{color:var(--err)}
+.gm .sw{flex:none;transform:scale(.82);transform-origin:right center}
+.gm.off .gm-t small{color:var(--err)}
+.gcnt{display:inline-block;margin-left:6px;padding:0 6px;border-radius:8px;font-size:11.5px;font-weight:600;line-height:17px;vertical-align:1px}
+.gcnt.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
+.gcnt.part{color:#b7791f;background:color-mix(in srgb,#b7791f 15%,transparent)}
+.gcnt.none{color:var(--err);background:color-mix(in srgb,var(--err) 15%,transparent)}

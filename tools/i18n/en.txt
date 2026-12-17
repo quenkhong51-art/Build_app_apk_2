@@ -827,3 +827,14 @@
 836|{} selected
 837|Move up
 838|Move down
+839|You turned this API off
+840|Turned off after {} errors in a row: {}
+841|Turned on {} in group «{}»
+842|Turned off {} in group «{}»
+843|Each call uses the next API in turn. A failing API is retried once; if it still fails, it is turned off.
+844|Always uses API 1; on an error or quota limit it retries once, and if it still fails, turns that API off and moves to the next.
+845|↻ {} failed — retrying once (group «{}»)
+846|⛔ Turned OFF {} in group «{}» after {} errors in a row — moving to the next API
+847|Show APIs in group
+848|Usable APIs / total
+849|Turned off manually

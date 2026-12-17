@@ -440,6 +440,7 @@ with sync_playwright() as p:
     check(not gs["leak"], "không gửi extra_content của Gemini sang máy chủ khác")
 
     print("== Nhóm API: dự phòng khi lỗi và xoay vòng")
+    ndown0 = sum(1 for (pp, b, h) in REQS if "/down/" in pp)
     grp = pg.evaluate("""async () => {
       SETTINGS = settings; const M='http://127.0.0.1:%d';
       const mk = (id, seg, name) => upsertProfile({id, name, provider:'custom', model:'m-'+seg, baseUrl:M+'/'+seg+'/v1', key:'k'});
@@ -460,25 +461,44 @@ with sync_playwright() as p:
       upsertGroup({id:'gX', name:'Hỏng', mode:'failover', members:['gpD','gpD2']});
       let allErr=''; try { await call('gX'); } catch(e) { allErr = e.message; }
       settings.activeProfile = 'gF'; const cfg = apiCfg(settings);
-      return {f, st1, r, r2, allErr, cfgGroup: cfg.group, cfgModel: cfg.model, active: (activeProfile(settings)||{}).id};
+      const ev = (inspOf(chat).events||[]).filter(e=>e.kind==='api').map(e=>e.text);
+      return {f, st1, r, r2, allErr, ev, cfgGroup: cfg.group, cfgModel: cfg.model, active: (activeProfile(settings)||{}).id};
     }""" % MOCK)
     check([x[0] for x in grp["f"]] == ["A", "A", "A", "A"] and grp["f"][0][1] == "from srvA", "dự phòng: API đầu lỗi → dùng API kế (A) và trả lời được")
-    check(grp["st1"]["disabled"] == ["gpD"], "dự phòng: lỗi 3 lần liên tiếp → đóng API hỏng trong nhóm")
+    check(grp["st1"]["disabled"] == ["gpD"], "dự phòng: API lỗi, thử lại 1 lần vẫn lỗi → tắt ngay trong lần gọi đầu")
+    ndown = sum(1 for (pp, b, h) in REQS if "/down/" in pp) - ndown0
+    check(ndown == 6, f"mỗi lần gặp API hỏng chỉ gọi 2 lần (1 lần + thử lại 1 lần) rồi tắt, ở cả hai chế độ: {ndown} lần cho 3 nhóm")
+    check(any(t.startswith("↻") for t in grp["ev"]) and any("Đã TẮT" in t for t in grp["ev"]), "trang Kiểm tra ghi lần thử lại và lúc tắt API")
     check([x[0] for x in grp["r"]] == ["A", "B", "C", "A"], "xoay vòng: mỗi lần gọi đổi sang API kế tiếp")
     check(grp["r2"][:2] == ["A", "B"], "xoay vòng gặp API hỏng → chuyển sang API kế")
     check("Mọi API trong nhóm" in grp["allErr"] or "không còn API nào bật" in grp["allErr"], "mọi API đều hỏng → báo lỗi rõ ràng: " + grp["allErr"][:80])
     check(grp["cfgGroup"] == "gF" and grp["cfgModel"] == "m-srvA" and grp["active"] == "gpA", "nhóm đang dùng: cấu hình theo API đầu tiên còn bật")
     pg.evaluate("chat=newChat(); render(); updateComposer()")
     check(pg.locator("#model-name").inner_text().startswith("⇄"), "ô chọn mô hình hiện tên nhóm")
+    check(pg.locator("#model-name .gcnt.part").inner_text() == "2/3", "khung chat hiện số API dùng được trên tổng (2/3, màu vàng khi có API tắt)")
     pg.fill("#input", "chào nhóm"); pg.click("#btn-send"); wait_idle(pg)
     gm = pg.evaluate("(() => { const a = chat.messages.filter(m => m.role==='assistant'); return a.length ? a[a.length-1].model : ''; })()")
     gev = pg.evaluate("(inspOf(chat).events||[]).filter(e=>e.kind==='api').map(e=>e.text)")
     check(gm == "m-srvA" and any("trả lời bởi A" in t for t in gev), "agent chạy qua nhóm: tin ghi đúng model đã trả lời, trang Kiểm tra ghi API đã trả lời")
     pg.evaluate("openSettings('groups')"); pg.wait_for_timeout(300)
-    check(pg.locator("#grp-list .gm.off").count() >= 1 and "Đã đóng sau 3 lần lỗi" in pg.locator("#grp-list").inner_text(), "Cài đặt: API bị đóng hiện đỏ kèm lý do")
+    check(pg.locator("#grp-list .gm.off").count() >= 1 and "Tắt vì lỗi 2 lần liên tiếp" in pg.locator("#grp-list").inner_text(), "Cài đặt: API bị tắt hiện đỏ kèm lý do")
     pg.screenshot(path=os.path.join(SHOTS, "api_groups.png"))
-    pg.locator("#grp-list [data-genable^='gF|']").first.click(); pg.wait_for_timeout(200)
-    check(not pg.evaluate("Object.keys(groups().find(g=>g.id==='gF').disabled||{}).length"), "bấm Bật lại → API được bật lại trong nhóm")
+    pg.locator("#grp-list [data-gtog='gF|gpD']").click(); pg.wait_for_timeout(200)
+    check(not pg.evaluate("Object.keys(groups().find(g=>g.id==='gF').disabled||{}).length"), "gạt công tắc → API được bật lại trong nhóm")
+    pg.locator("#grp-list [data-gtog='gF|gpB']").click(); pg.wait_for_timeout(200)
+    check(pg.evaluate("!!(groups().find(g=>g.id==='gF').disabled||{}).gpB") and "Bạn đã tắt API này" in pg.locator("#grp-list").inner_text(), "gạt công tắc → tắt tay API trong nhóm")
+    pg.locator("#grp-list [data-gtog='gF|gpB']").click(); pg.wait_for_timeout(200)
+    # xem nhanh trong bảng chọn mô hình: nhóm đang dùng mở sẵn, bật/tắt từng API mà bảng không đóng
+    pg.evaluate("closeAll(); updateComposer()"); pg.click("#btn-model"); pg.wait_for_timeout(300)
+    check(pg.locator("#sheet .gq.open[data-gq='gF'] .gm").count() == 3 and "3/3" in pg.locator("#sheet .gq[data-gq='gF'] .gq-c").inner_text(), "bảng chọn mô hình: nhóm đang dùng mở sẵn danh sách API (3/3)")
+    pg.locator("#sheet [data-keep='t:gF|gpA']").click(); pg.wait_for_timeout(200)
+    check(pg.evaluate("document.querySelector('#sheet').classList.contains('on')") and "2/3" in pg.locator("#sheet .gq[data-gq='gF'] .gq-c").inner_text() and pg.locator("#model-name .gcnt").inner_text() == "2/3", "tắt nhanh một API: bảng vẫn mở, số API cập nhật cả ở khung chat")
+    pg.locator("#sheet [data-keep='x:gR']").click(); pg.wait_for_timeout(150)
+    check(pg.locator("#sheet .gq.open[data-gq='gR']").count() == 1, "chạm ⌄ để mở xem nhanh nhóm khác")
+    pg.screenshot(path=os.path.join(SHOTS, "api_group_quick.png"))
+    pg.locator("#sheet [data-keep='t:gF|gpA']").click(); pg.wait_for_timeout(200)
+    check(pg.locator("#model-name .gcnt.ok").inner_text() == "3/3", "bật lại → khung chat hiện 3/3")
+    pg.evaluate("closeAll()")
     # bảng sửa nhóm: mỗi API một hàng, chạm để chọn, ↑↓ đổi thứ tự, đổi chế độ bằng nút gạt
     pg.set_viewport_size({"width": 380, "height": 830})
     pg.evaluate("closeAll(); editGroup('gF')"); pg.wait_for_timeout(350)
