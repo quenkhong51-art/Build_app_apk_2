@@ -470,3 +470,9 @@ mark.find-hit.cur{background:#FF7A1A !important;color:#fff !important;-webkit-te
 #find-bar .fb-n{color:var(--muted);white-space:nowrap;margin-right:2px}
 #find-bar button{border:none;background:transparent;color:inherit;font-size:17px;min-width:32px;height:32px;border-radius:16px;cursor:pointer}
 #find-bar button:active{background:var(--line)}
+
+/* thông báo tự động (lệnh nền, hẹn giờ) — gọn như dòng lệnh */
+.autog{margin:8px 0}
+.autonote .trb .term{max-height:260px}
+.autolog{margin-top:6px;font:12px var(--sans);color:var(--muted);overflow-wrap:anywhere}
+.autolog code{font:11.5px var(--mono)}

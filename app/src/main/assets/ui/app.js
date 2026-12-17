@@ -269,6 +269,34 @@ function toolRow(b, st, mi) {
     <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div>${v && v.view && v.view.kind === 'chart' ? `<div class="chartbox">${renderChart(v.view)}</div>` : ''}</span>`;
 }
 
+/* bản 232: THÔNG BÁO TỰ ĐỘNG (lệnh chạy nền xong/lỗi, việc hẹn giờ tới) hiện GỌN như dòng lệnh, bấm để mở 20 dòng cuối + đường dẫn log.
+   Nội dung gửi cho agent KHÔNG đổi — chỉ đổi cách hiện. Trả về true nếu đã hiện (không còn phần nào khác cần bong bóng). */
+function autoNoteHTML(mm, out) {
+  const full = mm.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
+  if (!/^(🔔 \[(Thông báo tự động|Automatic notice)\]|⏰ Việc hẹn giờ)/.test(full)) return false;
+  const mi = chat.messages.indexOf(mm), parts = full.split(/\n\n(?=🔔 \[|⏰ Việc hẹn giờ)/), rows = [], rest = [];
+  parts.forEach((t, k) => {
+    const id = `auto-${mm.ts || mi}-${k}`, isOpen = open.has(id);
+    let icon, verb, lab, ok, body;
+    const bg = t.match(/^🔔 \[(?:Thông báo tự động|Automatic notice)\] (?:Lệnh chạy nền|Background command) #(\S+) «([^»]*)» ([^\n]*?)\.?\n[^\n]*:\n([\s\S]*?)\n\((?:Log đầy đủ|Full log): ([^)]*)\)/);
+    const sc = !bg && t.match(/^⏰ Việc hẹn giờ «([^»]*)» \(([^)]*)\):\n([\s\S]*)$/);
+    if (bg) {
+      ok = !/lỗi|failed|exit [1-9]|dừng|killed|stopped/i.test(bg[3]);
+      icon = '🔔'; verb = 'Lệnh nền'; lab = `#${bg[1]} «${bg[2]}» · ${bg[3]}`;
+      body = `<pre class="term">${esc(bg[4] || '')}</pre><div class="autolog">Log đầy đủ: <code>${esc(bg[5])}</code></div>`;
+    } else if (sc) {
+      ok = true; icon = '⏰'; verb = 'Việc hẹn giờ'; lab = `«${sc[1]}» · ${sc[2]}`;
+      body = `<pre class="term">${esc(sc[3])}</pre>`;
+    } else { rest.push(t); return; }
+    const status = ok ? '<span class="okc">✓</span>' : '<span class="errc">!</span>';
+    rows.push(`<div class="tr autonote${isOpen ? ' open' : ''}" data-tid="${esc(id)}"><button class="trh"><span class="ti">${icon}</span><span class="tl"><b>${esc(verb)}</b> <code>${esc(lab.slice(0, 160))}</code></span><span class="ts">${status}</span>${IC.chev}</button><div class="trb">${isOpen ? body : ''}</div></div>`);
+  });
+  if (!rows.length) return false;
+  out.push(`<div class="tg autog" data-ui="${mi}">${rows.join('')}</div>`);
+  if (rest.length) out.push(`<div class="u"><div class="b">${fmtUserText(rest.join('\n\n'))}</div></div>`);
+  return true;
+}
+
 /* ───── vẽ đoạn chat ───── */
 const greet = () => { const h = new Date().getHours(); return h < 11 ? 'Chào buổi sáng' : h < 14 ? 'Chào buổi trưa' : h < 18 ? 'Chào buổi chiều' : 'Chào buổi tối'; };
 const SUGS = [
@@ -330,6 +358,7 @@ function render() {
       if (mm.role === 'user') {
         const texts = mm.content.filter(b => b.type === 'text');
         if (mm.direct) out.push(directHTML(mm));
+        else if (mm.auto && texts.length && autoNoteHTML(mm, out)) {}
         else if (texts.length) { const imgs = mm.content.filter(b => b.type === 'image'); if (imgs.length) out.push(`<div class="u-imgs">${imgs.map(b => `<img class="zoomable" src="data:${b.source.media_type};base64,${b.source.data}">`).join('')}</div>`); out.push(`<div class="u"><div class="b" data-ui="${chat.messages.indexOf(mm)}">${fmtUserText(texts.map(b => b.text).join('\n'))}</div></div>`); }
         j++; continue;
       }

@@ -1804,6 +1804,23 @@ with sync_playwright() as p:
     check(r["id"] in r["notice"] and "xong roi" in r["notice"] and "exit 3" in r["notice"], f"xong → agent tự được báo kèm các dòng cuối ({r['notice'][:120]!r})")
     check("xong roi" in r["st2"] and r["id"] in r["list"], "bg_status đọc được đầu ra và liệt kê lệnh nền")
     check(r["stopped"] == "stopped" and "Đã dừng" in r["stop"], "bg_stop dừng lệnh nền")
+    # thông báo tự động hiện GỌN như dòng lệnh (không còn bong bóng to), bấm mở thấy đầu ra và log
+    r = pg.evaluate("""() => { const c = chat; const out = {};
+      const n1 = '🔔 [Thông báo tự động] Lệnh chạy nền #bgx1 «build_x» bị lỗi (exit 135) sau 7 giây.\\n20 dòng cuối của đầu ra:\\nDONG-CUOI-XYZ\\nEXIT:1\\n(Log đầy đủ: /root/.octo-bg/bgx1.log). Hãy xử lý tiếp theo kết quả này.';
+      const n2 = '⏰ Việc hẹn giờ «sao lưu» (mỗi ngày 8:00):\\nSao lưu thư mục work';
+      c.messages.push({role:'user', auto:true, ts: 111, content:[{type:'text', text: n1 + '\\n\\n' + n2}]}); render();
+      const rows = [...document.querySelectorAll('#thread .autonote')];
+      out.n = rows.length; out.lab = rows.map(x => x.querySelector('.trh').textContent);
+      out.bubble = [...document.querySelectorAll('#thread .u .b')].some(b => b.textContent.includes('Thông báo tự động'));
+      out.err = !!(rows[0] && rows[0].querySelector('.errc')); out.ok = !!(rows[1] && rows[1].querySelector('.okc'));
+      rows[0].querySelector('.trh').click();
+      const r0 = document.querySelector('#thread .autonote'); out.body = r0 ? r0.querySelector('.trb').textContent : '';
+      out.agent = c.messages[c.messages.length - 1].content[0].text.includes('Hãy xử lý tiếp');
+      c.messages.pop(); render(); return out; }""")
+    check(r["n"] == 2 and not r["bubble"], f"thông báo tự động hiện thành dòng gọn như lệnh, không còn bong bóng ({r['n']}, {r['bubble']})")
+    check("#bgx1" in r["lab"][0] and "exit 135" in r["lab"][0] and r["err"] and r["ok"] and "sao lưu" in r["lab"][1], f"dòng thông báo ghi mã, tên, kết quả và dấu trạng thái {r['lab']}")
+    check("DONG-CUOI-XYZ" in r["body"] and "/root/.octo-bg/bgx1.log" in r["body"], "bấm dòng thông báo mở ra các dòng cuối và đường dẫn log")
+    check(r["agent"], "nội dung gửi cho agent không đổi")
 
     print("== Biểu đồ trong chat")
     r = pg.evaluate("""() => { const T = n => TOOLS.find(t => t.name === n); const c = chat; const out = {};
