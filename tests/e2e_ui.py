@@ -1636,7 +1636,8 @@ with sync_playwright() as p:
     for k in range(6):
         r = pg.evaluate("""(() => { const m = document.querySelector('mark.find-hit.cur'), sc = document.querySelector('#scroll');
           if (!m) return null; const r = m.getBoundingClientRect(), s = sc.getBoundingClientRect();
-          return [r.top >= s.top - 2 && r.bottom <= s.bottom + 2, Math.round(r.top + sc.scrollTop), m.textContent, document.querySelector('#find-bar .fb-n').textContent, !!document.querySelector('.flash')]; })()""")
+          const tr = m.closest('[data-tid]');   // khung hiển thị dựng lại quanh từng tin → so theo DÒNG CÔNG CỤ chứa chữ, không theo toạ độ
+          return [r.top >= s.top - 2 && r.bottom <= s.bottom + 2, tr ? tr.dataset.tid : '?', m.textContent, document.querySelector('#find-bar .fb-n').textContent, !!document.querySelector('.flash')]; })()""")
         seen.append(r)
         pg.evaluate("document.querySelector('#find-bar [data-f=\"next\"]').click()"); pg.wait_for_timeout(350)
     ok = all(x and x[0] and x[2].lower() == 'sdk' and not x[4] for x in seen) and len(set(x[1] for x in seen)) == len(seen)

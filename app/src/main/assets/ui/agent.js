@@ -204,6 +204,8 @@ async function runShell(chat, command, t) {
 }
 /* ───────────── Bộ nhớ hội thoại (RAG): tìm & đọc lại tin cũ — không tin nào bị xoá khi nén ───────────── */
 const _tokCache = new WeakMap();   // tin nhắn → token đã tách (tránh tách lại 2000 tin mỗi bước)
+const _normC = new Map();   // ký tự → ký tự không dấu (bảng nhớ cho History.norm)
+const _txtCache = new WeakMap();   // tin nhắn → chữ phẳng (History.text) — tin cũ không đổi nên khỏi dựng lại 100.000 lần mỗi lần tìm
 // từ quá phổ biến (đã bỏ dấu) — không dùng làm từ khoá tìm kiếm
 const STOP = new Set(('toi ban la va cua co khong cho de thi nay do cac nhung mot duoc trong voi khi da dang se roi lai nua cung con hay '
   + 'nhu the nao gi sao vay oi a nhe di ra vao len xuong lam xem giup dum minh no ho chung ta tu den tai vi neu ma hoac '
@@ -211,8 +213,16 @@ const STOP = new Set(('toi ban la va cua co khong cho de thi nay do cac nhung mo
   + 'you we they he she i me my your our what how why which when where who command cmd bash input output path content true false null').split(' '));
 const History = {
   // bỏ dấu tiếng Việt nhưng GIỮ độ dài chuỗi (để cắt đoạn trích đúng chỗ)
-  norm(s) {
-    return String(s || '').split('').map(ch => { const n = ch.normalize('NFD').replace(/[̀-ͯ]/g, ''); return (n ? n[0] : ' ').toLowerCase()[0] || ' '; }).join('').replace(/đ/g, 'd');
+  norm(s) {   // nhanh: chữ ASCII đi thẳng, chữ có dấu tra bảng nhớ (bản cũ normalize từng ký tự → chậm nhất khi tìm trong 100.000 tin)
+    s = String(s || ''); let o = '';
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 128) { o += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : s[i]; continue; }
+      const ch = s[i]; let r = _normC.get(ch);
+      if (r === undefined) { const n = ch.normalize('NFD').replace(/[̀-ͯ]/g, ''); r = (n ? n[0] : ' ').toLowerCase()[0] || ' '; if (r === 'đ') r = 'd'; _normC.set(ch, r); }
+      o += r;
+    }
+    return o;
   },
   toks(s) {
     const out = [];
@@ -226,6 +236,13 @@ const History = {
   /** Tin nhắn có số thứ tự cố định #1.. (bỏ ghi chú tóm tắt — chúng không phải tin thật). */
   list(chat) { return (chat.messages || []).filter(m => !m.summary); },
   text(m) {
+    const cc = _txtCache.get(m), ct = m.content;
+    if (cc && cc.c === ct && cc.n === (ct || []).length && cc.b === ((ct || [])[(ct || []).length - 1])) return cc.raw;
+    const raw = this._text(m);
+    if (m && typeof m === 'object') _txtCache.set(m, { c: ct, n: (ct || []).length, b: (ct || [])[(ct || []).length - 1], raw });
+    return raw;
+  },
+  _text(m) {
     return (m.content || []).map(b => b.type === 'text' ? b.text
       : b.type === 'tool_use' ? `→ ${b.name}(${clip(JSON.stringify(b.input || {}), 500)})`
       : b.type === 'tool_result' ? `⇐ ${b.is_error ? '[LỖI] ' : ''}${textOf(b.content)}` : '').filter(Boolean).join('\n');
@@ -269,15 +286,32 @@ const History = {
     for (const d of docs) { const c = this._doc(d.m, d.raw); d.t = c.t; d.tf = c.tf; d.keys = c.keys; d.nr = c.nr; }
     const N = docs.length, avg = docs.reduce((a, d) => a + d.t.length, 0) / N || 1, df = {};
     const pre = t => t.length >= 4 && !/^\d+$/.test(t);
-    const fOf = (d, t) => {   // tần suất khớp đủ, hoặc khớp tiền tố (×0.6)
-      if (d.tf[t]) return { f: d.tf[t], w: 1 };
-      if (!pre(t)) return null;
-      let f = 0; for (const k of d.keys) if (k.length > t.length && k.startsWith(t)) f += d.tf[k];
-      return f ? { f, w: 0.6 } : null;
-    };
-    for (const t of q) df[t] = docs.reduce((a, d) => a + (fOf(d, t) ? 1 : 0), 0);
+    // CHỈ MỤC NGƯỢC (từ → các tin chứa nó): chỉ chấm điểm tin có khớp, khớp tiền tố tra trên từ điển đã sắp xếp.
+    // Bản cũ duyệt MỌI từ của MỌI tin cho MỖI từ khoá → 100.000 tin mất ~3,4 giây mỗi lần tự nhớ lại.
+    // chỉ mục dùng lại giữa các lần tìm khi tập tin nhắn không đổi (tự nhớ lại chạy vài bước một lần trên cùng ~100.000 tin)
+    let sig = docs.length + ':'; { let sn = 0; for (const d of docs) sn += d.n * 31 + d.raw.length; sig += sn; }
+    const ic = History._idxCache;
+    let post, vocab = null;
+    if (ic && ic.sig === sig && ic.first === docs[0].m && ic.last === docs[docs.length - 1].m) { post = ic.post; vocab = ic.vocab; }
+    else {
+      post = new Map();
+      docs.forEach((d, i) => { for (const k of d.keys) { const a = post.get(k); if (a) a.push(i); else post.set(k, [i]); } });
+      History._idxCache = { sig, first: docs[0].m, last: docs[docs.length - 1].m, post, vocab: null };
+    }
+    const prefKeys = t => { if (!vocab) { vocab = [...post.keys()].sort(); if (History._idxCache && History._idxCache.post === post) History._idxCache.vocab = vocab; } let lo = 0, hi = vocab.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (vocab[mid] < t) lo = mid + 1; else hi = mid; } const out = []; for (let i = lo; i < vocab.length && vocab[i].startsWith(t); i++) if (vocab[i].length > t.length) out.push(vocab[i]); return out; };
+    const match = {};   // từ khoá → Map(chỉ số tin → {f, w}): khớp đủ, hoặc khớp tiền tố (×0.6) khi tin không có từ đủ
+    for (const t of q) {
+      const mm = new Map();
+      for (const i of (post.get(t) || [])) mm.set(i, { f: docs[i].tf[t], w: 1 });
+      if (pre(t)) for (const k of prefKeys(t)) for (const i of post.get(k)) { if (docs[i].tf[t]) continue; const r = mm.get(i); if (r) r.f += docs[i].tf[k]; else mm.set(i, { f: docs[i].tf[k], w: 0.6 }); }
+      match[t] = mm; df[t] = mm.size;
+    }
+    const fOf = (d, t) => match[t].get(d._i) || null;
     const nq = this.norm(typeof query === 'string' ? query : '').replace(/\s+/g, ' ').trim();
-    for (const d of docs) {
+    let cand = docs;
+    if (q.length) { const ids = new Set(); for (const t of q) for (const i of match[t].keys()) ids.add(i); cand = [...ids].map(i => docs[i]); }
+    docs.forEach((d, i) => { d._i = i; d.score = 0; });
+    for (const d of cand) {
       let sc = 0, hit = 0, rare = 0, spec = 0; const hits = [];
       for (const t of q) {
         const r = fOf(d, t); if (!r) continue;
@@ -1992,9 +2026,9 @@ function buildContext(messages, budget, opts) {
   const log = opts.log;   // (tuỳ chọn) mảng ghi lại từng bước để hiện trong Kiểm tra
   const tk = () => Math.round(total() / 2.6 / 100) / 10 + 'k';
   // (1) bỏ tin thô cũ NGOÀI mức tối thiểu (giữ ≥KEEP tin mới nhất) và KHÔNG đụng lượt hiện tại
-  let n0 = 0;
-  while (total() > budget && msgs.length > KEEP && !keep.has(msgs[0])) { msgs.shift(); clean(); n0++; }
-  clean();
+  // bỏ tin cũ nhất trong MỘT lượt duyệt (bản cũ shift từng tin rồi đếm lại toàn bộ → O(n²): 20.000 tin mất ~44 giây, 100.000 tin treo hàng chục phút)
+  const dropFront = minLen => { let tot = total(), i = 0; while (tot > budget && msgs.length - i > minLen && !keep.has(msgs[i])) { tot -= size(msgs[i]); i++; } if (i) msgs = msgs.slice(i); clean(); return i; };
+  const n0 = dropFront(KEEP);
   if (n0 && log) log.push(`Không gửi ${n0} tin cũ ngoài mức tối thiểu ${KEEP} tin → ~${tk()} token`);
   // (2) rút gọn output công cụ dài
   for (const lim of [12000, 4000]) { if (total() <= budget) break; const t0 = total(); shorten(lim); if (log && total() < t0) log.push(`Rút gọn kết quả công cụ dài hơn ${lim} ký tự → ~${tk()} token`); }
@@ -2010,8 +2044,7 @@ function buildContext(messages, budget, opts) {
   // (5) rút gọn mạnh hơn kết quả công cụ (vẫn giữ đủ số tin)
   if (total() > budget) { const t0 = total(); shorten(1500); if (log && total() < t0) log.push(`Rút gọn mạnh kết quả công cụ (≤1500 ký tự) → ~${tk()} token`); }
   // (6) BẤT ĐẮC DĨ: bỏ tin trong mức tối thiểu nhưng KHÔNG BAO GIỜ bỏ lượt hiện tại
-  let nk = 0;
-  while (total() > budget && msgs.length && !keep.has(msgs[0])) { msgs.shift(); clean(); nk++; }
+  const nk = total() > budget ? dropFront(0) : 0;
   if (nk && log) log.push(`⚠ Vẫn quá đầy dù đã bỏ hết bản nén cũ: phải bỏ ${nk} tin trong mức tối thiểu ${KEEP} tin → ~${tk()} token`);
   // (7) chỉ còn lượt hiện tại mà vẫn vượt → rút gọn MẠNH để nó vẫn vừa (thà cắt ngắn còn hơn gửi rỗng)
   if (total() > budget) { shorten(600); if (log) log.push(`⚠ Chỉ còn lượt hiện tại mà vẫn đầy: rút gọn kết quả công cụ còn ≤600 ký tự → ~${tk()} token`); }
@@ -2065,18 +2098,20 @@ KEEP command names, paths, numbers exact. DROP small talk. These are OLD past me
 
   /** TỰ trích THÔNG TIN từ các tin bị nén (không nhờ model): mỗi lệnh/thao tác + kết quả ngắn. Luôn giữ được dù model tóm tắt yếu. */
   _factsOf(chunk) {
-    const lines = [];
+    const lines = [], defs = new Map(allTools(this.settings).map(t => [t.name, t]));   // tra công cụ 1 lần (bản cũ dựng lại danh sách cho TỪNG lệnh)
+    const res = new Map(); for (const x of chunk) if (x.role === 'user') for (const c of (x.content || [])) if (c.type === 'tool_result') res.set(c.tool_use_id, c);
     for (const m of chunk) {
+      if (lines.length >= 24) break;
       if (m.role !== 'assistant') continue;
       for (const b of (m.content || [])) {
         if (b.type !== 'tool_use') continue;
         const inp = b.input || {};
         const what = String(inp.command || inp.cmd || inp.path || inp.file || inp.query || inp.url || JSON.stringify(inp).slice(0, 80) || '').replace(/\s+/g, ' ').trim().slice(0, 140);
-        const def = (allTools(this.settings).find(t => t.name === b.name) || {});
+        const def = defs.get(b.name) || {};
         const verb = def.icon ? def.icon + ' ' : '';
-        const tr = chunk.find(x => x.role === 'user' && (x.content || []).some(c => c.type === 'tool_result' && c.tool_use_id === b.id));
+        const rc = res.get(b.id);
         let out = '';
-        if (tr) { const rc = tr.content.find(c => c.type === 'tool_result' && c.tool_use_id === b.id); const t = textOf(rc.content).replace(/\s+/g, ' ').trim(); out = (rc.is_error ? '[LỖI] ' : '') + t.slice(0, 120); }
+        if (rc) { const t = textOf(rc.content).replace(/\s+/g, ' ').trim(); out = (rc.is_error ? '[LỖI] ' : '') + t.slice(0, 120); }
         lines.push(`• ${verb}${b.name}${what ? ` \`${what}\`` : ''}${out ? ` → ${out}` : ''}`);
       }
     }
@@ -2382,7 +2417,8 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       const raws = live(), avail = raws.length - KEEP;
       if (avail < 2) break;
       const cheap = llm >= MAXLLM;   // đã dùng hết lượt gọi model → nén RẺ, cụm lớn hơn để bắt kịp nhanh
-      let take = Math.min(cheap ? CHUNK * 3 : CHUNK, avail);
+      // tồn đọng RẤT lớn (vd 100.000 tin chưa nén): cụm rẻ to dần để bắt kịp trong ~40 vòng (bản cũ tối đa 400 vòng × 30 tin = 12.000 tin/lượt → lượt đầu gửi cả 88.000 tin)
+      let take = Math.min(cheap ? Math.max(CHUNK * 3, Math.ceil(avail / 40)) : CHUNK, avail);
       // ranh giới sạch: KHÔNG để tin giữ lại đầu tiên là tool_result mồ côi (tool_use của nó bị nén mất). Lùi tối đa vài bước, không sập về 1.
       let g = 0; while (take > 1 && g++ < CHUNK && raws[take] && raws[take].role === 'user' && raws[take].content.some(b => b.type === 'tool_result')) take--;
       if (take < 1) break;
