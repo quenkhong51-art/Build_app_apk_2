@@ -28,8 +28,7 @@ jobs:
           pip install -q aiohttp
           python3 kaggle/test_proxy.py
       - name: Kiểm thử tải nặng (1 → 100.000 tin)
-        timeout-minutes: 80
-        continue-on-error: true
+        timeout-minutes: 40
         run: |
           pip install -q playwright
           python -m playwright install --with-deps chromium > /dev/null

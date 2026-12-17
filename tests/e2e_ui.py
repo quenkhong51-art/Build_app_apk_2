@@ -1643,7 +1643,7 @@ with sync_playwright() as p:
     ok = all(x and x[0] and x[2].lower() == 'sdk' and not x[4] for x in seen) and len(set(x[1] for x in seen)) == len(seen)
     check(ok, f"600+ tin: mỗi lần ↓ đều tới chỗ khớp mới, chữ nằm trong dòng công cụ được mở ra và hiện trên màn hình ({seen})")
     pg.evaluate("document.querySelector('#find-bar [data-f=\"prev\"]').click()"); pg.wait_for_timeout(350)
-    r = pg.evaluate("(() => { const m = document.querySelector('mark.find-hit.cur'), sc = document.querySelector('#scroll'); return m ? Math.round(m.getBoundingClientRect().top + sc.scrollTop) : null; })()")
+    r = pg.evaluate("(() => { const m = document.querySelector('mark.find-hit.cur'), sc = document.querySelector('#scroll'); const tr = m && m.closest('[data-tid]'); return m ? (tr ? tr.dataset.tid : '?') : null; })()")
     check(r == seen[-1][1], f"nút ↑ quay lại đúng chỗ khớp trước ({r} vs {seen[-1][1]})")
     pg.evaluate("findClear(); FIND = null; findBarSync()")
     # chữ khớp nằm trong khối lệnh nền tối (bash, đầu ra dài) → phải tô nền rõ và cuộn khung lệnh tới đúng chữ
