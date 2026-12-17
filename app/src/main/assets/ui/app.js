@@ -622,6 +622,7 @@ setInterval(() => { try { if (!document.hidden) updateCtlBanner(); } catch (e) {
 let _ovTimer = null;
 function startOverlayTimer() { if (_ovTimer) return; _ovTimer = setInterval(() => { try { syncOverlay(); } catch (e) {} }, 800); }   // cập nhật overlay cả khi app chạy nền (rAF bị dừng, nhưng setInterval vẫn chạy)
 function stopOverlayTimer() { if (_ovTimer) { clearInterval(_ovTimer); _ovTimer = null; } }
+API_HOOK.onDrop = (f, cfg, msg) => { if (chat) pushEvent(chat, 'api', '⚙ Máy chủ không nhận tham số ' + f + ' → đã tự bỏ và gửi lại', (cfg.base || '') + ' · ' + (cfg.model || ''), msg || ''); };
 async function runAgent(c) {
   const st = runs[c.id] = { live: null, toolsRunning: new Set(), approval: null };
   startOverlayTimer();
@@ -1669,7 +1670,7 @@ function editProfile(id) {
       const msgs = [{ role: 'user', content: [{ type: 'text', text: 'Trả lời đúng một từ: OK' }] }];
       const r = await (c.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(Object.assign({}, c, { maxTokens: freeCap(c) }), 'Test', msgs, [], () => {}, {});   // bản cũ 20 token → model suy luận trả về rỗng
       const said = r.blocks.filter(b => b.type === 'text').map(b => b.text).join(' ').trim();
-      out('✓ Kết nối được — mô hình trả lời: ' + (said ? said.slice(0, 80) : '(' + emptyReason(r) + ')'));
+      out('✓ Kết nối được — mô hình trả lời: ' + (said ? said.slice(0, 80) : '(' + emptyReason(r) + ')') + (r.dropped && r.dropped.length ? ' · máy chủ không nhận tham số ' + r.dropped.join(', ') + ' nên app đã tự bỏ' : ''));
     } catch (e) { out('✕ ' + e.message.slice(0, 400)); }
   };
   f('pf-save').onclick = () => {

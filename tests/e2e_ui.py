@@ -155,6 +155,12 @@ class Mock(BaseHTTPRequestHandler):
                     f"Ý số {i}: nội dung khác nhau phần {i} để kéo dài câu trả lời mà không lặp lại đoạn nào." for i in range(14))
                 return self.sse(a_msg([a_text(0, slow, 60)], "end_turn"), delay=0.15)
             return self.sse(turn)
+        if self.path.startswith("/gemstrict/"):
+            # giống Gemini OpenAI-compat: từ chối tham số lạ bằng 400 dạng mảng JSON
+            bad = next((k for k in ("frequency_penalty", "presence_penalty") if k in body), None)
+            if bad:
+                return self.reply(400, json.dumps([{"error": {"code": 400, "message": f"Invalid JSON payload received. Unknown name \"{bad}\": Cannot find field.", "status": "INVALID_ARGUMENT"}}]))
+            return self.sse([{"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}, "[DONE]"])
         if self.path.startswith(("/small/", "/noprops/", "/flaky/")):
             toks = len(json.dumps(body["messages"], ensure_ascii=False)) // 4
             if self.path.startswith("/flaky/") and FLAKY["n"] == 0:
@@ -379,6 +385,20 @@ with sync_playwright() as p:
     check("kẹt lặp" not in _t and "tự dừng" not in _t, "model lặp text vô hạn KHÔNG còn tự dừng/báo lỗi")
     lb = [b for (p_, b, h) in REQS if p_.endswith("/chat/completions")][-1]
     check(bool(lb.get("max_tokens")) and lb.get("frequency_penalty") is not None, "request OpenAI có max_tokens + frequency_penalty")
+
+    print("== Máy chủ kiểu Gemini từ chối frequency_penalty → tự bỏ tham số và gửi lại")
+    n0 = len(REQS)
+    gr = pg.evaluate("""async () => { const msgs=[{role:'user',content:[{type:'text',text:'hi'}]}];
+      const cfg={base:'http://127.0.0.1:%d/gemstrict/v1', model:'g', provider:'custom', wire:'openai', maxTokens:100};
+      const r1 = await streamOpenAI(cfg,'S',msgs,[],()=>{},{}); const r2 = await streamOpenAI(cfg,'S',msgs,[],()=>{},{});
+      return {t1: r1.blocks.map(b=>b.text).join(''), d1: r1.dropped||[], t2: r2.blocks.map(b=>b.text).join(''), d2: r2.dropped||[]}; }""" % MOCK)
+    check(gr["t1"] == "OK" and sorted(gr["d1"]) == ["frequency_penalty", "presence_penalty"], "lỗi 400 Unknown name → tự bỏ đúng tham số rồi trả lời được")
+    gq = [b for (p_, b, h) in REQS[n0:] if p_.startswith("/gemstrict/")]
+    check(gr["t2"] == "OK" and gr["d2"] == [] and len(gq) == 4 and "frequency_penalty" not in gq[-1], "lần gọi sau nhớ đã bỏ (không gửi lại tham số, không thử lại)")
+    n0 = len(REQS)
+    gem = pg.evaluate("""async () => { const r = await streamOpenAI({base:'http://127.0.0.1:%d/gemstrict/v1beta/openai', model:'gemini', provider:'gemini', wire:'openai', maxTokens:100},'S',[{role:'user',content:[{type:'text',text:'hi'}]}],[],()=>{},{}); return (r.dropped||[]).length; }""" % MOCK)
+    gq = [b for (p_, b, h) in REQS[n0:] if p_.startswith("/gemstrict/")]
+    check(gem == 0 and len(gq) == 1 and "frequency_penalty" not in gq[0] and "presence_penalty" not in gq[0], "provider Gemini: không gửi frequency/presence_penalty ngay từ đầu")
 
     print("== Lặp lại cùng một lệnh nhiều lượt → KHÔNG tự dừng, chỉ nhắc [LẶP LẠI]")
     pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.antiStuckMode='off'; chat=newChat(); render()")

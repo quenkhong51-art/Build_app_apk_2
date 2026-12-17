@@ -1527,7 +1527,7 @@ function apiError(status, text) {
   return Object.assign(new Error(parseApiError(status, text)), { status, raw: String(text || '') });
 }
 function parseApiError(status, text) {
-  try { const j = JSON.parse(text); const m = (j.error && (j.error.message || j.error)) || j.message; if (m) return `${typeof m === 'string' ? m : JSON.stringify(m)} (HTTP ${status})`; } catch (e) {}
+  try { let j = JSON.parse(text); if (Array.isArray(j)) j = j[0] || {}; const m = (j.error && (j.error.message || j.error)) || j.message; if (m) return `${typeof m === 'string' ? m : JSON.stringify(m)} (HTTP ${status})`; } catch (e) {}
   if (status === 0) return 'Không kết nối được tới máy chủ mô hình: ' + clip(text, 200);
   return `HTTP ${status}: ${clip(text, 400)}`;
 }
@@ -1661,9 +1661,43 @@ function toOpenAI(system, messages, stripImages) {
   return out;
 }
 
+/* Tham số TUỲ CHỌN: vài máy chủ "OpenAI-compatible" (vd Gemini generativelanguage.googleapis.com/v1beta/openai)
+   trả 400 "Unknown name \"frequency_penalty\"". Gemini: không gửi phạt lặp. Máy chủ khác: gặp 400 nêu đúng tên
+   một tham số tuỳ chọn → bỏ tham số đó, thử lại, NHỚ theo base URL (các lần sau không gửi nữa) và ghi vào trang Kiểm tra. */
+const OPTIONAL_PARAMS = ['frequency_penalty', 'presence_penalty', 'logit_bias', 'seed', 'top_k', 'top_p', 'min_p', 'repetition_penalty', 'parallel_tool_calls', 'stream_options', 'max_tokens'];
+const paramDrops = {};                 // base URL → Set tên tham số đã bỏ
+const API_HOOK = { onDrop: null };     // app.js gắn hàm ghi sự kiện
+function noPenalty(cfg) { return cfg.provider === 'gemini' || /generativelanguage\.googleapis\.com/i.test(cfg.base || ''); }
+function unknownParam(status, raw) {
+  if (status !== 400 && status !== 422) return '';
+  const s = String(raw || '');
+  const pats = [/Unknown name \\*"([A-Za-z_]+)\\*"/i, /Unrecognized request arguments? supplied:?\s*([A-Za-z_]+)/i,
+    /unknown (?:field|parameter|argument)s?:?\s*[`'"\\]*([A-Za-z_]+)/i, /[`'"]([A-Za-z_]+)[`'"]\s*(?:is not supported|is not allowed|is not permitted|not supported)/i,
+    /\b([a-z_]+) is not supported/i, /Extra inputs are not permitted[\s\S]{0,200}?[`'"]([A-Za-z_]+)[`'"]/i, /property [`'"]?([A-Za-z_]+)[`'"]? is unsupported/i];
+  for (const r of pats) { const m = s.match(r); if (m && OPTIONAL_PARAMS.includes(m[1])) return m[1]; }
+  return '';
+}
 async function streamOpenAI(cfg, system, messages, tools, onUpdate, ctl) {
-  // max_tokens (chặn sinh vô hạn) + phạt lặp lại để model nhỏ đỡ kẹt lặp
-  const body = { model: cfg.model, max_tokens: cfg.maxTokens, messages: toOpenAI(system, messages, cfg.stripImages), stream: true, frequency_penalty: 0.3, presence_penalty: 0.3 };
+  const omit = paramDrops[cfg.base || ''] || (paramDrops[cfg.base || ''] = new Set());
+  const dropped = [];
+  for (let i = 0; ; i++) {
+    try {
+      const r = await streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omit);
+      if (dropped.length) r.dropped = dropped;
+      return r;
+    } catch (e) {
+      const f = i < 4 && e && !e.aborted ? unknownParam(e.status, e.raw) : '';
+      if (!f || omit.has(f)) throw e;
+      omit.add(f); dropped.push(f);
+      try { API_HOOK.onDrop && API_HOOK.onDrop(f, cfg, e.message); } catch (x) {}
+    }
+  }
+}
+async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omit) {
+  // max_tokens (chặn sinh vô hạn) + phạt lặp lại để model nhỏ đỡ kẹt lặp (trừ Gemini: không nhận)
+  const body = { model: cfg.model, max_tokens: cfg.maxTokens, messages: toOpenAI(system, messages, cfg.stripImages), stream: true };
+  if (!noPenalty(cfg)) { body.frequency_penalty = 0.3; body.presence_penalty = 0.3; }
+  if (omit) for (const f of omit) delete body[f];
   if (tools.length) body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: toolDesc(t), parameters: t.input_schema } }));
   const headers = { 'content-type': 'application/json' };
   if (cfg.key) headers.authorization = 'Bearer ' + cfg.key;
