@@ -866,3 +866,6 @@
 875|timed out
 876|no longer running
 877|Choose a model
+878|Anti-stuck
+879|told the model to change course
+880|Automatic message

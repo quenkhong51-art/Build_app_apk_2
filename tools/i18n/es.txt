@@ -866,3 +866,6 @@
 875|tiempo agotado
 876|ya no se ejecuta
 877|Elegir modelo
+878|Antibloqueo
+879|pidió al modelo cambiar de rumbo
+880|Mensaje automático

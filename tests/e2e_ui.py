@@ -2051,6 +2051,22 @@ with sync_playwright() as p:
       out.chip = (document.querySelector('#thread .tr[data-tid="tu_pill"] .bgst.err') || {}).textContent || '';
       c.messages = c.messages.filter(m => m.ts !== 222); delete c.views.tu_pill; settings.bgAutoTurn = true; render(); return out; }""")
     check(r["hidden"] and "đã dừng" in r["chip"], f"bấm Dừng → ô đếm ẩn, nhãn đổi thành đã dừng ({r['chip']!r})")
+    # nhắc chống kẹt và mọi tin app tự chèn: dòng gọn, không bao giờ là bong bóng; nội dung gửi model giữ nguyên
+    r2 = pg.evaluate("""() => { const c = chat; const out = {};
+      const w = '⚠ Có vẻ bạn đang LẶP LẠI thông tin/thao tác đã biết, hoặc đi SAI hướng tới mục tiêu. Đang lặp build. Hãy XEM LẠI và CHỈNH hướng đi.';
+      c.messages.push({role:'user', auto:true, ts: 333, content:[{type:'text', text: w}]});
+      c.messages.push({role:'user', auto:true, ts: 334, content:[{type:'text', text: 'Một thông báo hệ thống khác'}]}); render();
+      out.bubble = [...document.querySelectorAll('#thread .u .b')].some(b => /LẶP LẠI|thông báo hệ thống khác/.test(b.textContent));
+      const r = document.querySelector('#thread .autonote[data-tid="auto-333-0"]'); out.lab = r ? r.querySelector('.trh').textContent : '';
+      out.warn = !!(r && r.querySelector('.warnc'));
+      out.gen = !!document.querySelector('#thread .autonote[data-tid="auto-334-0"]');
+      if (r) r.querySelector('.trh').click();
+      const r1 = document.querySelector('#thread .autonote[data-tid="auto-333-0"]'); out.body = r1 ? r1.querySelector('.trb').textContent : '';
+      out.sent = c.messages.find(m => m.ts === 333).content[0].text === w;
+      c.messages = c.messages.filter(m => m.ts !== 333 && m.ts !== 334); render(); return out; }""")
+    check(not r2["bubble"] and "Chống kẹt" in r2["lab"] and "nhắc model đổi hướng" in r2["lab"] and r2["warn"], f"nhắc chống kẹt hiện thành dòng gọn, không còn bong bóng ({r2['lab']!r})")
+    check("Đang lặp build" in r2["body"] and r2["sent"], "chạm dòng chống kẹt → mở đủ nội dung; nội dung gửi model giữ nguyên")
+    check(r2["gen"], "tin tự động khác cũng hiện thành dòng gọn")
     # thông báo tự động hiện GỌN như dòng lệnh (không còn bong bóng to), bấm mở thấy đầu ra và log
     r = pg.evaluate("""() => { const c = chat; const out = {};
       const n1 = '🔔 [Thông báo tự động] Lệnh chạy nền #bgx1 «build_x» bị lỗi (exit 135) sau 7 giây.\\n20 dòng cuối của đầu ra:\\nDONG-CUOI-XYZ\\nEXIT:1\\n(Log đầy đủ: /root/.octo-bg/bgx1.log). Hãy xử lý tiếp theo kết quả này.';

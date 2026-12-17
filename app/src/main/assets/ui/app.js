@@ -405,11 +405,12 @@ function toolRow(b, st, mi) {
    Nội dung gửi cho agent KHÔNG đổi — chỉ đổi cách hiện. Trả về true nếu đã hiện (không còn phần nào khác cần bong bóng). */
 function autoNoteHTML(mm, out) {
   const full = mm.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
-  if (!/^(🔔 \[(Thông báo tự động|Automatic notice)\]|⏰ Việc hẹn giờ)/.test(full)) return false;
+  // mm.auto = tin do app tự chèn (không phải người dùng gõ) → luôn hiện thành dòng gọn, không bao giờ là bong bóng
   const mi = chat.messages.indexOf(mm), parts = full.split(/\n\n(?=🔔 \[|⏰ Việc hẹn giờ)/), rows = [], rest = [];
+  const tm = mm.ts ? new Date(mm.ts) : null, hm = tm ? `${String(tm.getHours()).padStart(2, '0')}:${String(tm.getMinutes()).padStart(2, '0')}` : '';
   parts.forEach((t, k) => {
     const id = `auto-${mm.ts || mi}-${k}`, isOpen = open.has(id);
-    let icon, verb, lab, ok, body;
+    let icon, verb, lab, ok, body, warn = false;
     const bg = t.match(/^🔔 \[(?:Thông báo tự động|Automatic notice)\] (?:Lệnh chạy nền|Background command) #(\S+) «([^»]*)» ([^\n]*?)\.?\n[^\n]*:\n([\s\S]*?)\n\((?:Log đầy đủ|Full log): ([^)]*)\)/);
     const sc = !bg && t.match(/^⏰ Việc hẹn giờ «([^»]*)» \(([^)]*)\):\n([\s\S]*)$/);
     if (bg) {
@@ -419,9 +420,15 @@ function autoNoteHTML(mm, out) {
     } else if (sc) {
       ok = true; icon = '⏰'; verb = 'Việc hẹn giờ'; lab = `«${sc[1]}» · ${sc[2]}`;
       body = `<pre class="term">${esc(sc[3])}</pre>`;
+    } else if (/^⚠ (Có vẻ bạn đang LẶP LẠI|It looks like you are REPEATING)/.test(t)) {
+      warn = true; icon = '🧭'; verb = 'Chống kẹt'; lab = 'nhắc model đổi hướng' + (hm ? ' · ' + hm : '');
+      body = `<div class="autotext" data-noi18n>${esc(t)}</div>`;
+    } else if (mm.auto) {
+      ok = true; icon = 'ℹ️'; verb = 'Tin tự động'; lab = t.split('\n')[0].replace(/\s+/g, ' ').slice(0, 80) + (hm ? ' · ' + hm : '');
+      body = `<div class="autotext" data-noi18n>${esc(t)}</div>`;
     } else { rest.push(t); return; }
-    const status = ok ? '<span class="okc">✓</span>' : '<span class="errc">!</span>';
-    rows.push(`<div class="tr autonote${isOpen ? ' open' : ''}" data-tid="${esc(id)}"><button class="trh"><span class="ti">${icon}</span><span class="tl"><b>${esc(verb)}</b> <code>${esc(lab.slice(0, 160))}</code></span><span class="ts">${status}</span>${IC.chev}</button><div class="trb">${isOpen ? body : ''}</div></div>`);
+    const status = warn ? '<span class="warnc">⚠</span>' : ok ? '<span class="okc">✓</span>' : '<span class="errc">!</span>';
+    rows.push(`<div class="tr autonote${isOpen ? ' open' : ''}" data-tid="${esc(id)}"><button class="trh"><span class="ti">${icon}</span><span class="tl"><b>${esc(verb)}</b> ${warn ? `<small class="alab"><span>nhắc model đổi hướng</span>${hm ? ' · ' + hm : ''}</small>` : `<code>${esc(lab.slice(0, 160))}</code>`}</span><span class="ts">${status}</span>${IC.chev}</button><div class="trb">${isOpen ? body : ''}</div></div>`);
   });
   if (!rows.length) return false;
   out.push(`<div class="tg autog" data-ui="${mi}">${rows.join('')}</div>`);
