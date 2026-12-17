@@ -838,3 +838,4 @@
 847|Ver las API del grupo
 848|API disponibles / total
 849|Desactivada a mano
+850|Posición de la API en uso en el grupo

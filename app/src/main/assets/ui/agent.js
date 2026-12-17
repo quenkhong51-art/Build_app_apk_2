@@ -1540,7 +1540,7 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
         const bad = cfgProblem(mc); if (bad) throw new Error(bad);
         const r = await (mc.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(mc, system, messages, tools, onUpdate, ctl);
         g.fails[p.id] = 0;
-        r.model = mc.model; r.servedBy = name;
+        r.model = mc.model; r.servedBy = name; g.lastId = p.id;
         hook('api', `⇄ Nhóm «${g.name}» (${g.mode === 'roundrobin' ? 'xoay vòng' : 'dự phòng'}) · trả lời bởi ${name}`, (i ? `đã thử ${i} API lỗi trước đó · ` : '') + mc.base + ' · ' + mc.model);
         if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
         return r;

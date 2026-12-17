@@ -848,5 +848,6 @@
 "⛔ Đã TẮT {} trong nhóm «{}» vì lỗi {} lần liên tiếp — chuyển sang API kế",
 "Xem API trong nhóm",
 "API dùng được / tổng số",
-"Tắt tay"
+"Tắt tay",
+"Thứ tự API đang dùng trong nhóm"
 ]

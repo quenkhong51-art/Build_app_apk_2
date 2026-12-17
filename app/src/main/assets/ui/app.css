@@ -543,3 +543,6 @@ mark.find-hit.cur{background:#FF7A1A !important;color:#fff !important;-webkit-te
 .gcnt.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
 .gcnt.part{color:#b7791f;background:color-mix(in srgb,#b7791f 15%,transparent)}
 .gcnt.none{color:var(--err);background:color-mix(in srgb,var(--err) 15%,transparent)}
+.gnum{display:inline-grid;place-items:center;margin-left:4px;min-width:17px;height:17px;padding:0 4px;border-radius:9px;font-size:11px;font-weight:700;background:var(--accent);color:var(--accent-fg);vertical-align:1px;box-sizing:border-box}
+.gm.cur{box-shadow:inset 0 0 0 1.5px var(--accent)}
+.gm.cur .gm-n{background:var(--accent);color:var(--accent-fg)}

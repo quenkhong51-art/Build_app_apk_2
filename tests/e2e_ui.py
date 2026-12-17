@@ -480,6 +480,8 @@ with sync_playwright() as p:
     gm = pg.evaluate("(() => { const a = chat.messages.filter(m => m.role==='assistant'); return a.length ? a[a.length-1].model : ''; })()")
     gev = pg.evaluate("(inspOf(chat).events||[]).filter(e=>e.kind==='api').map(e=>e.text)")
     check(gm == "m-srvA" and any("trả lời bởi A" in t for t in gev), "agent chạy qua nhóm: tin ghi đúng model đã trả lời, trang Kiểm tra ghi API đã trả lời")
+    check(pg.locator("#model-name .gnum").inner_text() == "2", "khung chat hiện số thứ tự API vừa trả lời (A là API số 2 trong nhóm)")
+    check("trả lời bởi" not in pg.locator("#toast").inner_text(), "không còn thông báo nổi 'trả lời bởi'")
     pg.evaluate("openSettings('groups')"); pg.wait_for_timeout(300)
     check(pg.locator("#grp-list .gm.off").count() >= 1 and "Tắt vì lỗi 2 lần liên tiếp" in pg.locator("#grp-list").inner_text(), "Cài đặt: API bị tắt hiện đỏ kèm lý do")
     pg.screenshot(path=os.path.join(SHOTS, "api_groups.png"))

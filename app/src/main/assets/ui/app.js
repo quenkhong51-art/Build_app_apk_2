@@ -101,14 +101,14 @@ function pushPrompt(c, sys, ctx, cfg) {
   if (d.prompts.length > 5) d.prompts.length = 5;
   if (c === chat && $('#inspectpage').classList.contains('on')) openInspect();
 }
-function pushEvent(c, kind, text, detail, body) {
+function pushEvent(c, kind, text, detail, body, quiet) {
   const d = inspOf(c);
   d.events.unshift({ t: Date.now(), kind, text, detail: detail || '', body: body || '' });
   // bản 232: giới hạn THEO TỪNG LOẠI (bản cũ giới hạn 60 tổng → mục nén/lưu file đẩy mất các lần kiểm tra kẹt)
   let same = 0;
   for (let i = 0; i < d.events.length; i++) if (d.events[i].kind === kind && ++same > 40) { d.events.splice(i, 1); i--; }
   if (d.events.length > 300) d.events.length = 300;
-  if (kind !== 'recall' && kind !== 'stuck-detect' && kind !== 'memory') toast(text);   // báo tiến trình ngay (nhớ lại / phát hiện lặp / ghi nhớ thì chỉ ghi vào Kiểm tra, không toast)
+  if (!quiet && kind !== 'recall' && kind !== 'stuck-detect' && kind !== 'memory') toast(text);   // báo tiến trình ngay (nhớ lại / phát hiện lặp / ghi nhớ thì chỉ ghi vào Kiểm tra, không toast)
   if (c === chat && $('#inspectpage').classList.contains('on')) openInspect();
 }
 
@@ -166,14 +166,20 @@ function deleteGroup(id) {
   if (settings.activeProfile === id) settings.activeProfile = profiles()[0] ? profiles()[0].id : null;
   saveSettings(); updateComposer();
 }
-API_HOOK.onGroup = (kind, text, detail) => { if (chat) pushEvent(chat, kind, text, detail, ''); };
+API_HOOK.onGroup = (kind, text, detail) => { if (chat) pushEvent(chat, kind, text, detail, '', true); try { updateComposer(); } catch (e) {} };   // chỉ ghi vào Kiểm tra, không hiện thông báo nổi
 API_HOOK.save = () => saveSettings();
 API_HOOK.onDisable = (name, gname, why) => { try { updateComposer(); } catch (e) {} toast('⛔ Đã đóng ' + name + ' trong nhóm ' + gname); try { if (!document.hasFocus()) Host.call('notify', 'Octopus', '⛔ Đã đóng ' + name + ' trong nhóm ' + gname + ': ' + why.slice(0, 120)); } catch (e) {} };
+/** Vị trí (1, 2, 3…) trong nhóm của API vừa trả lời; chưa gọi lần nào (hoặc API đó đã tắt) thì là API sẽ được dùng tiếp. */
+function groupCurIdx(g) {
+  const mem = g.members || [], off = g.disabled || {}, ok = id => profiles().some(p => p.id === id) && !off[id];
+  if (g.lastId && ok(g.lastId)) return mem.indexOf(g.lastId) + 1;
+  const k = mem.findIndex(ok); return k + 1;
+}
 /** Một API trong nhóm: số thứ tự, tên, trạng thái, công tắc bật/tắt nhanh. */
 function gmOffWhy(o) { return o.manual ? 'Bạn đã tắt API này' : `Tắt vì lỗi ${GROUP_MAX_FAILS} lần liên tiếp: ${String(o.reason || '').slice(0, 160)}`; }
 function gmRowHTML(g, p, i) {
   const o = (g.disabled || {})[p.id];
-  return `<div class="gm${o ? ' off' : ''}"><span class="gm-n">${i + 1}</span><span class="gm-t"><b>${esc(profileName(p))}</b><small>${o ? esc(gmOffWhy(o)) : pSub(p)}</small></span><span class="sw${o ? '' : ' on'}" role="switch" aria-checked="${o ? 'false' : 'true'}" data-gtog="${esc(g.id)}|${esc(p.id)}"></span></div>`;
+  return `<div class="gm${o ? ' off' : ''}${!o && groupCurIdx(g) === i + 1 ? ' cur' : ''}"><span class="gm-n">${i + 1}</span><span class="gm-t"><b>${esc(profileName(p))}</b><small>${o ? esc(gmOffWhy(o)) : pSub(p)}</small></span><span class="sw${o ? '' : ' on'}" role="switch" aria-checked="${o ? 'false' : 'true'}" data-gtog="${esc(g.id)}|${esc(p.id)}"></span></div>`;
 }
 /** Bật / tắt nhanh một API trong nhóm (tắt tay → không tự bật lại). Trả về trạng thái mới (true = bật). */
 function toggleGroupMember(gid, pid) {
@@ -857,7 +863,7 @@ function updateComposer() {
   const ap = getActive(), ag = activeGroup(settings);
   const cm = ap && ap.provider === 'anthropic' && CLAUDE_MODELS.find(m => m.id === ap.model);
   if (ag) { const live = groupMembers(settings, ag).length, tot = (ag.members || []).filter(id => profiles().some(p => p.id === id)).length;
-    $('#model-name').innerHTML = esc(('⇄ ' + (ag.name || 'Nhóm API')).slice(0, 22)) + `<span class="gcnt ${live === tot ? 'ok' : live ? 'part' : 'none'}" title="API dùng được / tổng số">${live}/${tot}</span>`; return; }
+    $('#model-name').innerHTML = esc(('⇄ ' + (ag.name || 'Nhóm API')).slice(0, 22)) + `<span class="gcnt ${live === tot ? 'ok' : live ? 'part' : 'none'}" title="API dùng được / tổng số">${live}/${tot}</span>` + (live ? `<span class="gnum" title="Thứ tự API đang dùng trong nhóm">${groupCurIdx(ag)}</span>` : ''); return; }
   $('#model-name').textContent = !ap ? 'Thêm mô hình' : cm && !(ap.name || '').trim() ? cm.name : profileName(ap).slice(0, 26);
 }
 inp.addEventListener('input', () => { autosize(); updateComposer(); draftSave(); });
