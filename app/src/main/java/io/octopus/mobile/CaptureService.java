@@ -36,10 +36,11 @@ public class CaptureService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        I18n.ensure(this);
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null) nm.createNotificationChannel(new NotificationChannel(CH, "Octopus — chụp màn hình", NotificationManager.IMPORTANCE_LOW));
+            if (nm != null) nm.createNotificationChannel(new NotificationChannel(CH, I18n.t("Octopus — chụp màn hình"), NotificationManager.IMPORTANCE_LOW));
             b = new Notification.Builder(this, CH);
         } else {
             b = new Notification.Builder(this);
@@ -48,8 +49,8 @@ public class CaptureService extends Service {
                 new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
         Notification n = b.setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle("Octopus có thể chụp màn hình")
-                .setContentText("Đang giữ quyền chụp để điều khiển — chạm để mở")
+                .setContentTitle(I18n.t("Octopus có thể chụp màn hình"))
+                .setContentText(I18n.t("Đang giữ quyền chụp để điều khiển — chạm để mở"))
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .build();

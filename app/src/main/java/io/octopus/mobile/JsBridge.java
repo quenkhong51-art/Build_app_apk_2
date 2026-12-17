@@ -262,7 +262,7 @@ class JsBridge {
         act.main.post(() -> {
             ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("octopus", text));
-            if (Build.VERSION.SDK_INT < 33) act.toast("Đã sao chép");
+            if (Build.VERSION.SDK_INT < 33) act.toast(I18n.t("Đã sao chép"));
         });
     }
 
@@ -344,6 +344,9 @@ class JsBridge {
     @JavascriptInterface public void bubbleAlways(boolean on) { act.ovAlways = on; }
 
     @JavascriptInterface public void progress(String status, boolean show) { act.progressNotif(status, show); }
+
+    /** Giao diện web gửi bảng chữ của ngôn ngữ đang chọn (để thông báo, bong bóng nổi, trình duyệt cùng ngôn ngữ). */
+    @JavascriptInterface public void setI18n(String lang, String json) { I18n.set(act, lang, json); act.runOnUiThread(act::onI18nChanged); }
 
     @JavascriptInterface public boolean capStatus() { return act.screenCap.hasPermission(); }
     @JavascriptInterface public void capRequest(String id) { act.requestProjection(id); }

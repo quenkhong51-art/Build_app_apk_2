@@ -476,3 +476,5 @@ mark.find-hit.cur{background:#FF7A1A !important;color:#fff !important;-webkit-te
 .autonote .trb .term{max-height:260px}
 .autolog{margin-top:6px;font:12px var(--sans);color:var(--muted);overflow-wrap:anywhere}
 .autolog code{font:11.5px var(--mono)}
+
+#s-lang{max-width:100%;width:100%;margin-top:8px;font-size:15px}

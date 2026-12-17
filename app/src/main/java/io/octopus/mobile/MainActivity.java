@@ -63,6 +63,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        I18n.ensure(this);
         instance = this;
         linux = new LinuxEnv(this);
         root = new RootShell(this);
@@ -136,7 +137,7 @@ public class MainActivity extends Activity {
                 new android.app.AlertDialog.Builder(MainActivity.this)
                     .setMessage(msg)
                     .setPositiveButton("OK", (d, w) -> r.confirm())
-                    .setNegativeButton("Huỷ", (d, w) -> r.cancel())
+                    .setNegativeButton(I18n.t("Huỷ"), (d, w) -> r.cancel())
                     .setOnCancelListener(d -> r.cancel())
                     .show();
                 return true;
@@ -164,7 +165,7 @@ public class MainActivity extends Activity {
                     .setTitle(msg == null ? "" : msg)
                     .setView(wrap)
                     .setPositiveButton("OK", (d, w) -> r.confirm(in.getText().toString()))
-                    .setNegativeButton("Huỷ", (d, w) -> r.cancel())
+                    .setNegativeButton(I18n.t("Huỷ"), (d, w) -> r.cancel())
                     .setOnCancelListener(d -> r.cancel())
                     .show();
                 return true;
@@ -375,7 +376,7 @@ public class MainActivity extends Activity {
             startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:" + getPackageName())));
         } catch (Exception e) {
-            toast("Mở Cài đặt › Hiển thị trên ứng dụng khác để cấp quyền");
+            toast(I18n.t("Mở Cài đặt › Hiển thị trên ứng dụng khác để cấp quyền"));
         }
     }
 
@@ -541,7 +542,7 @@ public class MainActivity extends Activity {
                 android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         r2lp.topMargin = dp(6); row2.setLayoutParams(r2lp);
         android.widget.TextView szlb = new android.widget.TextView(this);
-        szlb.setText("Cỡ"); szlb.setTextColor(0xFFBFBFBF); szlb.setTextSize(12); szlb.setPadding(0, 0, dp(6), 0);
+        szlb.setText(I18n.t("Cỡ")); szlb.setTextColor(0xFFBFBFBF); szlb.setTextSize(12); szlb.setPadding(0, 0, dp(6), 0);
         row2.addView(szlb);
         row2.addView(sizeBtn("↔−", -dp(28), 0, wm));   // hẹp
         row2.addView(sizeBtn("↔+", dp(28), 0, wm));    // rộng
@@ -559,7 +560,7 @@ public class MainActivity extends Activity {
                 android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         brlp.topMargin = dp(8); overlayBtnRow.setLayoutParams(brlp);
         // Nút "Dừng" đã CHUYỂN xuống nút gửi (⏹) ở hàng ô chat — xem overlaySend bên dưới. Hàng này chỉ còn "Mở app".
-        android.widget.TextView open = pill("Mở app", 0xFF3B82F6);
+        android.widget.TextView open = pill(I18n.t("Mở app"), 0xFF3B82F6);
         open.setOnClickListener(v -> bringToFront());
         overlayBtnRow.addView(open);
         card.addView(overlayBtnRow);
@@ -572,20 +573,20 @@ public class MainActivity extends Activity {
                 android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         cflp.topMargin = dp(8); overlayConfirmRow.setLayoutParams(cflp);
         android.widget.TextView q = new android.widget.TextView(this);
-        q.setText("Dừng tác vụ?"); q.setTextColor(0xFFECECEC); q.setTextSize(13); q.setPadding(0, 0, dp(10), 0);
+        q.setText(I18n.t("Dừng tác vụ?")); q.setTextColor(0xFFECECEC); q.setTextSize(13); q.setPadding(0, 0, dp(10), 0);
         overlayConfirmRow.addView(q);
-        android.widget.TextView yes = pill("Dừng", 0xFFEF4444);
+        android.widget.TextView yes = pill(I18n.t("Dừng"), 0xFFEF4444);
         yes.setOnClickListener(v -> {
             js("window.__stopRun&&window.__stopRun()");
-            ovStatus = "⏹ Đã dừng"; overlayText.setText(ovStatus);
-            toast("✓ Đã hủy tác vụ");
+            ovStatus = I18n.t("⏹ Đã dừng"); overlayText.setText(ovStatus);
+            toast(I18n.t("✓ Đã hủy tác vụ"));
             overlayConfirmRow.setVisibility(android.view.View.GONE);
             overlayBtnRow.setVisibility(android.view.View.VISIBLE);
         });
         android.widget.LinearLayout.LayoutParams ylp = new android.widget.LinearLayout.LayoutParams(
                 android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         ylp.rightMargin = dp(12); overlayConfirmRow.addView(yes, ylp);
-        android.widget.TextView no = pill("Không", 0xFF555555);
+        android.widget.TextView no = pill(I18n.t("Không"), 0xFF555555);
         no.setOnClickListener(v -> {
             overlayConfirmRow.setVisibility(android.view.View.GONE);
             overlayBtnRow.setVisibility(android.view.View.VISIBLE);
@@ -636,7 +637,7 @@ public class MainActivity extends Activity {
                 android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         cplp.topMargin = dp(8); overlayCompose.setLayoutParams(cplp);
         overlayInput = new android.widget.EditText(this);
-        overlayInput.setHint("Nhắn Octopus…");
+        overlayInput.setHint(I18n.t("Nhắn Octopus…"));
         overlayInput.setTextSize(13.5f);
         overlayInput.setMaxLines(3);
         overlayInput.setPadding(dp(12), dp(7), dp(12), dp(7));
@@ -677,7 +678,7 @@ public class MainActivity extends Activity {
                 android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         botlp.topMargin = dp(2); bottom.setLayoutParams(botlp);
         android.widget.TextView hint = new android.widget.TextView(this);
-        hint.setText("kéo ⤡ góc để đổi cỡ"); hint.setTextColor(0x66FFFFFF); hint.setTextSize(10.5f);
+        hint.setText(I18n.t("kéo ⤡ góc để đổi cỡ")); hint.setTextColor(0x66FFFFFF); hint.setTextSize(10.5f);
         bottom.addView(hint, new android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         overlayResize = new android.widget.TextView(this);
         overlayResize.setText("⤡"); overlayResize.setTextColor(0xCCFFFFFF); overlayResize.setTextSize(22);
@@ -816,7 +817,7 @@ public class MainActivity extends Activity {
         lp.leftMargin = dp(8); s.setLayoutParams(lp);
         s.setOnClickListener(v -> {
             ovBgIdx = idx; applyCardBg(); ovSavePrefs(); renderOverlay(wm);
-            toast("Nền: " + OV_BG_NAME[idx]);
+            toast(I18n.t("Nền:") + " " + I18n.t(OV_BG_NAME[idx]));
         });
         overlaySwatch[idx] = s;
         return s;
@@ -924,7 +925,7 @@ public class MainActivity extends Activity {
         int cMsg = light ? 0xFF2A2A2A : 0xFFDADADA;      // chữ tin nhắn
         int cDim = light ? 0x66000000 : 0x66FFFFFF;      // chữ mờ / gợi ý
         int cDiv = light ? 0x22000000 : 0x1AFFFFFF;      // đường kẻ ngăn cách
-        overlayText.setText(ovStatus == null || ovStatus.isEmpty() ? "Octopus — nhắn hoặc chọn phiên" : ovStatus);
+        overlayText.setText(ovStatus == null || ovStatus.isEmpty() ? I18n.t("Octopus — nhắn hoặc chọn phiên") : ovStatus);
         overlayText.setTextColor(cText);
         if (overlayGear != null) overlayGear.setTextColor(ovCtrlOpen ? 0xFF8AB4F8 : cText);
         if (overlayResize != null) overlayResize.setTextColor(cText);
@@ -934,7 +935,7 @@ public class MainActivity extends Activity {
             overlayTiny.setVisibility(tiny ? android.view.View.VISIBLE : android.view.View.GONE);
             if (tiny && overlayTinyText != null) {
                 String pr = planFraction(ovStatus);
-                overlayTinyText.setText(pr.isEmpty() ? "Đang chạy" : pr);
+                overlayTinyText.setText(pr.isEmpty() ? I18n.t("Đang chạy") : pr);
                 overlayTinyText.setTextColor(cText);
             }
         }
@@ -1008,13 +1009,19 @@ public class MainActivity extends Activity {
             }
             if (ovMsgs.isEmpty()) {
                 android.widget.TextView t = new android.widget.TextView(this);
-                t.setText("(chưa có tin nhắn)"); t.setTextColor(cDim); t.setTextSize(12);
+                t.setText(I18n.t("(chưa có tin nhắn)")); t.setTextColor(cDim); t.setTextSize(12);
                 overlayMsgBox.addView(t);
             }
         }
         overlayLp.width = tiny ? android.view.WindowManager.LayoutParams.WRAP_CONTENT : ovW;   // tí hon ôm sát; đầy đủ theo bề rộng đã chọn
         overlayLp.height = android.view.WindowManager.LayoutParams.WRAP_CONTENT;   // LUÔN ôm sát nội dung — không khoảng trống thừa
         try { wm.updateViewLayout(overlayView, overlayLp); } catch (Exception ignored) { }
+    }
+
+    /** Người dùng đổi ngôn ngữ giao diện: cập nhật chữ cố định của trình duyệt; cửa sổ nổi dựng lại theo ngôn ngữ mới. */
+    void onI18nChanged() {
+        try { if (browser != null) browser.relabel(); } catch (Exception ignored) { }
+        try { if (overlayView != null && !FG) { String keep = ovStatus; hideOverlay(); ovStatus = keep; } } catch (Exception ignored) { }
     }
 
     void hideOverlay() {
@@ -1087,17 +1094,17 @@ public class MainActivity extends Activity {
             if (!show) { nm.cancel(PROGRESS_NOTIF_ID); return; }
             String ch = "octopus-progress";
             if (android.os.Build.VERSION.SDK_INT >= 26) {
-                android.app.NotificationChannel c = new android.app.NotificationChannel(ch, "Octopus tiến độ", android.app.NotificationManager.IMPORTANCE_LOW);
+                android.app.NotificationChannel c = new android.app.NotificationChannel(ch, I18n.t("Octopus tiến độ"), android.app.NotificationManager.IMPORTANCE_LOW);
                 c.setShowBadge(false);
                 nm.createNotificationChannel(c);
             }
-            String txt = status == null || status.isEmpty() ? "Đang làm việc…" : status;
+            String txt = status == null || status.isEmpty() ? I18n.t("Đang làm việc…") : status;
             Intent open = new Intent(this, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
             android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 1, open,
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
             android.app.Notification n = new android.app.Notification.Builder(this, ch)
                     .setSmallIcon(android.R.drawable.ic_popup_sync)
-                    .setContentTitle("🐙 Octopus đang điều khiển")
+                    .setContentTitle(I18n.t("🐙 Octopus đang điều khiển"))
                     .setContentText(txt)
                     .setStyle(new android.app.Notification.BigTextStyle().bigText(txt))
                     .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(pi).build();
@@ -1111,7 +1118,7 @@ public class MainActivity extends Activity {
             if (nm == null) return;
             String ch = "octopus-alerts";
             if (android.os.Build.VERSION.SDK_INT >= 26) {
-                android.app.NotificationChannel c = new android.app.NotificationChannel(ch, "Octopus thông báo", android.app.NotificationManager.IMPORTANCE_HIGH);
+                android.app.NotificationChannel c = new android.app.NotificationChannel(ch, I18n.t("Octopus thông báo"), android.app.NotificationManager.IMPORTANCE_HIGH);
                 nm.createNotificationChannel(c);
             }
             Intent open = new Intent(this, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -1197,7 +1204,7 @@ public class MainActivity extends Activity {
 
     /** Nút 🐙 trên thanh trình duyệt: đưa trang hiện tại vào ô chat Home. */
     void askAboutPage() {
-        if (browser.agentBlocked()) { toast("Thẻ đang khoá 🔒 — mở khoá thẻ nếu muốn hỏi AI về trang này"); return; }
+        if (browser.agentBlocked()) { toast(I18n.t("Thẻ đang khoá 🔒 — mở khoá thẻ nếu muốn hỏi AI về trang này")); return; }
         String title = browser.web.getTitle();
         String url = browser.web.getUrl();
         if (url == null || url.equals("about:blank")) return;
@@ -1284,7 +1291,7 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(code, perms, results);
         if (code == REQ_STORAGE) {
             boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
-            toast(ok ? "Linux đã có thể truy cập bộ nhớ máy (/sdcard)" : "Chưa cấp quyền bộ nhớ");
+            toast(I18n.t(ok ? "Linux đã có thể truy cập bộ nhớ máy (/sdcard)" : "Chưa cấp quyền bộ nhớ"));
             js("window.__resumed&&window.__resumed()");
         }
     }
@@ -1295,11 +1302,11 @@ public class MainActivity extends Activity {
             Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang == null || lang.isEmpty() ? "vi-VN" : lang);
-            i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Nói với Octopus…");
+            i.putExtra(RecognizerIntent.EXTRA_PROMPT, I18n.t("Nói với Octopus…"));
             try {
                 startActivityForResult(i, REQ_SPEECH);
             } catch (ActivityNotFoundException e) {
-                toast("Thiết bị chưa có dịch vụ nhận dạng giọng nói");
+                toast(I18n.t("Thiết bị chưa có dịch vụ nhận dạng giọng nói"));
             }
         });
     }
@@ -1335,7 +1342,7 @@ public class MainActivity extends Activity {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (Exception e) {
-                toast("Không mở được: " + url);
+                toast(I18n.t("Không mở được:") + " " + url);
             }
         });
     }
@@ -1400,7 +1407,7 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (Exception e) {
-                toast("Mở Cài đặt › Trợ năng để bật Octopus");
+                toast(I18n.t("Mở Cài đặt › Trợ năng để bật Octopus"));
             }
         });
     }

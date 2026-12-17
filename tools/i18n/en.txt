@@ -1,0 +1,781 @@
+0|!command
+1|#{} · {} · {} msgs · ~{}k tokens (~{}k chars)
+3|(not yet)
+4|(no result)
+5|(no output)
+6|(not needed)
+7|(untitled)
+8|(model gave no reason)
+9|(branch)
+10|(no prompt in this session yet)
+11|(empty)
+12|({} cross-session memories in total)
+13|(compressed
+14|(attachment)
+15|+ Add skill
+16|+ Add scheduled task
+17|+ Folder
+18|, still fully saved)
+19|1 token ≈ 2.6 characters
+20|Last 20 lines of output:
+21|Last 30 days
+22|Last 7 days
+23|: sent into the running turn
+25|APK is missing proot for this device (
+26|The agent runs until the job is done — tap ■ to stop at any time
+27|The agent wants to make a NEW PLAN while the old plan{} still has {} unfinished steps. Continuing will replace the old plan.{}
+28|The agent remembers your preferences, facts and lessons/errors ACROSS sessions — logs errors when commands fail and recalls them when relevant (gets smarter with use). Turn off to neither save nor use them
+29|The agent will double-check before stopping
+30|Warn when context drops (%)
+31|You declined.
+32|Patches:
+33|Self-written patches (written by Octopus)
+34|Press key
+35|ON
+36|On
+37|On = adds a line to the prompt letting this model, when stuck, open the web and ask Claude or Gemini (with image/file uploads). Default OFF.
+38|Turn on Accessibility first
+39|Turn on when the server can't load mmproj / the model has no vision. Every image sent will be OCR'd automatically and the text given to the model (no base64 image, no prompt) so the model doesn't make things up. Default OFF. If the model can see images (e.g. many OpenRouter models) keep it OFF — when on, the app does NOT send images, so the model will say it can't see them. If it's off and the model fails to accept an image, the app also switches to OCR automatically.
+40|Turn on phone control via Accessibility? The agent will be able to read the screen and tap/swipe/type for you (no root needed). You also need to enable the “Octopus” service in the system Accessibility settings.
+41|Turn on “Display over other apps” for Octopus
+42|Turn on “Display over other apps” for Octopus, then turn this switch on again
+43|Turn on “Display over other apps” first
+44|Turn on “Control via Accessibility” first
+45|Starting…
+46|Unpin
+47|Discard all edits, return to the version bundled with the APK
+48|Skip
+49|Empty = every day
+50|Give the agent FULL ACCESS to edit the app's own source code? It will be able to add/change/remove features, prompts, tools… A bad edit can break the UI (the app restores the original if it fails to start).
+51|Let the agent run ROOT commands without asking? It could change or delete system data.
+52|Let the agent edit the app's source (advanced)
+53|Let the agent read/write Download, Pictures… at /sdcard
+54|Allow
+55|Allow Octopus to {}?
+56|Allow this time
+57|Stuck-check cycle (turns)
+58|Check cycle: every
+59|Switch
+60|Move {} items into {}/work:
+61|Good afternoon
+62|Good morning
+63|Good day
+64|Good evening
+65|Copy
+66|Not installed
+67|Built-in Linux isn't installed — go to Settings › Built-in Linux.
+68|Linux isn't installed. Go to Settings › Built-in Linux to install it.
+69|No API key for {}.
+70|No API key. Go to Settings › Models to enter an Anthropic key.
+71|No Base URL for the custom provider (Settings › Models).
+72|No custom tools yet
+73|No notes yet. The agent uses the notes tool to record important findings; notes are always included in the prompt, even after compression.
+74|No memories yet
+75|No memories yet.
+76|No actions logged yet. Every command/action of the agent (bash, browser, android, creating tools, self-editing…) will appear here.
+77|No large results have been saved to files.
+78|No skills yet. The agent can call save_skill when it learns a procedure, or you can add one here.
+79|No model calls in this chat yet.
+80|No compression yet. It only compresses when the prompt nears the context limit — set "Prompt token limit" in Settings to compress earlier.
+81|No background commands. The agent uses bg_run for long commands (builds, big downloads…) and is notified automatically when they finish.
+82|No models yet
+83|No models yet. Go to Settings › AI models › “Add model”.
+84|No root access — Settings › Root access
+85|No scheduled tasks.
+86|No chats yet
+87|No long-term memory saved/used in this session. The agent logs errors when commands fail and can call memory_save to remember preferences/facts/lessons — view & delete in Settings › Memory.
+88|Not yet (only runs once messages have been compressed and old messages matching distinctive keywords are found). While the agent works, the app looks for old messages related to your request; the agent can also call history_search / history_read when it lacks information.
+89|No stuck/loop detected. The anti-stuck system keeps comparing each turn's goal and hashing results to see whether it repeats or re-reads what it already knows; suspected loops are logged here.
+90|Tap
+91|Tap a model to use it. Each model has its own key, Base URL and context — you can save several keys for the same provider.
+92|Run
+93|Run JS
+94|Run command
+95|Run root commands without asking
+96|Run a test command
+97|Run commands directly
+98|Run in background
+99|Test run
+100|Voice mode
+101|New compression only: compress when the prompt reaches this % of the real limit (limit = model context minus the space reserved for the reply). 100 = right at the limit
+102|Only available in the app
+103|Only available in the Android app
+104|Stored only on your device; Octopus fills it straight into the page — not sent to the model, not saved.
+105|Edit
+106|Pick an image from the device (the model can see it)
+107|Anti-stuck (this session)
+108|Anti-stuck is OFF.
+109|Anti-stuck: ON for this session
+110|Anti-stuck: Old (proactive)
+111|Anti-stuck: Both
+112|Anti-stuck: New (ask the model)
+113|Anti-stuck: OFF
+114|Anti-stuck: OFF for this session
+115|Screenshot
+116|Screen capture (add-on)
+117|Take and attach to the message
+118|Take photo
+119|Theme
+120|Scroll
+121|Install Linux (≈10 MB)
+122|Install built-in Linux
+123|Install Python, then write a script listing the 10 largest files in /sdcard/Download
+124|Reinstall
+125|Reinstall / update
+126|Reinstalling will delete installed packages and files in Linux. Continue?
+127|Settings
+128|Settings:
+129|Personalization
+130|Something went wrong
+131|Custom tools
+132|Downloaded tools ({}/apps) stay where they are. The new path is {}/work/
+133|Older
+134|Old — tiered
+135|Anti-stuck mechanism
+136|Grant root access to Octopus
+137|Grant permission ›
+138|Update step
+139|Trim history before sending
+140|Trim before sending:
+141|Floating window while controlling the phone
+142|Floating window is on
+143|Move
+144|Browse /root, /sdcard
+145|Paste here
+146|Use when a patch makes the app misbehave — turn off to restore
+147|Use skill
+148|System Accessibility service
+149|Stop
+150|Stop background command
+151|Stop the running task?
+152|Data for this chat only.
+153|Notes
+154|Log every command/action of the agent for review
+155|Write source
+156|Remember
+157|Saved memories
+158|Pin to top
+159|Appearance &amp; voice
+160|Delegate subtask
+161|Model's explanation:
+162|Step limit for each subtask delegated via spawn_agent (default 50). The agent can set a lower one when calling
+163|Prompt token limit
+164|Keep the Octopus bubble on screen even when NO session is running (after you leave the app). Tap Open on the bubble to return to chat/pick a session. The bubble hides itself during screenshots so it doesn't appear in them.
+165|Keep screen on
+166|Type
+167|Type text
+168|Type commands directly, install packages with
+169|Error:
+170|Send
+171|Send the full history, only trim when the server reports overflow
+172|Show
+173|Show older messages ({} left)
+174|Show newer messages ({} left)
+175|Cancel
+176|Turn on “Control via Accessibility” first — screen capture is an add-on
+177|Today
+178|Yesterday
+179|Instructions
+180|Whether the instructions sent to the model are written in Vietnamese or English. Small models often follow Vietnamese better if you mostly use Vietnamese
+181|Custom instructions
+182|Daily at HH:MM
+183|Schedule
+184|Schedules &amp; repeats
+185|Ask you
+186|Ask the model (never auto-stop)
+187|Ask the model: when SIGNS of being stuck appear, ask the model to check itself right away; if it really is looping/off track, insert a reminder as if you sent it so it changes course. NEVER stops the agent by itself. Off: use nothing
+188|Ask before running commands / editing files
+189|Ask about the open page
+190|The conversation exceeds the server's context ({} tokens) even after trimming. Start a new chat or increase the server context.
+191|Cancel
+192|Cancel & stop session
+193|Cancel = STOP the session now, keep the old plan. Continue = allow the new plan.
+194|Cancel = keep the old plan and STOP the session now. Continue = use the new plan.
+195|Cancel = stay in this chat. Continue = create a new chat (the old one is still saved).
+196|JavaScript that runs when the app opens
+197|When ON, the agent gets tools to read/edit/add/delete the app's own source code (app.js, agent.js, native.js, css, html) and reload to apply — add features, edit prompts, tool descriptions, add buttons… as you ask. Risk: a bad edit can break the UI (the app restores the original if it fails to start; or use "Restore original source")
+198|When ON, the agent gets tools to read the screen and tap/swipe/type/press keys to control the whole phone — no root needed. You also need to enable the “Octopus” service in the system Accessibility settings.
+199|When Octopus opens/controls another app, a floating window appears: progress + Open/Stop buttons + a few new messages. Drag 🐙 to move, tap 🐙 to shrink step by step (full → buttons only → progress only), drag ⤢ to resize (the number of messages follows the size)
+200|When stuck, allow asking Claude/Gemini on the web
+201|When the conversation gets too long, the model summarizes old turns (in tiers: many small summaries merge into larger ones), focusing on work done + commands used — helps it not "forget"
+202|When to use
+203|When it thinks it's done, the agent double-checks "is the task really complete?" — if not, it keeps going. Turn off to stop as soon as the model thinks it's done
+204|Restore
+205|Restore source
+206|Restore the app's source to the original (discard all edits)? The app will reload.
+207|Restore original source
+208|Nothing to gather — working files are already in {}/work
+209|Don't log new actions (keep the old log)
+210|Unlimited steps
+211|Unlimited steps — tap ■ to stop
+212|Unlimited time
+213|Unlimited command time — tap ■ to stop
+214|No match could be shown on screen (it may be in a compressed part)
+215|Not with a context drop
+216|Can't open this message
+217|Root not detected (no su)
+218|No messages match "{}"
+219|Not found
+220|Can't draw: {}
+221|Can't view as text. Use “Export to device” to open it with another app.
+222|Can't read the image.
+223|Inspect
+224|Check & request root
+225|Test connection
+226|Check again
+227|Check device info: CPU, RAM, free space
+228|Inspect: prompt & compression/saving
+229|Checking…
+230|Loop type
+231|New compression — step 1 (cheap, no model call). Original results are still saved; the agent re-reads them with history_read when needed.
+232|Context compression style
+233|Compression: old (tiered)
+234|Compression: new (Claude-like)
+235|Plan
+236|The old plan was replaced by a new plan.
+237|AI model connection
+238|Tool results that are too long (>8000 characters) are saved to a file automatically; only the beginning + the path stay in context (the model uses read_file to read it all when needed)
+239|Large results will be saved to files
+240|Skills (loaded when needed)
+241|Saved skills
+242|Built-in Linux — type a command and press Enter. Interactive commands (vim, top) aren't supported yet.
+243|Built-in Linux — the agent's terminal
+244|List source
+245|Full log:
+246|Always allow root in this chat
+247|Always allow in this chat
+248|Always show the floating bubble
+249|Always ask again before stopping
+250|At (HH:MM)
+251|Reason:
+252|Save
+253|Save patch
+254|Save large results to files
+255|Save skill
+256|Save error file
+257|Fetch list
+258|Make a plan
+259|Repeat every N minutes
+260|Commands may run as long as needed — they only stop when you tap ■ (with a 24-hour cap so nothing hangs forever)
+261|Background command
+262|The command timed out (~{}s) and was cancelled to avoid hanging. Try again or split the work.
+263|Root commands have full access to the system and every app's data on the device.
+264|ERROR
+265|Error (storage permission needed?):
+266|Display error (send this screenshot to the developer):
+267|Export error:
+268|Error:
+269|Local models can be slow to summarize. Default 10 minutes. If it still isn't done by then, it gives up and compresses by saving ONLY the commands (not the results) — the original messages remain readable
+270|The model used to ask "is it looping/off track?". Defaults to the model in use. Each chat can pick its own on the Inspect page (Anti-stuck section)
+271|Model can't see images (always OCR)
+272|Anti-stuck check model
+273|Check model:
+274|This model can't see images — saved to /root/uploads for the agent to handle.
+275|Model answered: STUCK (ket_qua=true) — inserted a user-style reminder to change course
+276|Model answered: NOT stuck (ket_qua=false) — still making progress, ignoring
+277|The summary model didn't respond — compressing for now by extracting commands/results automatically (no more model calls).
+278|Summary model:
+279|The screen won't turn off while Octopus is open
+280|Device is rooted{}{}
+281|Model
+282|Saved AI models
+283|Saved models
+284|The Linux environment isn't installed. Go to Settings › Built-in Linux (or tap “Install Linux” on the main screen).
+285|No connection — Octopus will resend automatically when you're back online
+286|Default ({})
+287|Default for bash/android when the agent doesn't set one; commands past it are cancelled to avoid hanging (5–3600)
+288|Every (minutes)
+289|Every time the app opens
+290|Each skill is a set of INSTRUCTIONS for one kind of job. The catalog (name + when to use) is shown at the top of the prompt; the agent calls use_skill to load the full instructions when a matching job comes up — no context cost when unused
+291|How many old messages each compression summarizes into one note (default 10)
+292|Once
+293|New (default): like how Claude handles a nearly full context — clears old tool results first; if still full, writes ONE structured summary of the older part and keeps the most recent messages as they are; next time the old summary is merged into the new one. Old: tiered compression by message groups
+294|New — Claude-like
+295|Open
+296|Open / View
+297|Open Settings
+298|Open Terminal
+299|Open app
+300|Open the Hanoi weather page in the browser and summarize the forecast
+301|Open browser
+302|Goal of this turn:
+303|Besides when signs of being stuck appear, ask the model to check itself PERIODICALLY after this many turns. After any check (including one triggered by stuck signs) the count restarts. Default 20
+304|Dangerous — the agent can change the system without confirmation
+305|Day
+306|System prompt language
+307|Browser panel that Octopus can control
+308|Maximum context (tokens)
+309|Branch
+310|Press
+311|Enter
+312|Enter instructions
+313|Enter skill name
+314|Enter the request to send to the agent
+315|Enter…
+316|Audit log
+317|Message Octopus
+318|Advanced
+319|Compression &amp; context
+320|Compress when the prompt exceeds:
+321|Compress when full (% of limit)
+322|Speak
+323|Send automatically when you finish speaking, read replies aloud
+324|Reload app
+325|Octopus always follows these in every chat
+326|Octopus creates new tools (Linux scripts) when it needs to repeat a job — you can ask: “create a tool that shows the weather by city”.
+327|Octopus is still working in the current chat (that work keeps running in the background).
+328|Octopus {} · API keys are stored only in the app's private storage and only sent to the provider you choose. Inspired by Octopus SI-OS.
+329|Octopus is working — tap ■ to stop first.
+330|Octopus has root access
+331|Octopus is done
+332|Octopus — always visible. Leave the app to use it.
+333|Ollama (local machine)
+334|Claude version for “{}”
+335|Prompt & compression/saving
+336|Prompts of the latest calls
+337|System prompt: English
+338|System prompt: Vietnamese
+339|Compact prompt (for small models)
+340|Compact prompt: ON
+341|Full prompt
+342|Back
+343|Go back
+344|Permissions
+345|Root access
+346|Forget
+347|Manage models
+348|Shortens the system instructions with fewer absolute rules — small models/narrow contexts get less confused. Off = full detailed version
+349|Copy
+350|Copy content
+351|Think
+352|Light
+353|Will trim history before sending
+354|Will summarize history when compressing
+355|Max steps for sub-agents
+356|Max steps per turn
+357|Re-checks per turn
+358|MINIMUM number of recent messages always kept as is (not compressed), default 100. This is a floor, not a fixed number: if there's room under the token limit the app still adds older messages (e.g. set 150 and with room it may send 200 or more). Only when that many messages don't fit is fewer kept, and Inspect will say so
+359|Messages merged per compression
+360|Recent messages kept as is
+361|Edit
+362|Edit source
+363|Edit model
+364|Edit the message and resend — later messages will be dropped
+365|Edit, delete, change key
+366|Built-in Linux terminal
+367|The agent's terminal runs right inside the app (Alpine Linux, ~10 MB downloaded once). No Termux needed.
+368|Follow the model in use
+369|By keyword, including compressed messages
+370|Patch name missing
+371|Collapse
+372|Revoke
+373|Add
+374|Add Claude, OpenAI, Gemini, DeepSeek, OpenRouter, Ollama or your own server (llama.cpp/Kaggle)…
+375|Add model
+376|Add a model (Claude, OpenAI, Gemini, DeepSeek, your own server…) so Octopus can think and act.
+377|Empty folder
+378|Tab
+379|Command timeout (seconds)
+380|Summary timeout (minutes)
+381|Time
+382|Retry
+383|Message #{} was compressed — open the matching summary to see the original
+384|Octopus's message
+385|Your message
+386|Compressed messages are NOT deleted. Even while the agent works (after each compression and every few steps), the app searches the compressed part for messages matching your latest request and what the agent is doing (names, paths, numbers, IPs…), then gives the agent a few short excerpts with their # numbers. The agent also calls history_search / history_read (including earlier chats) when it lacks information
+387|Background progress
+388|Vietnamese
+389|Continue
+390|Continue — create new plan
+391|Search memory
+392|Device storage access
+393|Browser
+394|The browser hasn't opened a page yet
+395|The built-in browser is only available in the app
+396|Your root manager (Magisk / KernelSU / APatch) will ask you to allow it. The agent uses the android_shell tool (root) to access /system, /data and other apps' data.
+397|Cross-session memory
+398|Cross-session memory: ON
+399|Cross-session memory: OFF
+400|Status
+402|Reply…
+403|Custom (OpenAI-compatible)
+404|ADD-ON for Control via Accessibility: lets the agent take screenshots (MediaProjection) so the model has VISION to “see” the screen. NOT required — Accessibility alone can already control the phone. Grant permission once in the system dialog.
+405|Name
+406|Your name
+407|Display name
+408|New folder name
+409|Chat name
+410|Find
+411|Find 5 top tech stories today, with sources
+412|Find files
+413|Search
+414|Search old messages
+415|Find in chat
+416|Search chats
+417|Calculate
+418|Summary of earlier turns
+419|Summarize when compressing history
+420|Pause logging
+421|Create tool
+422|Regenerate
+423|Regenerate the reply? This discards the current reply and generates a new one from the latest request.
+424|New session from here
+425|Create a new chat?
+426|Upload
+427|Download
+428|Download failed: {} — {}
+429|OFF (recommended): send the full history, only trim when the server reports a token overflow, then resend. ON: trim ahead by estimate from the first request (fewer round-trips with small-context servers)
+430|Off
+431|Off = the agent runs every command by itself (like “auto-accept”)
+432|Turn off saving large results to files
+433|Turn off summaries — just drop old turns
+434|Turn off all patches
+435|Files
+436|Binary file · {}
+437|Dark
+438|Maximum
+439|Maximum number of self-checks in one turn (1–5)
+440|At the set time, Octopus runs the request: schedules made here run in a new session; schedules the agent makes with the schedule tool run in the chat that created them. If the app is open it runs on time. If the app is fully closed, Android shows a notification on time — tap it to run (repeats at least every 15 minutes when the app is closed; some battery-saving phones may notify a few minutes late)
+441|If it drops further than this from the session's peak, warn "history may be lost" (also one of the conditions for asking to confirm when the agent re-plans). Default 60%
+442|Deny
+443|Run all commands automatically
+444|Run all commands without asking
+445|Auto-remember
+446|Auto-recall related old messages
+447|Auto-recall related old messages: ON
+448|Auto-recalled {} old messages: {} (keywords: {})
+449|Auto-recall: OFF (the agent can still search when needed)
+450|Automatic
+451|Scheduled task
+452|Swipe
+453|Draw
+454|Go to latest message
+455|About the open page ({} — {}):
+456|View summary
+457|View details
+458|View log
+459|View content
+460|View folder
+461|Floating window preview — tap to reopen
+462|View downloads
+463|View all
+464|View all ({})
+465|View loaded excerpts
+466|View image
+467|View attached images.
+468|Delete
+469|Delete ALL cross-session memories? This can't be undone.
+470|Delete patch
+471|Delete patch “{}”?
+472|Delete tool
+473|Delete custom tool “{}”?
+474|Delete all
+475|Delete skill
+476|Delete skill{}? This can't be undone.
+477|Delete model “{}”?
+478|Delete Linux environment
+479|Delete all packages and files in Linux
+480|Delete the whole Linux environment (installed packages, files in /root)?
+481|Delete the entire audit log?
+482|Delete all chats
+483|Delete all chats?
+484|Delete source file
+485|Delete chat
+486|Delete this chat? This can't be undone.
+487|Delete “{}”? This can't be undone.
+488|Export to device
+489|Go to newest message
+490|Request to send to the agent
+494|[screenshot]
+495|[image]
+496|steps per turn
+497|step {}{}
+498|failed
+499|no model
+500|run JavaScript in the page
+501|run this command
+502|run a command in the Android shell
+503|choose on this page
+504|match {}/{} · message {}/{}
+505|old (tiered)
+507|goalRepeat={} · dupStreak={} · readStreak={} · entering tier {}
+508|SVG image
+509|restore original
+510|untitled
+511|stuck
+512|old plan has {} steps left
+513|up
+514|turns (saved in Settings) · counted
+515|turns until the next check.
+516|turns,
+517|command…
+518|error
+519|model in use
+520|app source
+521|new
+522|suspected stuck
+523|label:
+524|prompt ~{}k tokens (peak ~{}k)
+525|edit step {}
+526|edit file {}
+527|per Settings
+528|follows the model in use
+529|per model context
+530|add step: {}
+531|new-folder
+532|failed
+533|current page
+534|empty = follow the prompt token limit (
+535|empty = follow the model (
+536|model name
+537|all
+538|off
+539|keywords, file names, "phrases"…
+540|background job
+541|down
+542|{} Background command «{}» {}
+543|{} steps
+544|{} cross-session items
+545|{}k tokens (~{}k chars)
+546|~{}k tokens — per {}; model context {}k
+547|· Save large results:
+548|· Server context:
+549|· Messages:
+550|· Summarize on compression:
+551|· skipped (duplicate name):
+552|· merged level {}
+553|· compression: {}
+554|· next
+555|· all chats
+556|· in the chat that created it
+557|· fuzzy matches:
+558|· compressed
+559|Force the prompt (system + conversation) to stay under this many tokens: when exceeded, old turns are summarized to stay below. 0 = automatic, per server context
+560|apply
+561|ON — won't ask again
+562|On
+563|Running — tap ■ to stop first.
+564|Running…
+565|Waiting for the root manager… (tap Allow / Grant)
+566|Installing OCR for the first time (tesseract)…
+567|Installing…
+568|In use
+569|In use:
+570|Checking…
+571|Working…
+572|Fetching the model list…
+573|Thinking…
+574|Downloading {}…
+575|Loading image…
+576|Off
+577|Off in Settings
+578|Off in Settings — turn it on in Settings first
+579|Off — ask first
+580|Writing…
+581|Deleting…
+582|Exporting data…
+583|Reading…
+584|Control via Accessibility
+585|Phone control (no root needed)
+586|New chat
+587|This chat is empty
+588|Turned on
+589|Logging turned on
+590|Asking before running is on.
+591|Patch turned back on
+592|On ✓
+593|Turned on. When needed, tap “Open Settings” to enable the Accessibility service.
+594|Turned on. Capture permission will be requested when needed (or tap “Grant capture”).
+595|Turned on. Go to the home screen to see the bubble (even when idle).
+596|On: the agent can edit the app's source
+597|Unpinned
+598|Allowed — device storage is at /sdcard
+599|Moved {} items into work{}
+600|Ran {} steps in a row — paused so you can check. Send "continue" to keep going, or turn on “Unlimited steps” in Settings › Advanced.
+601|Selected — open the destination folder and tap “Paste here”
+602|Back online
+603|Moved
+604|Stopped
+605|Background command stopped
+606|Pinned to top
+607|Gathered {} tool folders into {}/apps (the old locations still work)
+608|Saved a {}-character result to a file
+609|Skill saved
+610|Scheduled task saved
+611|Saved:
+612|Compressed messages #{}–#{}{} — tap to reopen the originals
+613|Compressed messages {} ({} summaries + {} new messages left; old messages are kept for re-reading)
+614|Compressed {} old turns
+615|Copied
+616|Root access revoked in Octopus
+617|Added and now using:
+618|Logging paused
+619|Plan created with step 1.
+620|New session created from here — the conversation after this point isn't in the new session
+621|Turned off
+622|Off for this session
+623|Screen capture turned off
+624|Always-show bubble turned off
+625|Source editing turned off
+626|All patches turned off (reopen the app to apply)
+627|Self-check turned off — stops as soon as the model thinks it's done
+628|Control via Accessibility turned off (screen capture too)
+629|Finished the turn.
+630|Deleted
+631|Patch deleted
+632|Tool deleted
+633|Skill deleted
+634|Log deleted
+635|All memory deleted
+636|Exported to
+637|Exported to /sdcard/Download
+638|File attached →
+639|Command timeout reset
+640|Browser hidden — Octopus keeps using it in the background in this chat. Tap 🌐 to show it again.
+641|Attach file — saved to /root/uploads for the agent
+642|Put the current page into the message
+643|Leave empty: if a “Prompt token limit” is set, it follows that limit; if the limit = 0 it follows the model (tap “Fetch list” to fill it from what the server reports). If the server reports it wrong, type it in — e.g. abliteration.ai: 262144.
+644|Read
+645|Re-read old messages
+646|Read screen
+647|Read source
+648|Read page
+649|Read document
+650|Rename
+651|Rename chat
+652|running…
+653|done
+654|leave empty = keep the old key
+655|periodic
+656|Image
+657|Image too large ({}). Use “Export to device” to open it.
+658|Compressed image is ~{}KB to send
+659|Hide
+660|— skipping this time
+661|— runs right in Linux, without AI
+662|— using the automatic extract instead
+663|…[trimmed when saved]
+664|…[trimmed — {} in total]
+667|↪ link
+668|↳ Screen capture (add-on)
+669|⇅ Size
+670|⇅ Name
+671|− ~{}k reserved for the reply
+672|⏰ Running scheduled task:
+673|⏰ Scheduled task «{}» ({}):
+674|⏳ Background commands
+675|⚙ Open system Accessibility settings
+676|⚠ Agent made a new plan (an old plan exists)
+677|⚠ The agent is creating a NEW plan (a plan is in progress) — the old plan will be replaced.
+678|⚠ The agent is MAKING A NEW PLAN even though a plan is in progress, and the context just dropped sharply (history may have been lost, so it thinks this is a new chat). Creating it will REPLACE the old plan.
+679|⚠ The Octopus service isn't enabled in Accessibility settings
+680|⚠ Not granted (Android clears it every time the app closes)
+681|⚠ Unstuck{}
+682|⚠ Asked the model to self-check → STUCK/off track
+683|⚠ New plan — user chose Cancel
+684|⚠ New plan — user chose Continue
+685|⚠ The summary model returned nothing
+686|⚠ The prompt context just dropped ~{}% — history may be lost (the app keeps the current turn & has compressed the older part).
+687|⚠ Context dropped sharply ~{}%
+688|⚠ The context just dropped sharply — the agent may have lost history and think this is new work.
+689|⚠️ Allow Octopus to run commands with ROOT ACCESS?
+690|⚠️ lesson/error
+691|⚠️ still too full
+692|⚡ Run all commands — won't ask again. Tap again to turn off.
+693|✂ Move
+694|✂ Prompt still full when sending — done: {}
+695|✅ what works
+696|✓ System service is ON
+697|✓ Service is ON — the agent can control the phone
+698|✓ Connected — the model replied:
+699|✓ {} models — tap the “Model” box to choose:
+700|✓ Built-in Linux installed
+701|✓ Root access granted
+702|✓ Permission granted
+703|✓ Root access granted
+704|✕ No root access
+705|✕ Enter a model name
+706|✕ A custom provider needs a Base URL
+707|⧉ Copy
+708|⬇ Export data
+709|⭐ preference
+710|＋ Add model
+711|🐙 Octopus data
+712|💾 Save large results to files
+713|📁 Working files
+714|📂 {} original messages (tap to view)
+715|📌 fact
+716|📌 Pinned
+717|📝 Work notes (written by the agent, kept through compression)
+718|📝 notes
+719|📥 Downloaded {} → {}
+720|📦 Large results
+721|📱 Phone control
+722|📱 Phone control ▸
+723|📸 Grant capture now
+724|🔁 Anti-stuck (loop detection)
+725|🔁 Duplicate/loop detected: {}
+726|🔎 Asked the model to self-check → NO result
+727|🔎 Asked the model to self-check → NOT stuck
+728|🔎 Periodic check → NO result
+729|🔎 Periodic check → NOT stuck
+731|🗜 New compression: ~{}k → ~{}k tokens (summarized messages #1–#{}, kept {} recent messages){}
+732|🗜 History compression (summary)
+733|🧠 Long-term memory
+734|🧠 Memory · Prompt
+735|🧠 Auto-recall old messages
+736|🧰 Downloaded tools
+737|🧹 Cleared {} old tool results: ~{}k → ~{}k tokens
+738|🧹 Gather files into work
+739|Write
+740|Interface language
+741|Follows the Android language. Changing it here applies immediately, no need to reopen the app. Chat content and model replies aren't translated.
+742|System default
+743|Interface language changed
+744|Looking for the latest Alpine Linux for {}…
+745|Can't reach the server yet, retrying ({})…
+746|Downloading Alpine Linux {}…
+747|Extracting the file system…
+748|Configuring…
+749|Checking the runtime (proot/ptrace)…
+750|Installing bash, coreutils, curl… (needs internet)
+751|Installed Alpine Linux {}
+752|Downloading Alpine Linux… {} / {} MB
+753|Using busybox (couldn't install extra packages — the terminal still works): {}
+754|Choose a file to upload
+755|Can't open the file picker
+756|Search or enter address
+757|Octopus is using the browser
+758|Blocked the page from opening an external app (
+759|Private
+760|New tab
+761|Octopus — screen capture
+762|Octopus can capture the screen
+763|Holding capture permission for control — tap to open
+764|Octopus is working
+765|The agent is running — tap to open
+766|Black
+767|White
+768|Open Settings › Display over other apps to grant permission
+769|Size
+770|Stop the task?
+771|⏹ Stopped
+772|✓ Task cancelled
+773|No
+774|Message Octopus…
+775|drag the ⤡ corner to resize
+776|Background:
+777|Octopus — send a message or pick a session
+778|Running
+779|(no messages yet)
+780|Octopus progress
+781|🐙 Octopus is in control
+782|Octopus notifications
+783|Tab is locked 🔒 — unlock it if you want to ask the AI about this page
+784|Linux can now access device storage (/sdcard)
+785|Storage permission not granted
+786|Talk to Octopus…
+787|This device has no speech recognition service
+788|Can't open:
+789|Open Settings › Accessibility to enable Octopus
+790|Tap to let Octopus run this task

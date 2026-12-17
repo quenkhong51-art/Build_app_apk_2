@@ -238,7 +238,7 @@ with sync_playwright() as p:
         (d.accept if DIALOG["action"] == "accept" else d.dismiss)()
 
     def page(night):
-        pg = browser.new_page(viewport={"width": 392, "height": 830}, device_scale_factor=2)
+        pg = browser.new_page(viewport={"width": 392, "height": 830}, device_scale_factor=2, locale="vi-VN")
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         pg.on("dialog", _dlg)
@@ -1907,6 +1907,42 @@ with sync_playwright() as p:
     last = sent[-1] if sent else ""
     check(bool(last) and "GHI-A" in last and "Kế hoạch sớm" in last and "TIEP-TUC" in last, "fork: lượt đầu của phiên mới gửi cho model đúng ghi chú, kế hoạch và tin mới")
     check(bool(last) and "TUONG-LAI" not in last and "sau điểm cắt" not in last, "fork: model không thấy gì từ sau điểm cắt")
+
+
+    print("\n[i18n] Ngôn ngữ giao diện: theo hệ thống, chọn trong Cài đặt, đổi là áp dụng ngay", flush=True)
+    r = pg.evaluate("({ lang: I18N.lang, pref: I18N.pref, sys: I18N.sysLang(), auto: I18N.resolve('auto'), fr: (I18N.LANGS.map(x => x[0]).join(',')) })")
+    check(r["sys"] == "vi" and r["auto"] == "vi" and r["lang"] == "vi", f"i18n: máy tiếng Việt → giao diện tiếng Việt ({r})")
+    pg.evaluate("closeAll(); openSettings()"); pg.wait_for_timeout(300)
+    opts = pg.evaluate("[...document.querySelectorAll('#s-lang option')].map(o => o.value + '=' + o.textContent)")
+    print("   tuỳ chọn:", opts)
+    check(len(opts) == 7 and opts[0].startswith("auto=Theo hệ thống (Tiếng Việt)") and "ja=日本語" in opts and "es=Español" in opts, "i18n: mục chọn ngôn ngữ ở Cài đặt, mỗi tiếng ghi bằng chính tiếng đó")
+    check(pg.evaluate("document.querySelector('#set-body .sec').id") == "sec-lang", "i18n: mục Ngôn ngữ nằm đầu trang Cài đặt")
+    pg.select_option("#s-lang", "en"); pg.wait_for_timeout(400)
+    r = pg.evaluate("""() => ({ lang: I18N.lang, saved: settings.uiLang, html: document.documentElement.lang,
+        models: $('#sec-models').textContent.trim(), ph: $('#input').placeholder, toast: $('#toast').textContent,
+        sel: $('#s-lang').value, head: $('#sec-lang').textContent.trim() })""")
+    print("   en:", r)
+    check(r["lang"] == "en" and r["saved"] == "en" and r["html"] == "en", "i18n: chọn English → áp dụng ngay, lưu vào cài đặt")
+    check(r["models"] == "Saved AI models" and r["ph"] == "Message Octopus", f"i18n: chữ Cài đặt và ô nhập đã sang tiếng Anh ({r['models']} | {r['ph']})")
+    check(r["toast"] == "Interface language changed", f"i18n: thông báo nhỏ cũng được dịch ({r['toast']})")
+    check(r["head"] == "🌐 Ngôn ngữ · Language" and r["sel"] == "en", "i18n: tiêu đề mục ngôn ngữ giữ song ngữ để luôn tìm được")
+    pg.click("#set-back"); pg.wait_for_timeout(300)
+    r = pg.evaluate("""() => ({ user: [...document.querySelectorAll('.u .b')].map(e => e.textContent).join(' | ').slice(-200),
+        asst: [...document.querySelectorAll('.a')].map(e => e.textContent).join(' | ').slice(-200) })""")
+    check("TIEP-TUC trong phiên mới" in r["user"], f"i18n: tin của người dùng KHÔNG bị dịch ({r['user'][-80:]})")
+    pg.screenshot(path=f"{SHOTS}/i18n_en_chat.png")
+    pg.evaluate("openSettings()"); pg.wait_for_timeout(300)
+    pg.screenshot(path=f"{SHOTS}/i18n_en_settings.png")
+    pg.select_option("#s-lang", "ja"); pg.wait_for_timeout(400)
+    r = pg.evaluate("({ models: $('#sec-models').textContent.trim(), ph: $('#input').placeholder })")
+    check(r["models"] == "保存された AI モデル" and r["ph"] == "Octopus にメッセージ", f"i18n: đổi sang 日本語 áp dụng ngay ({r})")
+    pg.screenshot(path=f"{SHOTS}/i18n_ja_settings.png")
+    pg.select_option("#s-lang", "vi"); pg.wait_for_timeout(400)
+    r = pg.evaluate("({ models: $('#sec-models').textContent.trim(), ph: $('#input').placeholder, lang: I18N.lang })")
+    check(r["models"] == "Mô hình AI đã lưu" and r["ph"] == "Nhắn cho Octopus" and r["lang"] == "vi", f"i18n: chọn lại Tiếng Việt → chữ gốc trở lại ({r})")
+    pg.select_option("#s-lang", "auto"); pg.wait_for_timeout(300)
+    check(pg.evaluate("I18N.lang + '|' + settings.uiLang") == "vi|auto", "i18n: Theo hệ thống → theo ngôn ngữ Android")
+    pg.evaluate("$('#set-back').click()")
 
     browser.close()
 

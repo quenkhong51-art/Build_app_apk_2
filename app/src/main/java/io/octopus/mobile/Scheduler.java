@@ -144,6 +144,7 @@ class Scheduler {
         public void onReceive(Context c, Intent intent) {
             String id = intent.getStringExtra("id");
             if (id == null) return;
+            I18n.ensure(c);
             JSONObject s = find(c, id);
             if (s == null) return;
             String name = s.optString("name", "Lịch"), prompt = s.optString("prompt", "");
@@ -160,13 +161,13 @@ class Scheduler {
                 if (nm != null) {
                     String ch = "octopus-alerts";
                     if (android.os.Build.VERSION.SDK_INT >= 26)
-                        nm.createNotificationChannel(new android.app.NotificationChannel(ch, "Octopus thông báo", android.app.NotificationManager.IMPORTANCE_HIGH));
+                        nm.createNotificationChannel(new android.app.NotificationChannel(ch, I18n.t("Octopus thông báo"), android.app.NotificationManager.IMPORTANCE_HIGH));
                     PendingIntent tap = PendingIntent.getActivity(c, id.hashCode() + 1, run,
                             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                     android.app.Notification n = new android.app.Notification.Builder(c, ch)
                             .setSmallIcon(android.R.drawable.ic_popup_reminder)
                             .setContentTitle("⏰ " + name)
-                            .setContentText("Chạm để Octopus chạy việc này")
+                            .setContentText(I18n.t("Chạm để Octopus chạy việc này"))
                             .setAutoCancel(true).setContentIntent(tap).build();
                     nm.notify(id.hashCode(), n);
                 }

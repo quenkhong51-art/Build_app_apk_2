@@ -64,7 +64,7 @@ $('#btn-plus').innerHTML = IC.plus; $('#btn-mic').innerHTML = IC.mic; $('#set-ba
 $('.logo-sm').innerHTML = IC.octo; $('.ic-new').outerHTML = IC.newc; $('.ic-gear').outerHTML = IC.gear;
 
 /* ───── trạng thái ───── */
-const DEFAULTS = { profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 100, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
+const DEFAULTS = { uiLang: 'auto', profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 100, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
 const loadJSON = (n, d) => { try { const v = Host.read(n); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
 let settings = Object.assign({}, DEFAULTS, loadJSON('settings.json', {}));
 let index = loadJSON('chats.json', []);          // [{id,title,updated}]
@@ -76,6 +76,13 @@ const boxSeen = new Set();                         // nhánh đã gặp (để �
 let boxChat = null;                                // nhánh thuộc đoạn chat nào (đổi chat thì xoá)
 const inspAll = new Set();                         // mục Kiểm tra đang mở rộng (xem tất cả)
 const saveSettings = () => Host.write('settings.json', JSON.stringify(settings));
+// Danh sách chọn ngôn ngữ giao diện: mỗi ngôn ngữ ghi bằng chính tiếng của nó; "Theo hệ thống" hiện ngôn ngữ đang được nhận ra từ Android.
+function uiLangOptions() {
+  const I = window.I18N; if (!I) return '<option value="auto">Tiếng Việt</option>';
+  const cur = settings.uiLang || 'auto', sys = I.sysLang();
+  const auto = (I.t('Theo hệ thống') || 'Theo hệ thống') + ' (' + I.nameOf(sys) + ')';
+  return `<option value="auto"${cur === 'auto' ? ' selected' : ''}>${esc(auto)}</option>` + I.LANGS.map(([k, n]) => `<option value="${k}"${cur === k ? ' selected' : ''}>${esc(n)}</option>`).join('');
+}
 
 /* ───── Kiểm tra (inspector): prompt gần nhất + sự kiện nén/lưu file — RIÊNG từng đoạn chat ───── */
 function inspOf(c) { return c._insp || (c._insp = { prompts: [], events: [] }); }
@@ -1776,6 +1783,11 @@ $('#set-back').onclick = () => { $('#settings').classList.remove('on'); render()
 function renderSettings() {
   const lx = Host.linux();
   $('#set-body').innerHTML = `
+  <div class="sec" id="sec-lang" data-noi18n>🌐 Ngôn ngữ · Language</div>
+  <div class="grp">
+    <div class="row col" id="s-lang-row"><div class="rl">Ngôn ngữ giao diện<small>Theo ngôn ngữ của Android. Đổi ở đây là áp dụng ngay, không cần mở lại app. Nội dung chat và câu trả lời của model không bị dịch.</small></div><select id="s-lang" data-noi18n>${uiLangOptions()}</select></div>
+  </div>
+
   <div class="sec" id="sec-models">Mô hình AI đã lưu</div>
   <div class="grp" id="pf-list">${profiles().length ? profiles().map(p => {
     const on = getActive() && getActive().id === p.id;
@@ -2103,6 +2115,7 @@ function renderSettings() {
   if ($('#rt-revoke')) $('#rt-revoke').onclick = () => { Host.call('rootRevoke'); toast('Đã thu hồi quyền root trong Octopus'); renderSettings(); };
   $('#s-voice').onclick = e => { e.currentTarget.classList.toggle('on'); settings.voice = e.currentTarget.classList.contains('on'); saveSettings(); };
   $$('#s-theme button').forEach(b => b.onclick = () => { settings.theme = b.dataset.v; saveSettings(); applyTheme(); renderSettings(); });
+  { const sl = $('#s-lang'); if (sl) sl.onchange = () => { settings.uiLang = sl.value || 'auto'; saveSettings(); try { if (window.I18N) I18N.apply(settings.uiLang); } catch (e) {} renderSettings(); toast('Đã đổi ngôn ngữ giao diện'); }; }
   ['#s-name', '#s-instr', '#s-steps', '#s-substeps', '#s-maxtok', '#s-cmdto', '#s-vrounds', '#s-promptlimit', '#s-cchunk', '#s-ckeep', '#s-sumto', '#s-cpct'].forEach(s => { const el = $(s); if (el) el.addEventListener('change', persistForm); });
   $('#s-wipe').onclick = async () => { if (!await uiConfirm('Xoá toàn bộ đoạn chat?', {ok:'Xoá hết', danger:true})) return; for (const x of index) Host.del(`chats/${x.id}.json`); index = []; Host.write('chats.json', '[]'); chat = newChat(); toast('Đã xoá'); };
   setupSecToggle();

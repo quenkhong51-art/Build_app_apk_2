@@ -99,7 +99,7 @@ public class BrowserPane extends LinearLayout {
         url = new EditText(a);
         url.setSingleLine(true);
         url.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        url.setHint("Tìm kiếm hoặc nhập địa chỉ");
+        url.setHint(I18n.t("Tìm kiếm hoặc nhập địa chỉ"));
         url.setSelectAllOnFocus(true);
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         url.setImeOptions(EditorInfo.IME_ACTION_GO);
@@ -133,7 +133,7 @@ public class BrowserPane extends LinearLayout {
         addView(progress, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, a.dp(3)));
 
         banner = new TextView(a);
-        banner.setText("🐙  Octopus đang dùng trình duyệt");
+        banner.setText("🐙  " + I18n.t("Octopus đang dùng trình duyệt"));
         banner.setTextColor(0xFFFFFFFF);
         banner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         banner.setBackgroundColor(0xFFD97757);
@@ -289,7 +289,7 @@ public class BrowserPane extends LinearLayout {
         long now = System.currentTimeMillis();
         if (now - lastBlockToast < 3000) return;
         lastBlockToast = now;
-        try { android.widget.Toast.makeText(act, "Đã chặn trang tự mở ứng dụng ngoài (" + scheme + ")", android.widget.Toast.LENGTH_SHORT).show(); } catch (Exception ignored) {
+        try { android.widget.Toast.makeText(act, I18n.t("Đã chặn trang tự mở ứng dụng ngoài (") + scheme + ")", android.widget.Toast.LENGTH_SHORT).show(); } catch (Exception ignored) {
         }
     }
     private void updateDeskBtn() {
@@ -395,7 +395,7 @@ public class BrowserPane extends LinearLayout {
                 }
                 // GIỮA: nhãn #N + tiêu đề (chạm = chuyển thẻ)
                 TextView t = new TextView(act);
-                String ti = main ? "Agent" : (lk ? "Riêng tư" : (w.getTitle() == null || w.getTitle().isEmpty() ? "Thẻ mới" : w.getTitle()));
+                String ti = main ? "Agent" : (lk ? I18n.t("Riêng tư") : (w.getTitle() == null || w.getTitle().isEmpty() ? I18n.t("Thẻ mới") : w.getTitle()));
                 if (ti.length() > 14) ti = ti.substring(0, 14) + "…";
                 t.setText("#" + (no == null ? "?" : no) + " " + ti);
                 t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -548,5 +548,11 @@ public class BrowserPane extends LinearLayout {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    /** Đổi ngôn ngữ giao diện: cập nhật chữ cố định. */
+    void relabel() {
+        try { url.setHint(I18n.t("Tìm kiếm hoặc nhập địa chỉ")); } catch (Exception ignored) { }
+        try { banner.setText("🐙  " + I18n.t("Octopus đang dùng trình duyệt")); } catch (Exception ignored) { }
     }
 }

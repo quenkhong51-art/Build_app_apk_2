@@ -121,6 +121,7 @@ window.addEventListener('error', function (e) {
 window.addEventListener('unhandledrejection', function (e) { try { var d = document.getElementById('thread'); if (d && !d.innerHTML.trim()) d.innerHTML = '<div style="padding:16px;color:#b00020;font:12px monospace;white-space:pre-wrap">Promise lỗi: ' + String((e && e.reason && (e.reason.stack || e.reason.message)) || e.reason) + '</div>'; } catch (_) {} });
 </script>
 <script src="native.js"></script>
+<script src="i18n.js"></script>
 <script src="agent.js"></script>
 <script src="app.js"></script>
 </body>

@@ -26,10 +26,11 @@ public class KeepAliveService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        I18n.ensure(this);
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            nm.createNotificationChannel(new NotificationChannel(CH, "Octopus đang làm việc", NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel(CH, I18n.t("Octopus đang làm việc"), NotificationManager.IMPORTANCE_LOW));
             b = new Notification.Builder(this, CH);
         } else {
             b = new Notification.Builder(this);
@@ -37,8 +38,8 @@ public class KeepAliveService extends Service {
         Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open, Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
         Notification n = b.setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("Octopus đang làm việc")
-                .setContentText("Agent đang chạy — chạm để mở")
+                .setContentTitle(I18n.t("Octopus đang làm việc"))
+                .setContentText(I18n.t("Agent đang chạy — chạm để mở"))
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .build();

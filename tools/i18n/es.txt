@@ -1,0 +1,781 @@
+0|!comando
+1|#{} · {} · {} elementos · ~{}k tokens (~{}k caracteres)
+3|(todavía no)
+4|(sin resultado)
+5|(sin salida)
+6|(no hace falta)
+7|(sin título)
+8|(el modelo no dio un motivo)
+9|(rama)
+10|(esta sesión todavía no tiene prompt)
+11|(vacío)
+12|({} recuerdos entre sesiones en total)
+13|(comprimido
+14|(adjunto)
+15|+ Añadir habilidad
+16|+ Añadir tarea programada
+17|+ Carpeta
+18|, todo guardado)
+19|1 token ≈ 2,6 caracteres
+20|Últimas 20 líneas de la salida:
+21|Últimos 30 días
+22|Últimos 7 días
+23|: enviado al turno en curso
+25|El APK no incluye proot para este dispositivo (
+26|El agente trabaja hasta terminar — puedes detenerlo con ■ en cualquier momento
+27|El agente quiere crear un plan NUEVO aunque el plan anterior{} aún tiene {} pasos sin terminar. Continuar reemplaza el plan anterior.{}
+28|El agente recuerda preferencias, datos y lecciones/errores entre sesiones — registra automáticamente cuando un comando falla y los recupera cuando son relevantes (más listo con el uso). Desactivado: no registra ni usa nada
+29|El agente revisa una vez más antes de detenerse
+30|Avisar cuando el contexto baje (%)
+31|Rechazado.
+32|Parche:
+33|Parches propios (escritos por Octopus)
+34|Pulsar tecla
+35|Activado
+36|Activar
+37|Activar = añade una línea al prompt para que este modelo, cuando se atasque, pueda preguntar a Claude o Gemini en la web (con subida de imágenes/archivos). Desactivado por defecto.
+38|Activa primero la accesibilidad
+39|Actívalo cuando el servidor no pueda cargar mmproj o el modelo no tenga visión. Cada imagen que envíes pasa por OCR automático y el texto se entrega al modelo (no envía la imagen base64 ni pregunta), para que el modelo no se invente nada. Desactivado por defecto. Déjalo desactivado con modelos que ven imágenes (muchos modelos de OpenRouter…) — si lo activas, la app no envía la imagen y el modelo dirá que no puede verla. Aunque esté desactivado, si el modelo rechaza la imagen la app cambia a OCR automáticamente.
+40|¿Permitir controlar el teléfono con Accesibilidad? El agente puede leer la pantalla y tocar/deslizar/escribir por ti (sin root). También tienes que activar el servicio «Octopus» en los ajustes de Accesibilidad del sistema.
+41|Activa «Mostrar sobre otras apps» para Octopus
+42|Activa «Mostrar sobre otras apps» para Octopus y vuelve a activar este interruptor
+43|Activa primero «Mostrar sobre otras apps»
+44|Activa primero «Controlar con Accesibilidad»
+45|Iniciando…
+46|Desfijar
+47|Descartar todos los cambios y volver a la versión incluida en el APK
+48|Omitir
+49|Vacío = todos los días
+50|¿Dar al agente pleno acceso para editar el código fuente de la propia app? Podrá añadir/cambiar/quitar funciones, prompts, herramientas… Una edición errónea puede romper la interfaz (la app se revierte si no arranca).
+51|¿Permitir ejecutar comandos ROOT sin preguntar? Los datos del sistema podrían cambiar o borrarse.
+52|Permitir que el agente edite el código de la app (avanzado)
+53|Permite leer/escribir Descargas, Fotos… en /sdcard
+54|Permitir
+55|¿Permitir que Octopus {}?
+56|Permitir solo esta vez
+57|Frecuencia de la comprobación de atascos (turnos)
+58|Ciclo de comprobación:
+59|Cambiar
+60|Movidos {} elementos a {}/work:
+61|Hola
+62|Buenos días
+63|Buenas tardes
+64|Buenas noches
+65|Copiar
+66|No instalado
+67|El Linux integrado no está instalado — ve a Ajustes › Linux integrado.
+68|Linux no está instalado. Instálalo en Ajustes › Linux integrado.
+69|Falta la clave API de {}.
+70|Falta la clave API. Introduce tu clave de Anthropic en Ajustes › Modelo.
+71|Falta la Base URL del proveedor personalizado (Ajustes › Modelo).
+72|Aún no hay herramientas propias
+73|Aún no hay notas. El agente usa la herramienta notes para anotar hallazgos importantes; las notas siempre están en el prompt, incluso tras comprimir.
+74|Aún no hay recuerdos
+75|Aún no hay recuerdos.
+76|Aún no hay acciones registradas. Aquí aparecerá cada comando/acción del agente (bash, navegador, android, crear herramientas, autoedición…).
+77|Aún no hay resultados grandes guardados en archivo.
+78|Aún no hay habilidades. El agente puede llamar a save_skill cuando aprende un proceso; también puedes añadirlas aquí.
+79|Todavía no se ha llamado al modelo en esta conversación.
+80|Todavía no se ha comprimido. Solo se comprime cuando el prompt se acerca al límite de contexto — para comprimir antes, fija «Límite de tokens del prompt» en Ajustes.
+81|No hay comandos en segundo plano. El agente usa bg_run para comandos largos (compilaciones, descargas grandes…) y recibe un aviso automático al terminar.
+82|Aún no hay modelos
+83|Aún no hay modelos. Ve a Ajustes › Modelos de IA › «Añadir modelo».
+84|Sin acceso root — Ajustes › Acceso root
+85|No hay tareas programadas.
+86|Aún no hay conversaciones
+87|Esta sesión no ha guardado ni usado memoria a largo plazo. Cuando un comando falla el agente registra el error, y también puede recordar preferencias/datos/lecciones con memory_save — puedes verlos y borrarlos en Ajustes › Memoria.
+88|Todavía no (solo actúa cuando hay mensajes comprimidos y encuentra mensajes antiguos que coinciden con palabras clave distintivas). Mientras el agente trabaja, la app busca sola los mensajes antiguos relacionados con tu petición; si falta información, el agente también llama a history_search / history_read.
+89|No se ha detectado ningún atasco ni bucle. La protección contra atascos sigue comparando el objetivo de cada turno y el hash de los resultados para ver si repite lo mismo o relee lo que ya sabe; si sospecha algo, lo anota aquí.
+90|Tocar
+91|Toca el modelo que quieras usar. Cada modelo tiene su clave, Base URL y contexto; puedes guardar varias claves del mismo proveedor.
+92|Ejecutar
+93|Ejecutar JS
+94|Ejecutar comando
+95|Ejecutar comandos root sin preguntar
+96|Ejecutar comando de prueba
+97|Ejecutar comandos directamente
+98|Ejecutar en segundo plano
+99|Probar
+100|Modo voz
+101|Solo para la compresión nueva: con qué % del límite real se comprime (límite = contexto del modelo − espacio para la respuesta). 100 = justo en el límite
+102|Solo disponible dentro de la app
+103|Solo disponible dentro de la app de Android
+104|Se guarda solo en el dispositivo; Octopus lo escribe directamente en la página — no se envía al modelo ni se guarda.
+105|Editar
+106|Elegir imágenes del dispositivo (el modelo puede verlas)
+107|Protección contra atascos (esta sesión)
+108|La protección contra atascos está desactivada.
+109|Protección contra atascos: activada en esta sesión
+110|Protección contra atascos: antigua (proactiva)
+111|Protección contra atascos: ambas
+112|Protección contra atascos: nueva (pregunta al modelo)
+113|Protección contra atascos: desactivada
+114|Protección contra atascos: desactivada en esta sesión
+115|Captura de pantalla
+116|Captura de pantalla (complemento)
+117|Hacer una captura y adjuntarla al mensaje
+118|Hacer foto
+119|Tema
+120|Desplazar
+121|Instalar Linux (≈10 MB)
+122|Instalar Linux integrado
+123|Instala Python y escribe un script que liste los 10 archivos más grandes de /sdcard/Download
+124|Reinstalar
+125|Reinstalar / Actualizar
+126|Reinstalar borrará los paquetes y archivos instalados en Linux. ¿Continuar?
+127|Ajustes
+128|Ajustes:
+129|Personalizar
+130|Se produjo un error
+131|Herramientas propias
+132|Las herramientas descargadas ({}/apps) se quedan donde están. La nueva ruta es {}/work/
+133|Anteriores
+134|Antigua — por niveles
+135|Cómo funciona la protección contra atascos
+136|Dar acceso root a Octopus
+137|Dar permiso ›
+138|Actualizar paso
+139|Recortar historial antes de enviar
+140|Recorte antes de enviar:
+141|Ventana flotante al controlar el dispositivo
+142|Ventana flotante activada
+143|Mover
+144|Explorar /root, /sdcard
+145|Pegar aquí
+146|Úsalo cuando un parche haga fallar la app — desactívalo para volver a la versión original
+147|Usar habilidad
+148|Servicio de accesibilidad del sistema
+149|Detener
+150|Detener comando en segundo plano
+151|¿Detener la tarea en curso?
+152|Datos solo de esta conversación.
+153|Notas
+154|Registrar cada comando/acción del agente para revisarlo después
+155|Escribir código
+156|Memoria
+157|Recuerdos guardados
+158|Fijar arriba
+159|Apariencia y voz
+160|Delegar subtareas
+161|Descripción del modelo:
+162|Límite de pasos para cada subtarea delegada con spawn_agent (por defecto 50). El agente puede fijar un valor menor al llamarla
+163|Límite de tokens del prompt
+164|Mantiene la burbuja de Octopus en pantalla aunque no haya una sesión en marcha (al salir de la app). Toca «Abrir» en la burbuja para volver a elegir chat/sesión en la app. Se oculta sola al hacer capturas para no salir en ellas.
+165|Mantener la pantalla encendida
+166|Introducir
+167|Escribir texto
+168|Escribe comandos directamente, instala paquetes con
+169|Error:
+170|Enviar
+171|Enviar todo el historial y recortar solo cuando el servidor avise de desbordamiento
+172|Ver
+173|Ver mensajes anteriores (quedan {})
+174|Ver mensajes nuevos (quedan {})
+175|Cancelar
+176|Activa primero «Controlar con Accesibilidad» — la captura de pantalla es un complemento
+177|Hoy
+178|Ayer
+179|Instrucciones
+180|Escribir las instrucciones para el modelo en vietnamita o en inglés. Si usas sobre todo vietnamita, los modelos pequeños suelen seguir mejor las instrucciones en vietnamita
+181|Instrucciones personalizadas
+182|Cada día a las HH:MM
+183|Programar
+184|Programar y repetir
+185|Preguntarte
+186|Preguntar al modelo (sin detenerse solo)
+187|Preguntar al modelo: en cuanto haya señales de atasco, el modelo se revisa a sí mismo; si de verdad está en bucle o desviado, se inserta un recordatorio como si lo hubieras enviado tú para que cambie de rumbo. Nunca detiene al agente por su cuenta. Desactivado: no usa nada
+188|Preguntar antes de ejecutar comandos / editar archivos
+189|Preguntar sobre la página abierta
+190|Incluso recortada, la conversación supera el contexto del servidor ({} tokens). Empieza una conversación nueva o aumenta el contexto del servidor.
+191|Cancelar
+192|Cancelar y detener la sesión
+193|Cancelar = detener la sesión ya y mantener el plan anterior. Continuar = permitir el plan nuevo.
+194|Cancelar = mantener el plan anterior y detener la sesión ya. Continuar = usar el plan nuevo.
+195|Cancelar = quedarse en esta conversación. Continuar = crear una conversación nueva (la anterior se guarda).
+196|JavaScript que se ejecuta solo al abrir la app
+197|Al activarlo, el agente tiene herramientas para leer/editar/añadir/borrar el código fuente de la propia app (app.js, agent.js, native.js, css, html) y recargarla — añadir funciones, ajustar prompts o descripciones de herramientas, añadir botones… según lo que pidas. Riesgo: una edición errónea puede romper la interfaz (se revierte sola si no arranca, o usa «Restaurar código original»)
+198|Al activarlo, el agente tiene herramientas para leer la pantalla y controlar todo el dispositivo con toques/deslizamientos/escritura/teclas — sin root. También hay que activar el servicio «Octopus» en los ajustes de Accesibilidad del sistema.
+199|Cuando Octopus abre y controla otras apps, muestra una ventana flotante: progreso + botones Abrir/Detener + algunos mensajes nuevos. Arrastra 🐙 para moverla, toca 🐙 para reducirla por niveles (completa → solo botones → solo progreso), arrastra ⤢ para cambiar el tamaño (el número de mensajes visibles cambia con el tamaño)
+200|Permitir preguntar a Claude/Gemini en la web cuando se atasque
+201|Cuando la conversación es demasiado larga, el modelo resume los turnos antiguos (por niveles: resúmenes pequeños que se van uniendo en otros mayores). Se centra en lo hecho y los comandos usados, así «olvida» menos
+202|Cuándo usarla
+203|Cuando cree que ha terminado, el agente comprueba de nuevo si de verdad ha acabado; si no, sigue. Desactivado: se detiene en cuanto el modelo da la tarea por terminada
+204|Restaurar
+205|Restaurar código
+206|¿Devolver el código de la app al original (descartar todos los cambios)? La app se recargará.
+207|Restaurar código original
+208|No hay nada que reunir — los archivos de trabajo ya están en {}/work
+209|No registrar acciones nuevas (se conserva el registro anterior)
+210|Pasos ilimitados
+211|Pasos ilimitados — detén con ■
+212|Tiempo ilimitado
+213|Comandos sin límite de tiempo — detén con ■
+214|No se puede mostrar la coincidencia en pantalla (puede estar en una parte comprimida)
+215|sin caída de contexto
+216|No se puede abrir este mensaje
+217|No se detecta root (no hay su)
+218|Ningún mensaje coincide con «{}»
+219|No encontrado
+220|No se puede dibujar: {}
+221|No se puede mostrar como texto. Pulsa «Exportar al dispositivo» para abrirlo con otra app.
+222|No se puede cargar la imagen.
+223|Inspeccionar
+224|Comprobar y solicitar root
+225|Probar conexión
+226|Volver a comprobar
+227|Ver el dispositivo: CPU, RAM, espacio libre
+228|Inspección: prompt y compresión/guardado
+229|Comprobando…
+230|Tipo de bucle
+231|Compresión nueva — paso 1 (barato, sin llamar al modelo). Los resultados originales siguen guardados; el agente los relee con history_read si hace falta.
+232|Método de compresión del contexto
+233|Compresión: antigua (por niveles)
+234|Compresión: nueva (estilo Claude)
+235|Plan
+236|El plan anterior se ha reemplazado por el nuevo.
+237|Conectar modelos de IA
+238|Los resultados de herramientas demasiado largos (más de 8000 caracteres) se guardan solos en un archivo; en el contexto solo quedan el comienzo y la ruta (el modelo lee el resto con read_file si hace falta)
+239|Los resultados grandes se guardan en archivo
+240|Habilidades (se cargan cuando hacen falta)
+241|Habilidades guardadas
+242|Linux integrado — escribe un comando y pulsa Enter. Los comandos interactivos (vim, top) aún no funcionan.
+243|Linux integrado — la terminal del agente
+244|Listar código
+245|Registro completo:
+246|Permitir siempre root en esta conversación
+247|Permitir siempre en esta conversación
+248|Mostrar siempre la burbuja flotante
+249|Revisar siempre antes de detenerse
+250|Hora (HH:MM)
+251|Motivo:
+252|Guardar
+253|Guardar parche
+254|Guardar resultados grandes en archivo
+255|Guardar habilidad
+256|Guardar archivo de error
+257|Obtener lista
+258|Hacer plan
+259|Repetir cada N minutos
+260|Los comandos pueden durar horas — solo se detienen al pulsar ■ (hay un tope de 24 horas para que nada quede atascado para siempre)
+261|Comandos en segundo plano
+262|El comando superó el tiempo (~{}s) y se canceló para no bloquearse. Vuelve a intentarlo o divide el trabajo.
+263|Los comandos root tienen acceso total al sistema y a los datos de todas las apps del dispositivo.
+264|Error
+265|Error (¿falta el permiso de almacenamiento?):
+266|Error de visualización (envía esta captura al desarrollador):
+267|Error al exportar:
+268|Error:
+269|Los modelos locales pueden tardar en resumir. Por defecto 10 minutos. Si aun así no termina, se rinde, guarda solo los comandos (sin resultados) y comprime — los mensajes originales se pueden releer
+270|Modelo al que se pregunta «¿está en bucle o desviado?». Por defecto, el modelo en uso. Cada conversación puede elegir otro en la página Inspeccionar (sección de protección contra atascos)
+271|El modelo no ve imágenes (siempre OCR)
+272|Modelo de comprobación de atascos
+273|Modelo de comprobación:
+274|Este modelo no ve imágenes — se guardaron en /root/uploads para que el agente las procese.
+275|Respuesta del modelo: ATASCADO (ket_qua=true) — se insertó un recordatorio como usuario para corregir el rumbo
+276|Respuesta del modelo: NO atascado (ket_qua=false) — se ignora porque avanza
+277|El modelo de resumen no responde — de momento se comprime extrayendo comandos/resultados automáticamente (sin volver a llamar al modelo).
+278|Modelo de resumen:
+279|La pantalla no se apaga mientras Octopus esté abierto
+280|El dispositivo está rooteado{}{}
+281|Modelo
+282|Modelos de IA guardados
+283|Modelos guardados
+284|El entorno Linux no está instalado. Ve a Ajustes › Linux integrado (o toca «Instalar Linux» en la pantalla principal).
+285|Sin conexión — Octopus reenviará solo cuando vuelva la red
+286|Por defecto ({})
+287|Valor por defecto para bash/android cuando el agente no indica uno. Si se supera, se cancela solo para no bloquearse (5–3600)
+288|Intervalo (minutos)
+289|Cada vez que se abre la app
+290|Cada habilidad es una guía para un tipo de tarea. La lista (nombre + cuándo usarla) aparece al principio del prompt; el agente carga el texto completo con use_skill cuando la tarea encaja — no ocupa contexto si no se usa
+291|Cuántos mensajes antiguos se resumen en una nota en cada compresión (por defecto 10)
+292|Una vez
+293|Nueva (por defecto): como hace Claude cuando el contexto está casi lleno — primero limpia resultados de herramientas antiguos; si sigue lleno, escribe UN resumen estructurado de la parte antigua y deja intactos los mensajes recientes. La vez siguiente funde el resumen anterior en el nuevo. Antigua: compresión por niveles en grupos de mensajes
+294|Nueva — estilo Claude
+295|Abrir
+296|Abrir / Ver
+297|Abrir ajustes
+298|Abrir terminal
+299|Abrir app
+300|Abre la página del tiempo de Hanói en el navegador y resume la previsión
+301|Abrir navegador
+302|Objetivo de este turno:
+303|Además de cuando hay señales de atasco, el modelo se revisa periódicamente cada este número de turnos. Cada revisión (también las provocadas por señales) reinicia el contador. Por defecto 20
+304|Peligroso — el agente puede cambiar el sistema sin preguntar
+305|Fecha
+306|Idioma del prompt del sistema
+307|Panel de navegador que Octopus puede controlar
+308|Contexto máximo (tokens)
+309|Ramificar
+310|Pulsar
+311|Escribir
+312|Escribe instrucciones
+313|Escribe el nombre de la habilidad
+314|Escribe la petición para el agente
+315|Escribir…
+316|Registro de auditoría
+317|Mensaje a Octopus
+318|Ajustes avanzados
+319|Compresión y contexto
+320|Comprimir cuando el prompt supere:
+321|Comprimir al llenarse (% del límite)
+322|Hablar
+323|Enviar solo al terminar de hablar y leer la respuesta en voz alta
+324|Recargar app
+325|Octopus seguirá esto en todas las conversaciones
+326|Octopus crea por sí mismo herramientas nuevas (scripts de Linux) cuando tiene que repetir una tarea — por ejemplo, pide «crea una herramienta que muestre el tiempo por ciudad».
+327|Octopus aún está trabajando en la conversación actual (ese trabajo sigue en segundo plano).
+328|Octopus {} · Las claves API se guardan solo en el almacenamiento privado de la app y se envían únicamente al proveedor elegido. Inspirado en Octopus SI-OS.
+329|Octopus está trabajando — detenlo primero con ■.
+330|Octopus tiene acceso root
+331|Octopus ha terminado
+332|Octopus — siempre visible. Disponible al salir de la app.
+333|Ollama (local)
+334|Versión de Claude de «{}»
+335|Prompt y compresión/guardado
+336|Prompt de las últimas llamadas
+337|Prompt del sistema: inglés
+338|Prompt del sistema: vietnamita
+339|Prompt compacto (para modelos pequeños)
+340|Prompt compacto: activado
+341|Prompt completo
+342|Atrás
+343|Atrás
+344|Permisos
+345|Acceso root
+346|Olvidar
+347|Gestionar modelos
+348|Acorta las instrucciones del sistema y reduce las órdenes absolutas — los modelos pequeños o de contexto reducido se confunden menos. Desactivado = versión completa y detallada
+349|Copiar
+350|Copiar contenido
+351|Pensar
+352|Claro
+353|Recorta el historial antes de enviar
+354|Resume el historial al comprimir
+355|Pasos máximos del subagente
+356|Pasos máximos por turno
+357|Revisiones por turno
+358|Mínimo de mensajes recientes que se mantienen intactos (sin comprimir). Por defecto 100. Es un mínimo, no un valor fijo: si queda sitio dentro del límite de tokens, la app añade mensajes más antiguos (p. ej., con 150 y espacio de sobra puede enviar 200 o más). Solo se queda con menos si no caben, y lo indica en la página Inspeccionar
+359|Mensajes por compresión
+360|Mensajes recientes que se mantienen
+361|Editar
+362|Editar código
+363|Editar modelo
+364|Editar el mensaje y reenviarlo — los mensajes posteriores se descartan
+365|Editar, borrar, cambiar clave
+366|Terminal Linux integrada
+367|La terminal del agente se ejecuta dentro de la app (Alpine Linux, ~10 MB que se descargan una sola vez). No necesita Termux.
+368|Según el modelo en uso
+369|por palabras clave, incluidos los mensajes comprimidos
+370|Falta el nombre del parche
+371|Contraer
+372|Deshacer
+373|Añadir
+374|Añade Claude, OpenAI, Gemini, DeepSeek, OpenRouter, Ollama o tu propio servidor (llama.cpp/Kaggle)…
+375|Añadir modelo
+376|Añade un modelo (Claude, OpenAI, Gemini, DeepSeek, tu propio servidor…) para que Octopus pueda pensar y actuar.
+377|Carpeta vacía
+378|Pestaña
+379|Tiempo límite de los comandos (segundos)
+380|Tiempo límite del resumen (minutos)
+381|Hora
+382|Reintentar
+383|El mensaje #{} está comprimido — abre el resumen correspondiente para ver el original
+384|Mensaje de Octopus
+385|Tu mensaje
+386|Los mensajes comprimidos no se borran. Mientras el agente trabaja (en cada compresión y cada pocos pasos), la app busca en la parte comprimida los mensajes que encajan con tu última petición y el trabajo del agente (nombres, rutas, números, IP…) y le pasa algunos fragmentos breves con su número #. Si falta información, el agente también llama a history_search / history_read (incluidas conversaciones anteriores)
+387|Progreso en segundo plano
+388|Vietnamita
+389|Continuar
+390|Continuar — crear plan nuevo
+391|Buscar en la memoria
+392|Acceso al almacenamiento del dispositivo
+393|Navegador
+394|El navegador aún no ha abierto ninguna página
+395|El navegador integrado solo funciona dentro de la app
+396|La app de gestión de root (Magisk / KernelSU / APatch) pedirá permiso. El agente usa la herramienta android_shell (root) para acceder a /system, /data y a los datos de otras apps.
+397|Memoria entre sesiones
+398|Memoria entre sesiones: activada
+399|Memoria entre sesiones: desactivada
+400|Estado
+402|Responder…
+403|Personalizado (compatible con OpenAI)
+404|Complemento de «Controlar con Accesibilidad»: el agente hace capturas (MediaProjection) para que el modelo «vea» la pantalla. No es obligatorio — basta con Accesibilidad para controlar el dispositivo. Acéptalo una vez en el diálogo del sistema.
+405|Nombre
+406|Tu nombre
+407|Nombre visible
+408|Nombre de la carpeta nueva
+409|Nombre de la conversación
+410|Buscar
+411|Busca 5 noticias tecnológicas destacadas de hoy, con fuentes
+412|Buscar archivos
+413|Buscar
+414|Buscar mensajes antiguos
+415|Buscar en la conversación
+416|Buscar conversaciones
+417|Calcular
+418|Resumen de turnos anteriores
+419|Resumir al comprimir el historial
+420|Pausar registro
+421|Crear herramienta
+422|Regenerar
+423|¿Regenerar la respuesta? Se descarta la respuesta actual y se vuelve a generar desde la última petición.
+424|Nueva sesión desde aquí
+425|¿Crear una conversación nueva?
+426|Subir
+427|Descargar
+428|Error al descargar: {} — {}
+429|Desactivado (recomendado): envía todo el historial y solo recorta y reenvía cuando el servidor avisa de exceso de tokens. Activado: recorta por estimación desde la primera petición (menos idas y vueltas con servidores de contexto pequeño)
+430|Desactivado
+431|Desactivado = el agente ejecuta todos los comandos solo (igual que «Aprobar automáticamente»)
+432|Desactivar guardado de resultados grandes
+433|Desactivar resumen — solo descarta turnos antiguos
+434|Desactivar todos los parches
+435|Archivos
+436|Archivo binario · {}
+437|Oscuro
+438|Máximo
+439|Máximo de autorrevisiones en un turno (1–5)
+440|A la hora indicada Octopus ejecuta la petición: las programaciones creadas aquí se ejecutan en una sesión nueva; las que crea el agente con la herramienta schedule, en la conversación donde se crearon. Con la app abierta se ejecutan a su hora. Con la app cerrada del todo, Android muestra una notificación a su hora y al tocarla se ejecuta (con la app cerrada, la repetición mínima es de 15 minutos; en dispositivos con ahorro de batería agresivo puede retrasarse unos minutos)
+441|Avisa de «posible pérdida de historial» cuando el contexto cae más de este valor respecto al máximo de la sesión (también es una de las condiciones para pedir confirmación cuando el agente rehace el plan). Por defecto 60%
+442|Rechazar
+443|Ejecutar todos los comandos automáticamente
+444|Ejecutar todos los comandos sin preguntar
+445|Recordar automáticamente
+446|Recuperar automáticamente mensajes antiguos relacionados
+447|Recuperar automáticamente mensajes antiguos relacionados: activado
+448|Recuperados automáticamente {} mensajes antiguos: {} (palabras clave: {})
+449|Recuperación automática: desactivada (el agente puede buscar por sí mismo si lo necesita)
+450|Automático
+451|Tareas programadas
+452|Deslizar
+453|Dibujar
+454|Ir al último mensaje
+455|Sobre la página abierta ({} — {}):
+456|Ver resumen
+457|Ver detalles
+458|Ver registro
+459|Ver contenido
+460|Ver carpeta
+461|Vista previa de la ventana flotante — toca para volver a abrir
+462|Ver descarga
+463|Ver todo
+464|Ver todo ({})
+465|Ver fragmentos cargados
+466|Ver imagen
+467|Mira la imagen adjunta.
+468|Borrar
+469|¿Borrar toda la memoria entre sesiones? No se puede deshacer.
+470|Borrar parche
+471|¿Borrar el parche «{}»?
+472|Borrar herramienta
+473|¿Borrar la herramienta propia «{}»?
+474|Borrar todo
+475|Borrar habilidad
+476|¿Borrar la habilidad{}? No se puede deshacer.
+477|¿Borrar el modelo «{}»?
+478|Borrar entorno Linux
+479|Borrar todos los paquetes y archivos de Linux
+480|¿Borrar todo el entorno Linux (paquetes instalados, archivos en /root)?
+481|¿Borrar todo el registro de auditoría?
+482|Borrar todas las conversaciones
+483|¿Borrar todas las conversaciones?
+484|Borrar archivo de código
+485|Borrar conversación
+486|¿Borrar esta conversación? No se puede deshacer.
+487|¿Borrar «{}»? No se puede deshacer.
+488|Exportar al dispositivo
+489|Ir al último mensaje
+490|Petición para el agente
+494|[captura de pantalla]
+495|[imagen]
+496|pasos/turno
+497|Paso {}{}
+498|error
+499|sin modelo
+500|ejecutar JavaScript en la página
+501|ejecutar este comando
+502|ejecutar un comando en la shell de Android
+503|seleccionar en esta página
+504|coincidencia {}/{} · mensaje {}/{}
+505|antigua (por niveles)
+507|goalRepeat={} · dupStreak={} · readStreak={} · entra en el nivel {}
+508|imagen SVG
+509|deshacer
+510|sin título
+511|atascado
+512|el plan anterior tiene {} pasos pendientes
+513|subir
+514|turnos (guardado en Ajustes) · contados
+515|turnos para la próxima comprobación.
+516|turnos, quedan
+517|comando…
+518|error
+519|modelo en uso
+520|código de la app
+521|nueva
+522|posible atasco
+523|etiqueta:
+524|prompt ~{}k tokens (máx. ~{}k)
+525|editar el paso {}
+526|editar el archivo {}
+527|según Ajustes
+528|según el modelo en uso
+529|según el contexto del modelo
+530|añadido paso: {}
+531|carpeta nueva
+532|falló
+533|página actual
+534|vacío = según el límite de tokens del prompt (
+535|vacío = según el modelo (
+536|nombre del modelo
+537|todo
+538|desactivar
+539|palabra clave, nombre de archivo, "frase"…
+540|trabajo en segundo plano
+541|bajar
+542|{} Comando en segundo plano «{}» {}
+543|{} pasos
+544|{} elementos entre sesiones
+545|{}k tokens (~{}k caracteres)
+546|~{}k tokens — según {}; contexto del modelo {}k
+547|· guardar resultados grandes:
+548|· contexto del servidor:
+549|· mensajes:
+550|· resumir al comprimir:
+551|· omitidos (nombre repetido):
+552|· nivel de fusión {}
+553|· compresión: {}
+554|· siguiente
+555|· todas las conversaciones
+556|· en la conversación donde se creó
+557|· coincidencia aproximada:
+558|· comprimido
+559|Mantiene el prompt (sistema + conversación) por debajo de este número de tokens: si lo supera, resume los turnos antiguos para bajar. 0 = automático según el contexto del servidor
+560|Aplicar
+561|Activado — ya no se pregunta
+562|Activado
+563|En marcha — detenlo primero con ■.
+564|En marcha…
+565|Esperando a la app de gestión de root… (toca Permitir / Grant)
+566|Instalando OCR (tesseract) por primera vez…
+567|Instalando…
+568|En uso
+569|En uso:
+570|Comprobando…
+571|Trabajando…
+572|Obteniendo la lista de modelos…
+573|Pensando…
+574|Descargando {}…
+575|Cargando imagen…
+576|Desactivado
+577|Desactivado en Ajustes
+578|Desactivado en Ajustes — actívalo primero en Ajustes
+579|Desactivado — preguntar primero
+580|Escribiendo…
+581|Borrando…
+582|Exportando datos…
+583|Cargando…
+584|Controlar con Accesibilidad
+585|Controlar el dispositivo (sin root)
+586|Conversación nueva
+587|Esta conversación está vacía
+588|Activado
+589|Registro activado
+590|Confirmación antes de ejecutar activada.
+591|Parches reactivados
+592|Activado ✓
+593|Activado. Toca «Abrir ajustes» para activar el servicio de accesibilidad si hace falta.
+594|Activado. El permiso de captura se pedirá cuando haga falta (o toca «Permitir captura»).
+595|Activado. Vuelve a la pantalla de inicio para ver la burbuja (también en espera).
+596|Activado: el agente puede editar el código de la app
+597|Desfijado
+598|Permitido — el almacenamiento del dispositivo está en /sdcard
+599|Movidos {} elementos a work{}
+600|Ha ejecutado {} pasos seguidos — se pausa para que revises. Envía «sigue» para continuar o activa «Pasos ilimitados» en Ajustes › Ajustes avanzados.
+601|Seleccionado — abre la carpeta de destino y toca «Pegar aquí»
+602|Conexión recuperada
+603|Movido
+604|Detenido
+605|Comando en segundo plano detenido
+606|Fijado arriba
+607|Reunidas {} carpetas de herramientas en {}/apps (las rutas antiguas siguen funcionando)
+608|Resultado de {} caracteres guardado en archivo
+609|Habilidad guardada
+610|Tarea programada guardada
+611|Guardado:
+612|Mensajes #{}–#{}{} comprimidos — toca para abrir el original
+613|Comprimidos {} mensajes (quedan {} resúmenes + {} mensajes nuevos; los antiguos se conservan para releerlos)
+614|Comprimidos {} turnos antiguos
+615|Copiado
+616|Acceso root de Octopus revocado
+617|Añadido y en uso:
+618|Registro en pausa
+619|Plan creado desde el paso 1.
+620|Nueva sesión creada desde aquí — la conversación posterior a este punto no se incluye en la nueva sesión
+621|Desactivado
+622|Desactivado en esta sesión
+623|Captura de pantalla desactivada
+624|Burbuja permanente desactivada
+625|Edición de código desactivada
+626|Todos los parches desactivados (se aplica al reabrir la app)
+627|Autorrevisión desactivada — se detiene en cuanto el modelo da la tarea por terminada
+628|Control con Accesibilidad desactivado (también la captura de pantalla)
+629|Turno terminado.
+630|Borrado
+631|Parche borrado
+632|Herramienta borrada
+633|Habilidad borrada
+634|Registro borrado
+635|Toda la memoria borrada
+636|Exportado a:
+637|Exportado a /sdcard/Download
+638|Adjuntar archivo →
+639|Tiempo límite de los comandos restablecido
+640|Navegador oculto — Octopus lo sigue usando en segundo plano en esta conversación. Toca 🌐 para volver a verlo.
+641|Adjuntar archivos — se guardan en /root/uploads para el agente
+642|Insertar la página actual en el mensaje
+643|Vacío: sigue el «Límite de tokens del prompt» si está fijado; si ese límite es 0, sigue al modelo («Obtener lista» rellena el valor que indica el servidor). Si el servidor da un valor erróneo, escríbelo — p. ej., abliteration.ai: 262144.
+644|Leer
+645|Releer mensajes antiguos
+646|Leer pantalla
+647|Leer código
+648|Leer página
+649|Leer documentación
+650|Cambiar nombre
+651|Cambiar nombre de la conversación
+652|En marcha…
+653|Hecho
+654|Vacío = mantener la clave anterior
+655|Periódico
+656|Imagen
+657|La imagen es demasiado grande ({}). Pulsa «Exportar al dispositivo» para abrirla.
+658|La imagen se envía con ~{}KB tras comprimirla
+659|Ocultar
+660|— se omite esta vez
+661|— se ejecuta directamente en Linux, sin pasar por la IA
+662|— se usa la extracción automática en su lugar
+663|…[recortado al guardar]
+664|…[recortado — {} en total]
+667|↪ Enlace
+668|↳ Captura de pantalla (complemento)
+669|⇅ Tamaño
+670|⇅ Nombre
+671|− ~{}k para la respuesta
+672|⏰ Ejecutar tarea programada:
+673|⏰ Tarea programada «{}» ({}):
+674|⏳ Comando en segundo plano
+675|⚙ Abrir ajustes de Accesibilidad del sistema
+676|⚠ El agente ha creado un plan nuevo (había un plan anterior)
+677|⚠ El agente está creando un plan NUEVO (hay un plan en curso) — el plan anterior se reemplazará.
+678|⚠ El agente quiere crear un plan NUEVO aunque hay uno en curso, y el contexto acaba de caer de golpe (puede haber perdido el historial y creer que es una conversación nueva). Crearlo reemplaza el plan anterior.
+679|⚠ El servicio Octopus no está activado en los ajustes de Accesibilidad
+680|⚠ Sin permiso (Android lo retira cada vez que se cierra la app)
+681|⚠ Desatascar{}
+682|⚠ Autorrevisión del modelo → atascado/desviado
+683|⚠ Plan nuevo — el usuario eligió Cancelar
+684|⚠ Plan nuevo — el usuario eligió Continuar
+685|⚠ El modelo de resumen no devolvió resultado
+686|⚠ El contexto del prompt cayó ~{}% — puede haberse perdido historial (la app mantiene el turno actual y comprime la parte antigua).
+687|⚠ Gran caída de contexto ~{}%
+688|⚠ El contexto acaba de caer de golpe — el agente puede haber perdido el historial y creer que es una tarea nueva.
+689|⚠️ ¿Permitir que Octopus ejecute comandos con permisos ROOT?
+690|⚠️ Lecciones/errores
+691|⚠️ Sigue lleno
+692|⚡ Ejecutar todos los comandos automáticamente — ya no se pregunta. Toca otra vez para desactivar.
+693|✂ Mover
+694|✂ El prompt también estaba lleno al enviar — hecho: {}
+695|✅ Métodos eficaces
+696|✓ Servicio del sistema activado
+697|✓ Servicio activado — el agente puede controlar el dispositivo
+698|✓ Conexión correcta — el modelo respondió:
+699|✓ {} modelos — toca la casilla «Modelo» para elegir:
+700|✓ Linux integrado instalado
+701|✓ Hay acceso root
+702|✓ Permitido
+703|✓ Acceso root concedido
+704|✕ Sin acceso root
+705|✕ Escribe el nombre del modelo
+706|✕ El proveedor personalizado necesita una Base URL
+707|⧉ Copiar
+708|⬇ Exportar datos
+709|⭐ Preferencias
+710|＋ Añadir modelo
+711|🐙 Datos de Octopus
+712|💾 Guardar resultados grandes en archivo
+713|📁 Archivos de trabajo
+714|📂 {} mensajes originales (toca para ver)
+715|📌 Datos
+716|📌 Fijado
+717|📝 Notas de trabajo (las anota el agente, se mantienen tras comprimir)
+718|📝 Notas
+719|📥 Descargado {} → {}
+720|📦 Resultados grandes
+721|📱 Control del dispositivo
+722|📱 Control del dispositivo ▸
+723|📸 Permitir captura ahora
+724|🔁 Protección contra atascos (detección de bucles)
+725|🔁 Repetición/bucle detectado: {}
+726|🔎 Autorrevisión del modelo → SIN resultado
+727|🔎 Autorrevisión del modelo → NO atascado
+728|🔎 Comprobación periódica → SIN resultado
+729|🔎 Comprobación periódica → NO atascado
+731|🗜 Compresión nueva: ~{}k → ~{}k tokens (resumidos los mensajes #1–#{}, se mantienen los {} últimos){}
+732|🗜 Compresión del historial (resumen)
+733|🧠 Memoria a largo plazo
+734|🧠 Memoria · Prompt
+735|🧠 Recuperación automática de mensajes antiguos
+736|🧰 Herramientas descargadas
+737|🧹 Limpiados {} resultados de herramientas antiguos: ~{}k → ~{}k tokens
+738|🧹 Reunir archivos en work
+739|Escritura
+740|Idioma de la interfaz
+741|Sigue el idioma de Android. Si lo cambias aquí se aplica al momento, sin reabrir la app. El contenido del chat y las respuestas del modelo no se traducen.
+742|Según el sistema
+743|Idioma de la interfaz cambiado
+744|Buscando la última versión de Alpine Linux para {}…
+745|Aún no se puede conectar al servidor, reintentando ({})…
+746|Descargando Alpine Linux {}…
+747|Descomprimiendo el sistema de archivos…
+748|Configurando…
+749|Comprobando el entorno de ejecución (proot/ptrace)…
+750|Instalando bash, coreutils, curl… (necesita internet)
+751|Alpine Linux {} instalado
+752|Descargando Alpine Linux… {} / {} MB
+753|Usando busybox (no se pudieron instalar paquetes extra, pero la terminal funciona): {}
+754|Elige un archivo para subir
+755|No se puede abrir el selector de archivos
+756|Buscar o escribir dirección
+757|Octopus está usando el navegador
+758|Se bloqueó que la página abriera una app externa por sí sola (
+759|Privado
+760|Pestaña nueva
+761|Octopus — Captura de pantalla
+762|Octopus puede capturar la pantalla
+763|Manteniendo el permiso de captura para controlar — toca para abrir
+764|Octopus está trabajando
+765|El agente está en marcha — toca para abrir
+766|Negro
+767|Blanco
+768|Abre Ajustes › Mostrar sobre otras apps y concede el permiso
+769|Tamaño
+770|¿Detener la tarea?
+771|⏹ Detenido
+772|✓ Tarea cancelada
+773|No
+774|Mensaje a Octopus…
+775|Arrastra la esquina ⤡ para cambiar el tamaño
+776|Fondo:
+777|Octopus — envía un mensaje o elige una sesión
+778|En marcha
+779|(todavía no hay mensajes)
+780|Progreso de Octopus
+781|🐙 Octopus está controlando
+782|Avisos de Octopus
+783|La pestaña está bloqueada 🔒 — desbloquéala para preguntar a la IA sobre esta página
+784|Linux ya puede acceder al almacenamiento del dispositivo (/sdcard)
+785|Sin permiso de almacenamiento
+786|Habla con Octopus…
+787|Este dispositivo no tiene servicio de reconocimiento de voz
+788|No se puede abrir:
+789|Abre Ajustes › Accesibilidad y activa Octopus
+790|Toca para que Octopus haga esta tarea

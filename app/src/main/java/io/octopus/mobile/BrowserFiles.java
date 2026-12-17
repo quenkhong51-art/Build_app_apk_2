@@ -319,11 +319,11 @@ class BrowserFiles {
         try {
             Intent i = p.createIntent();
             if (p.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-            act.startActivityForResult(Intent.createChooser(i, "Chọn file để tải lên"), REQ_FILE);
+            act.startActivityForResult(Intent.createChooser(i, I18n.t("Chọn file để tải lên")), REQ_FILE);
         } catch (Exception e) {
             userChooser = null;
             cb.onReceiveValue(null);
-            act.toast("Không mở được trình chọn file");
+            act.toast(I18n.t("Không mở được trình chọn file"));
         }
         return true;
     }

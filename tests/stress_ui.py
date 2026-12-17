@@ -110,7 +110,7 @@ rows = []
 with sync_playwright() as p:
     browser = p.chromium.launch(args=["--enable-precise-memory-info", "--js-flags=--expose-gc"])
     errors = []
-    pg = browser.new_page(viewport={"width": 392, "height": 830}, device_scale_factor=2)
+    pg = browser.new_page(viewport={"width": 392, "height": 830}, device_scale_factor=2, locale="vi-VN")
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.on("dialog", lambda d: d.accept())
     pg.add_init_script(NATIVE % {"mock": MOCK, "home": json.dumps(HOME), "night": "false", "installed": "true"})
