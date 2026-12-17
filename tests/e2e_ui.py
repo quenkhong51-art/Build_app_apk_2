@@ -478,11 +478,11 @@ with sync_playwright() as p:
         out.plan = c.plan.title; out.notes = c.notes; out.kept = c.messages.length >= n0;
         var ctx = JSON.stringify(buildContext(c.messages, Infinity, {keep:100}));
         out.first = ctx.includes('TIN-DAU-TIEN-XYZ'); out.file = ctx.includes('/root/.octopus/artifacts/bash-abc.txt');
-        var sp = systemPrompt(c, settings); out.prev = sp.includes('KH-CU') && sp.includes('KET-QUA-CU') && sp.includes('KH-MOI');
+        var sp = systemPrompt(c, settings); out.prev = [sp.includes('KH-CU'), sp.includes('KET-QUA-CU'), sp.includes('buoc-moi-1')];
         return out; })()""")
     check(r["plan"] == "KH-MOI" and r["notes"] == "GHI-CHU-GIU-NGUYEN" and r["kept"], f"lập kế hoạch mới: chỉ thay kế hoạch, ghi chú và tin nhắn giữ nguyên {r}")
     check(r["first"] and r["file"], "sau kế hoạch mới, model vẫn nhận các tin trước đó và đường dẫn file kết quả lớn đã lưu")
-    check(r["prev"], "kế hoạch cũ (bước đã xong + kết quả) vẫn được nhắc cho model sau khi thay")
+    check(r["prev"] == [True, True, True], f"kế hoạch cũ (bước đã xong + kết quả) vẫn được nhắc cho model sau khi thay {r['prev']}")
     check(pg.locator(".plan .pstep").count() == 3 and pg.locator(".plan .pstep.done").count() == 1 and "1/3" in pg.locator(".plan .pc").inner_text(), "kế hoạch hiện thành checklist có tiến độ")
     check(pg.evaluate("getComputedStyle(document.querySelector('.plan')).position") == "sticky", "kế hoạch được ghim lên đầu (sticky) — cuộn vẫn thấy")
     pg.evaluate("document.querySelector('.plan .ph[data-box]').click()")
