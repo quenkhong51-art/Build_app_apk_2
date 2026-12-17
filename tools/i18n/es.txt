@@ -858,3 +858,4 @@
 867|Ante sobrecarga o límite por minuto, la API descansa este tiempo y luego vuelve. Si el servidor pide esperar más, se usa ese tiempo.
 868|⏸ {} en pausa {} s por un error temporal — pasando a la siguiente API (grupo «{}»)
 869|s
+870|no existe esta herramienta

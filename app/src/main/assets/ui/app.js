@@ -378,8 +378,15 @@ function toolBody(name, input, v, id) {
   if (view.kind === 'image' && view.data) return `<div class="pv-img"><img class="zoomable" src="data:image/jpeg;base64,${view.data}" alt="ảnh chụp màn hình"></div>`;
   return `<pre class="pv">${esc(v.text || '')}</pre>`;
 }
+/** Tên công cụ có thật không (theo danh sách công cụ agent đang có; nhớ 2 giây để không dựng lại mỗi lần vẽ). */
+function knownTool(n) {
+  const now = Date.now();
+  if (!knownTool._s || now - knownTool._t > 2000) { try { knownTool._s = new Set(allTools(settings).map(t => t.name)); } catch (e) { knownTool._s = new Set(Object.keys(TOOL)); } knownTool._t = now; }
+  return knownTool._s.has(n);
+}
 function toolRow(b, st, mi) {
   const h = toolHead(b.name, b.input), v = chat.views[b.id];
+  const unk = !!(v && v.isError && !st.running && !knownTool(b.name));   // model gọi tên công cụ không có (vd ghép nhầm "plan_stepbash") → hiện đỏ
   let status = '';
   if (st.running) status = '<div class="spin"></div>';
   else if (st.waiting) status = '<span class="errc">?</span>';
@@ -389,7 +396,7 @@ function toolRow(b, st, mi) {
   const isOpen = open.has(b.id);
   const reason = b.input && typeof b.input.reason === 'string' ? b.input.reason.trim() : '';
   const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
-  return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${h.icon}</span><span class="tl"><b>${esc(h.verb)}</b> <code>${esc(String(h.lab).slice(0, 120))}</code></span><span class="ts">${status}</span>${IC.chev}</button>
+  return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}${unk ? ' tr-unk' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${unk ? '⚠️' : h.icon}</span><span class="tl"><b>${esc(h.verb)}</b> ${unk ? '<small class="tunk">không có công cụ này</small>' : `<code>${esc(String(h.lab).slice(0, 120))}</code>`}</span><span class="ts">${unk ? '<span class="errc">✕</span>' : status}</span>${IC.chev}</button>
     <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div>${v && v.view && v.view.kind === 'chart' ? `<div class="chartbox">${renderChart(v.view)}</div>` : ''}</span>`;
 }
 
@@ -1693,8 +1700,28 @@ function openInspect() {
     + '<div class="insp-h">🧠 Tự nhớ lại tin cũ</div>' + section(recalls, 'Chưa lần nào (chỉ chạy khi đã có tin bị nén và tìm thấy tin cũ khớp từ khoá đặc trưng). Trong lúc agent làm, app tự tìm các tin cũ liên quan tới yêu cầu của bạn; ngoài ra agent còn tự gọi history_search / history_read khi thiếu thông tin.', 'recall')
     + '<div class="insp-h">💾 Lưu kết quả lớn ra file</div>' + section(offloads, 'Chưa có kết quả lớn nào được lưu ra file.', 'offload')
     + '<div class="insp-h">Prompt các lần gọi gần nhất</div>' + pr;
+  setupInspToggle();
   $('#inspectpage').classList.add('on');
 }
+/** Trang Kiểm tra: gập/mở từng mục giống Cài đặt, nhớ trạng thái (lưu trong Cài đặt). */
+function setupInspToggle() {
+  const body = $('#inspect-body'), col = settings.inspCol || (settings.inspCol = {});
+  [...body.querySelectorAll(':scope > .insp-h')].forEach(h => {
+    const key = (h.firstChild && h.firstChild.nodeType === 3 ? h.firstChild.textContent : h.textContent).trim().slice(0, 40);
+    const box = document.createElement('div'); box.className = 'insp-sec';
+    let n = h.nextSibling;
+    while (n && !(n.nodeType === 1 && n.classList.contains('insp-h'))) { const nx = n.nextSibling; box.appendChild(n); n = nx; }
+    h.after(box);
+    h.classList.add('sec-t'); h.dataset.isec = key;
+    h.classList.toggle('col', !!col[key]); box.style.display = col[key] ? 'none' : '';
+  });
+}
+$('#inspect-body').addEventListener('click', e => {
+  const h = e.target.closest('[data-isec]'); if (!h) return;
+  const col = settings.inspCol || (settings.inspCol = {}), k = h.dataset.isec;
+  col[k] = !col[k]; if (!col[k]) delete col[k]; saveSettings();
+  h.classList.toggle('col', !!col[k]); const box = h.nextElementSibling; if (box && box.classList.contains('insp-sec')) box.style.display = col[k] ? 'none' : '';
+});
 $('#inspect-body').addEventListener('change', e => { if (e.target.id !== 'insp-stuckmodel' || !chat) return; chat.stuckProfile = e.target.value || ''; if (!chat.stuckProfile) delete chat.stuckProfile; saveChat(chat); openInspect(); });
 $('#inspect-body').addEventListener('click', e => { const s = e.target.closest('[data-bgstop]'); if (s) { BG.stop(s.dataset.bgstop); toast('Đã dừng lệnh nền'); openInspect(); } });
 $('#inspect-body').addEventListener('click', e => { const b = e.target.closest('[data-inspall]'); if (!b) return; const k = b.dataset.inspall; inspAll.has(k) ? inspAll.delete(k) : inspAll.add(k); openInspect(); });

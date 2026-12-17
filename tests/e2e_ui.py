@@ -553,6 +553,30 @@ with sync_playwright() as p:
     pg.set_viewport_size({"width": 392, "height": 830})
     pg.evaluate("closeAll(); for (const id of ['gF','gR','gR2','gX','gH','gWt','gQ']) deleteGroup(id); for (const id of ['gpD','gpA','gpB','gpC','gpK','gpY','gpM']) deleteProfile(id); setActive(window.__pA || profiles()[0].id)")
 
+    print("== Model gọi tên công cụ không có (ghép nhầm) → dòng đỏ; trang Kiểm tra gập/mở từng mục")
+    pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.antiStuckMode='off'; chat=newChat(); render()")
+    ANTH[0:0] = [a_msg([a_tool(0, "uk1", "plan_stepbash", {"command": "echo hi"})], "tool_use"), a_msg([a_text(0, "Xong UK")], "end_turn")]
+    n0 = len(REQS)
+    pg.fill("#input", "thử công cụ lạ"); pg.click("#btn-send")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Xong UK')", timeout=15000)
+    wait_idle(pg)
+    check(pg.locator("#thread .tr.tr-unk").count() == 1 and "không có công cụ này" in pg.locator("#thread .tr.tr-unk").inner_text(), "dòng gọi công cụ không có thật hiện đỏ, ghi 'không có công cụ này'")
+    ukreq = json.dumps([b for (pp, b, h) in REQS[n0:] if pp.endswith('/v1/messages')], ensure_ascii=False)
+    check('Không có công cụ \\"plan_stepbash\\".' in ukreq or 'Không có công cụ \"plan_stepbash\".' in ukreq, "lỗi gửi cho model giữ nguyên như cũ (chỉ đổi giao diện)")
+    pg.screenshot(path=os.path.join(SHOTS, "unknown_tool.png"))
+    pg.evaluate("openInspect()"); pg.wait_for_timeout(200)
+    nh = pg.locator("#inspect-body .insp-h.sec-t").count()
+    k0 = pg.evaluate("document.querySelector('#inspect-body .insp-h.sec-t').dataset.isec")
+    pg.locator("#inspect-body .insp-h.sec-t").first.click(); pg.wait_for_timeout(100)
+    hid = pg.evaluate("getComputedStyle(document.querySelector('#inspect-body .insp-sec')).display") == "none"
+    pg.evaluate("openInspect()"); pg.wait_for_timeout(150)
+    kept = pg.evaluate("document.querySelector('#inspect-body .insp-h.sec-t').classList.contains('col') && document.querySelector('#inspect-body .insp-sec').style.display === 'none'")
+    check(nh >= 6 and hid and kept and pg.evaluate("!!(settings.inspCol||{})[%s]" % json.dumps(k0)), f"trang Kiểm tra: {nh} mục gập/mở được, nhớ trạng thái khi mở lại")
+    pg.screenshot(path=os.path.join(SHOTS, "inspect_collapsed.png"))
+    pg.locator("#inspect-body .insp-h.sec-t").first.click(); pg.wait_for_timeout(100)
+    check(not pg.evaluate("(settings.inspCol||{})[%s]" % json.dumps(k0)), "chạm lần nữa để mở lại mục")
+    pg.evaluate("$('#inspectpage').classList.remove('on')")
+
     print("== Lặp lại cùng một lệnh nhiều lượt → KHÔNG tự dừng, chỉ nhắc [LẶP LẠI]")
     pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.antiStuckMode='off'; chat=newChat(); render()")
     ANTH[0:0] = [a_msg([a_tool(0, f"lp{i}", "bash", {"command": "echo loop"})], "tool_use") for i in range(6)] + [a_msg([a_text(0, "Đã dừng lặp")], "end_turn")]

@@ -858,3 +858,4 @@
 867|On overload or a per-minute limit, the API rests this long and then turns back on. If the server asks for a longer wait, that wait is used.
 868|⏸ {} is resting for {} s after a temporary error — moving to the next API (group «{}»)
 869|s
+870|no such tool

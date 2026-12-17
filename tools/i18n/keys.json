@@ -868,5 +868,6 @@
 "phút",
 "Quá tải hay giới hạn theo phút: API nghỉ chừng này rồi tự bật lại. Máy chủ yêu cầu chờ lâu hơn thì chờ theo máy chủ.",
 "⏸ {} tạm nghỉ {} giây vì lỗi tạm — chuyển sang API kế (nhóm «{}»)",
-"giây"
+"giây",
+"không có công cụ này"
 ]

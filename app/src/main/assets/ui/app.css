@@ -558,3 +558,11 @@ mark.find-hit.cur{background:#FF7A1A !important;color:#fff !important;-webkit-te
 .gf-cool{display:flex;align-items:center;gap:8px;margin-top:6px}
 .gfx-l .gf-cool input{display:inline-block;width:88px;margin-top:0;text-align:center}
 .gf-cool>span{color:var(--text2);font-size:14px}
+/* công cụ không có thật (model gọi nhầm tên) */
+.tr.tr-unk .trh{background:color-mix(in srgb,var(--err) 9%,transparent);border-radius:10px;box-shadow:inset 3px 0 0 var(--err)}
+.tr.tr-unk .tl b{color:var(--err)}
+.tr .tunk{color:var(--err);font-size:12.5px}
+/* trang Kiểm tra: tiêu đề mục gập/mở giống Cài đặt */
+.insp-h.sec-t{display:flex;align-items:center;gap:7px;cursor:pointer;user-select:none;padding:9px 10px;margin:10px 0 6px;background:var(--bubble);border-radius:10px;text-transform:uppercase}
+.insp-h.sec-t::before{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);transition:transform .15s;margin-top:-2px;flex:none}
+.insp-h.sec-t.col::before{transform:rotate(-45deg)}
