@@ -2124,7 +2124,7 @@ function renderSettings() {
 function setupSecToggle() {
   window.__secCol = window.__secCol || {};
   const secs = $$('#set-body .sec');
-  if (!window.__secInit) { window.__secInit = true; secs.forEach(s => { const k = s.id || s.textContent; if (!(k in window.__secCol)) window.__secCol[k] = (s.id !== 'sec-models'); }); }
+  if (!window.__secInit) { window.__secInit = true; secs.forEach(s => { const k = s.id || s.textContent; if (!(k in window.__secCol)) window.__secCol[k] = (s.id !== 'sec-models' && s.id !== 'sec-lang'); }); }
   secs.forEach(sec => {
     const key = sec.id || sec.textContent;
     sec.classList.add('sec-t');

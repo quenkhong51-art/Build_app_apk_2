@@ -1916,7 +1916,7 @@ with sync_playwright() as p:
     opts = pg.evaluate("[...document.querySelectorAll('#s-lang option')].map(o => o.value + '=' + o.textContent)")
     print("   tuỳ chọn:", opts)
     check(len(opts) == 7 and opts[0].startswith("auto=Theo hệ thống (Tiếng Việt)") and "ja=日本語" in opts and "es=Español" in opts, "i18n: mục chọn ngôn ngữ ở Cài đặt, mỗi tiếng ghi bằng chính tiếng đó")
-    check(pg.evaluate("document.querySelector('#set-body .sec').id") == "sec-lang", "i18n: mục Ngôn ngữ nằm đầu trang Cài đặt")
+    check(pg.evaluate("document.querySelector('#set-body .sec').id") == "sec-lang" and pg.is_visible("#s-lang"), "i18n: mục Ngôn ngữ nằm đầu trang Cài đặt, mở sẵn")
     pg.select_option("#s-lang", "en"); pg.wait_for_timeout(400)
     r = pg.evaluate("""() => ({ lang: I18N.lang, saved: settings.uiLang, html: document.documentElement.lang,
         models: $('#sec-models').textContent.trim(), ph: $('#input').placeholder, toast: $('#toast').textContent,
