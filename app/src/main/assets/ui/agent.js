@@ -170,10 +170,10 @@ function chartSpec(i) {
     return { type, title, svg };
   }
   if (type === 'flow') {
-    const nodes = (Array.isArray(i.nodes) ? i.nodes : []).slice(0, 60).map((n, k) => typeof n === 'string' ? { id: n, label: n } : { id: String(n.id != null ? n.id : 'n' + k), label: cut1(String(n.label != null ? n.label : n.id), 80) });
+    const nodes = (Array.isArray(i.nodes) ? i.nodes : []).slice(0, 60).map((n, k) => typeof n === 'string' ? { id: n, label: n } : { id: String(n.id != null ? n.id : 'n' + k), label: cut1(String(n.label != null ? n.label : n.id), 200) });
     if (!nodes.length) return { error: 'Sơ đồ cần nodes = [{id, label}].' };
     const ids = new Set(nodes.map(n => n.id));
-    const edges = (Array.isArray(i.edges) ? i.edges : []).slice(0, 120).map(e => ({ from: String(e.from), to: String(e.to), label: e.label ? cut1(String(e.label), 40) : '' })).filter(e => ids.has(e.from) && ids.has(e.to));
+    const edges = (Array.isArray(i.edges) ? i.edges : []).slice(0, 120).map(e => ({ from: String(e.from), to: String(e.to), label: e.label ? cut1(String(e.label), 80) : '' })).filter(e => ids.has(e.from) && ids.has(e.to));
     return { type, title, nodes, edges, dir: String(i.direction || 'TB').toUpperCase() === 'LR' ? 'LR' : 'TB' };
   }
   if (!['bar', 'line', 'pie'].includes(type)) return { error: 'type phải là bar, line, pie, flow hoặc svg.' };

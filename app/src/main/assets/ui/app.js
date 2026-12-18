@@ -2743,7 +2743,7 @@ function niceScale(lo, hi, ticks) {
 const fmtNum = v => { const a = Math.abs(v); return a >= 1e9 ? +(v / 1e9).toFixed(1) + 'B' : a >= 1e6 ? +(v / 1e6).toFixed(1) + 'M' : a >= 1e4 ? +(v / 1e3).toFixed(1) + 'k' : String(+v.toFixed(2)); };
 function renderChart(v) {
   try {
-    const title = v.title ? `<div class="ch-title">${esc(v.title)}</div>` : '';
+    const title = v.title ? `<div class="ch-title">${esc(flowText(v.title).replace(/\n/g, ' '))}</div>` : '';
     if (v.type === 'svg') {
       let svg = String(v.svg || '');
       if (!/xmlns=/.test(svg)) svg = svg.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
@@ -2802,6 +2802,66 @@ function pieSVG(v) {
   const leg = `<div class="ch-leg ch-legv">${v.labels.map((l, k) => d[k] ? `<span><i style="background:${CH_COLORS[k % CH_COLORS.length]}"></i>${esc(l)} · ${esc(fmtNum(d[k]))}${esc(v.unit ? ' ' + v.unit : '')} (${(d[k] / tot * 100).toFixed(1)}%)</span>` : '').join('')}</div>`;
   return `<div class="ch-pie"><svg class="chart" viewBox="0 0 220 220" role="img" style="max-width:220px">${g}</svg>${leg}</div>`;
 }
+/* Nhãn trong sơ đồ: chữ "\n" model gửi → xuống dòng; công thức $…$ / lệnh TeX quen → ký tự Unicode
+   (vẽ được bằng <text> của SVG nên Lưu ảnh PNG cũng ra đúng). */
+const TEXU = { alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', upsilon: 'υ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+  hbar: 'ħ', partial: '∂', nabla: '∇', infty: '∞', cdot: '·', cdots: '⋯', ldots: '…', dots: '…', times: '×', div: '÷', pm: '±', mp: '∓',
+  leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠', approx: '≈', equiv: '≡', sim: '∼', propto: '∝', ll: '≪', gg: '≫',
+  langle: '⟨', rangle: '⟩', lvert: '|', rvert: '|', vert: '|', mid: '|', dagger: '†', ast: '∗', star: '⋆', circ: '∘', bullet: '•', prime: '′',
+  sum: '∑', prod: '∏', int: '∫', iint: '∬', oint: '∮', sqrt: '√', forall: '∀', exists: '∃', in: '∈', notin: '∉', subset: '⊂', subseteq: '⊆', cup: '∪', cap: '∩', emptyset: '∅',
+  to: '→', rightarrow: '→', leftarrow: '←', Rightarrow: '⇒', Leftarrow: '⇐', leftrightarrow: '↔', Leftrightarrow: '⇔', mapsto: '↦', implies: '⇒', iff: '⇔',
+  otimes: '⊗', oplus: '⊕', perp: '⊥', parallel: '∥', angle: '∠', degree: '°', ell: 'ℓ', Re: 'ℜ', Im: 'ℑ', aleph: 'ℵ',
+  quad: ' ', qquad: '  ', ',': ' ', ';': ' ', ':': ' ', '!': '', ' ': ' ', left: '', right: '', big: '', Big: '', bigl: '', bigr: '', displaystyle: '' };
+const TEX_BIN = new Set(['cdot', 'times', 'div', 'pm', 'mp', 'leq', 'le', 'geq', 'ge', 'neq', 'ne', 'approx', 'equiv', 'sim', 'propto', 'to', 'rightarrow', 'leftarrow', 'Rightarrow', 'Leftarrow', 'leftrightarrow', 'Leftrightarrow', 'mapsto', 'implies', 'iff', 'in', 'notin', 'subset', 'subseteq', 'otimes', 'oplus']);
+const TEX_ACC = { hat: '\u0302', vec: '\u20D7', bar: '\u0305', overline: '\u0305', tilde: '\u0303', dot: '\u0307', ddot: '\u0308', widehat: '\u0302', widetilde: '\u0303' };
+const SUP = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾', n: 'ⁿ', i: 'ⁱ', '*': '*', '†': '†', '′': '′', T: 'ᵀ' };
+const SUB = { '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉', '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎', a: 'ₐ', e: 'ₑ', o: 'ₒ', x: 'ₓ', h: 'ₕ', k: 'ₖ', l: 'ₗ', m: 'ₘ', n: 'ₙ', p: 'ₚ', s: 'ₛ', t: 'ₜ', i: 'ᵢ', j: 'ⱼ', r: 'ᵣ', u: 'ᵤ', v: 'ᵥ' };
+function texGroup(src, i) {   // đọc một nhóm {…} hoặc một ký tự từ vị trí i → [nội dung, vị trí sau]
+  while (src[i] === ' ') i++;
+  if (src[i] === '{') { let d = 1, j = i + 1; for (; j < src.length && d; j++) { if (src[j] === '{') d++; else if (src[j] === '}') d--; } return [src.slice(i + 1, j - 1), j]; }
+  if (src[i] === '\\') { const m = /^\\([A-Za-z]+|.)/.exec(src.slice(i)); if (m) return [m[0], i + m[0].length]; }
+  return [src[i] || '', i + 1];
+}
+function texUni(src) {
+  src = String(src || '');
+  let o = '', i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '\\') {
+      const m = /^\\([A-Za-z]+|.)/.exec(src.slice(i)); if (!m) { o += c; i++; continue; }
+      const name = m[1]; i += m[0].length;
+      if (name === 'frac' || name === 'dfrac' || name === 'tfrac') {
+        const [a, i1] = texGroup(src, i), [b, i2] = texGroup(src, i1); i = i2;
+        const A = texUni(a), B = texUni(b), wrap = x => x.length > 1 && /[\s+\-−·×/]/.test(x) ? '(' + x + ')' : x;
+        o += wrap(A) + '/' + wrap(B); continue;
+      }
+      if (name === 'sqrt') { const [a, i1] = texGroup(src, i); i = i1; const A = texUni(a); o += '√' + (A.length > 1 ? '(' + A + ')' : A); continue; }
+      if (TEX_ACC[name]) { const [a, i1] = texGroup(src, i); i = i1; const A = texUni(a); o += A ? A[0] + TEX_ACC[name] + A.slice(1) : ''; continue; }
+      if (/^(mathrm|mathbf|mathit|mathcal|mathbb|text|textrm|textbf|operatorname|boldsymbol)$/.test(name)) { const [a, i1] = texGroup(src, i); i = i1; o += texUni(a); continue; }
+      if (/^[A-Za-z]+$/.test(name) && /^ +[A-Za-z0-9]/.test(src.slice(i))) while (src[i] === ' ') i++;   // \partial t → ∂t
+      if (name in TEXU) { o += TEX_BIN.has(name) ? ' ' + TEXU[name] + ' ' : TEXU[name]; continue; }
+      if (/^(sin|cos|tan|cot|log|ln|exp|lim|max|min|det|arg|deg)$/.test(name)) { o += name; continue; }
+      o += m[0]; continue;
+    }
+    if (c === '^' || c === '_') {
+      const [a, i1] = texGroup(src, i + 1); i = i1;
+      const A = texUni(a), map = c === '^' ? SUP : SUB;
+      o += A && [...A].every(ch => map[ch]) ? [...A].map(ch => map[ch]).join('') : (A ? c + (A.length > 1 ? '(' + A + ')' : A) : c);
+      continue;
+    }
+    if (c === '{' || c === '}') { i++; continue; }
+    o += c; i++;
+  }
+  return o.replace(/ {2,}/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')');
+}
+function flowText(s) {
+  return String(s == null ? '' : s)
+    .replace(/\\r\\n|\\n|\r\n|\r/g, '\n')
+    .replace(/\$\$([\s\S]+?)\$\$|\$(?=\S)([^$\n]*?\S)\$(?![\w])|\\\(([\s\S]+?)\\\)/g, (m, a, b, c) => texUni(a || b || c))
+    .replace(/\\(hbar|partial|nabla|psi|phi|varphi|alpha|beta|gamma|delta|Delta|theta|lambda|mu|sigma|omega|Omega|pi|langle|rangle|cdot|times|pm|leq|geq|neq|approx|infty|rightarrow|to|sum|int|hat\{[^}]*\}|vec\{[^}]*\}|frac\{[^}]*\}\{[^}]*\})/g, m => texUni(m))
+    .replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n');
+}
 function flowSVG(v) {
   const N = v.nodes, E = v.edges, idx = new Map(N.map((n, k) => [n.id, k]));
   // xếp tầng: tầng của một khối = đường dài nhất từ khối gốc (bỏ cạnh tạo vòng)
@@ -2812,8 +2872,10 @@ function flowSVG(v) {
   while (q.length) { const a = q.shift(); if (seen.has(a)) continue; seen.add(a); for (const b of out[a]) { rank[b] = Math.max(rank[b], rank[a] + 1); if (--deg[b] <= 0) q.push(b); } }
   N.forEach((_, k) => { if (!seen.has(k)) rank[k] = Math.max(rank[k], 0); });
   const layers = []; N.forEach((_, k) => (layers[rank[k]] = layers[rank[k]] || []).push(k));
-  const lines = s => { const w = String(s).split(/\s+/), o = []; let cur = ''; for (const x of w) { if ((cur + ' ' + x).trim().length > 18 && cur) { o.push(cur); cur = x; } else cur = (cur + ' ' + x).trim(); } if (cur) o.push(cur); return o.slice(0, 3); };
-  const BW = 150, BH = 54, GX = 30, GY = 46, LR = v.dir === 'LR';
+  const wrap = s => { const w = String(s).split(/[ \t]+/).filter(Boolean), o = []; let cur = ''; for (const x of w) { if ((cur + ' ' + x).trim().length > 20 && cur) { o.push(cur); cur = x; } else cur = (cur + ' ' + x).trim(); } if (cur) o.push(cur); return o; };
+  const lines = s => { const o = [].concat(...flowText(s).split('\n').map(wrap)).filter(x => x !== ''); return o.length > 6 ? o.slice(0, 5).concat([o[5] + '…']) : o; };
+  const NL = N.map(n => lines(n.label));
+  const BW = 160, BH = Math.max(54, 20 + 17 * Math.max(1, ...NL.map(l => l.length))), GX = 30, GY = 46, LR = v.dir === 'LR';
   const maxW = Math.max(...layers.map(l => (l || []).length));
   const pos = [];
   layers.forEach((l, r) => (l || []).forEach((k, i) => {
@@ -2831,12 +2893,12 @@ function flowSVG(v) {
     const c = back ? (LR ? `M${x1} ${y1}C${x1} ${y1 + 40} ${x2} ${y2 + 40} ${x2} ${y2}` : `M${x1} ${y1}C${x1 + 40} ${y1} ${x2 + 40} ${y2} ${x2} ${y2}`)
       : LR ? `M${x1} ${y1}C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}` : `M${x1} ${y1}C${x1} ${(y1 + y2) / 2} ${x2} ${(y1 + y2) / 2} ${x2} ${y2}`;
     g += `<path d="${c}" class="ch-edge" fill="none" marker-end="url(#ch-arr)"/>`;
-    if (e.label) g += `<text x="${((x1 + x2) / 2 + (back ? 30 : 4)).toFixed(1)}" y="${((y1 + y2) / 2 - 3).toFixed(1)}" class="ch-elab">${esc(e.label)}</text>`;
+    if (e.label) g += `<text x="${((x1 + x2) / 2 + (back ? 30 : 4)).toFixed(1)}" y="${((y1 + y2) / 2 - 3).toFixed(1)}" class="ch-elab">${esc(flowText(e.label).replace(/\n/g, ' '))}</text>`;
   });
   N.forEach((n, k) => {
-    const p = pos[k], ls = lines(n.label), y0 = p.y + BH / 2 - (ls.length - 1) * 8 + 4;
+    const p = pos[k], ls = NL[k], y0 = p.y + BH / 2 - (ls.length - 1) * 8.5 + 4;
     g += `<g class="ch-node"><rect x="${p.x}" y="${p.y}" width="${BW}" height="${BH}" rx="10" fill="${CH_COLORS[rank[k] % CH_COLORS.length]}22" stroke="${CH_COLORS[rank[k] % CH_COLORS.length]}"/>` +
-      ls.map((t, i) => `<text x="${p.x + BW / 2}" y="${y0 + i * 16}" text-anchor="middle" class="ch-ntext">${esc(t)}</text>`).join('') + '</g>';
+      ls.map((t, i) => `<text x="${p.x + BW / 2}" y="${y0 + i * 17}" text-anchor="middle" class="ch-ntext">${esc(t)}</text>`).join('') + '</g>';
   });
   return `<svg class="chart ch-flow" viewBox="0 0 ${W} ${H}" role="img" style="max-width:${Math.max(W, 200)}px">${g}</svg>`;
 }

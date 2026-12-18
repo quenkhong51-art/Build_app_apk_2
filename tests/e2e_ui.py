@@ -2252,6 +2252,26 @@ with sync_playwright() as p:
     check(pg.locator(".chartbox .ch-bar").count() == 6, "biểu đồ cột: đủ 6 cột cho 2 dãy")
     check(pg.locator(".chartbox .ch-slice").count() == 3, "biểu đồ tròn: đủ 3 phần")
     check(pg.locator(".chartbox .ch-node").count() == 3 and "Kiểm tra <b>x</b>" in pg.locator(".chartbox .ch-flow").text_content(), "sơ đồ: đủ khối, chữ hiện nguyên văn (không thành mã HTML)")
+    fx = pg.evaluate(r"""() => { const T = n => TOOLS.find(t => t.name === n); const c = chat;
+      const input = {type:'flow', title:'Cơ học $\\hbar$', nodes:[
+        {id:'a', label:'Toán tử Lượng tử \\n (Quantum Operators)'},
+        {id:'b', label:'Phương trình Schrödinger \\n $i\\hbar\\frac{\\partial}{\\partial t}|\\psi\\rangle = \\hat{H}|\\psi\\rangle$'},
+        {id:'d', label:'Giá $5 và $10'}],
+        edges:[{from:'a', to:'b', label:'mô tả $\\psi$'}, {from:'a', to:'d'}]};
+      const res = T('chart').run(c, input);
+      c.messages.push({role:'assistant', content:[{type:'tool_use', id:'ch9', name:'chart', input}]}); c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'ch9', content: res.text}]});
+      c.views = c.views || {}; c.views.ch9 = res.view; render();
+      const box = [...document.querySelectorAll('#scroll .chartbox')].pop();
+      const nodes = [...box.querySelectorAll('.ch-node')].map(g => [...g.querySelectorAll('text')].map(t => t.textContent));
+      const rects = [...box.querySelectorAll('.ch-node rect')], texts = [...box.querySelectorAll('.ch-node text')];
+      const fit = rects.every((r, k) => { const g = r.parentNode, rb = r.getBBox(); return [...g.querySelectorAll('text')].every(t => { const b = t.getBBox(); return b.y >= rb.y - 0.5 && b.y + b.height <= rb.y + rb.height + 0.5; }); });
+      return { nodes, title: box.querySelector('.ch-title').textContent, elab: [...box.querySelectorAll('.ch-elab')].map(t => t.textContent), fit,
+        raw: box.textContent.includes('\\n') || box.textContent.includes('\\hbar') }; }""")
+    check(fx["nodes"][0] == ["Toán tử Lượng tử", "(Quantum Operators)"] and not fx["raw"], f"sơ đồ: chữ \\n model gửi thành xuống dòng: {fx['nodes']}")
+    check(fx["nodes"][1][-1] == "iħ∂/∂t|ψ⟩ = Ĥ|ψ⟩" and fx["title"] == "Cơ học ħ" and fx["elab"][0] == "mô tả ψ", f"sơ đồ: công thức $…$ hiện thành ký hiệu: {fx}")
+    check(fx["nodes"][2] == ["Giá $5 và $10"] and fx["fit"], f"sơ đồ: giữ dấu $ tiền tệ, chữ nằm gọn trong khối: {fx}")
+    pg.locator("#scroll .chartbox").last.scroll_into_view_if_needed()
+    pg.screenshot(path=f"{SHOTS}/set_8_flowtex.png")
     pg.wait_for_timeout(300)
     check(pg.locator(".chartbox img.ch-img").count() == 1 and pg.evaluate("!window.__pwn && document.querySelectorAll('.chartbox script').length === 0"), "SVG tự viết hiện như ảnh, script bên trong không chạy")
 
