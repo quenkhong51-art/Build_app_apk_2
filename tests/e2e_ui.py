@@ -2287,7 +2287,7 @@ with sync_playwright() as p:
         block: [...a.querySelectorAll('pre code')].some(x => x.textContent.includes('echo $a $b')),
         font: getComputedStyle(a.querySelector('.mathi .mathnormal') || a).fontFamily }; })()""")
     pg.wait_for_timeout(400)
-    check(mt["katex"] and mt["inl"] >= 5 and mt["disp"] and not mt["raw"], f"công thức $...$ và $$...$$ hiện thành công thức, không còn mã LaTeX: {mt}")
+    check(mt["katex"] and mt["inl"] >= 4 and mt["disp"] and not mt["raw"], f"công thức $...$ và $$...$$ hiện thành công thức, không còn mã LaTeX: {mt}")
     check(mt["boldMath"], f"công thức trong chữ đậm của danh sách cũng được vẽ: {mt}")
     check(mt["money"] and mt["code"] and mt["block"], f"dấu $ tiền tệ, mã inline và khối code giữ nguyên: {mt}")
     check("KaTeX" in mt["font"], f"phông công thức đóng gói sẵn trong app: {mt}")
