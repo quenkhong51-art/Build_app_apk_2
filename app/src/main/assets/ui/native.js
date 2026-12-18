@@ -115,6 +115,10 @@
     capRequest() { return new Promise(done => { if (!N) return done({ ok: false }); const id = nid('cp'); const to = setTimeout(() => { if (cbs[id]) { delete cbs[id]; done({ ok: false, error: 'timeout' }); } }, 120000); cbs[id] = { done: r => { clearTimeout(to); done(r); } }; N.capRequest(id); }); },
     capRevoke() { try { if (N) N.capRevoke(); } catch (e) {} },
     capShot(scalePct) { return new Promise(done => { if (!N) return done({ ok: false, error: 'Chỉ có trong app.' }); const id = nid('cs'); const to = setTimeout(() => { if (cbs[id]) { delete cbs[id]; done({ ok: false, error: 'Chụp quá lâu (timeout) — thử lại.' }); } }, 25000); cbs[id] = { done: r => { clearTimeout(to); done(r); } }; N.capShot(id, Math.round(scalePct || 60)); }); },
+    // ── Ảnh/video trong chat ──
+    mediaInfo(path) { if (!N) { const m = (window.__media || {})[path]; return m ? Object.assign({ size: 1 }, m) : null; } try { const s = N.mediaInfo(String(path || '')); return s ? JSON.parse(s) : null; } catch (e) { return null; } },
+    saveMedia(name, mime, b64) { if (!N) { (window.__saved = window.__saved || []).push({ name, mime, len: String(b64 || '').length, head: String(b64 || '').slice(0, 12) }); return 'Pictures/Octopus/' + name; } try { return N.saveMedia(String(name), String(mime), String(b64)); } catch (e) { return 'err:' + e; } },
+    saveMediaFile(path, mime) { if (!N) { (window.__saved = window.__saved || []).push({ path, mime }); return 'Pictures/Octopus/' + String(path).split('/').pop(); } try { return N.saveMediaFile(String(path), String(mime || '')); } catch (e) { return 'err:' + e; } },
     call(name, ...a) { if (N && typeof N[name] === 'function') return N[name](...a); },
   };
   window.Host = Host;

@@ -658,3 +658,17 @@ mark.find-hit.cur{background:#FF7A1A !important;color:#fff !important;-webkit-te
 .mathd .katex-display{margin:0}
 .mathd .katex{font-size:1.12em}
 code.mathraw{white-space:pre-wrap}
+
+/* lưu biểu đồ, ảnh/video trong chat */
+.chartbox{position:relative}
+.ch-save,.mb-save{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--bg);color:var(--text2);border-radius:999px;padding:5px 11px;font:500 12.5px var(--sans);cursor:pointer}
+.ch-save{margin:8px 2px 4px auto;display:flex}
+.ch-save:active,.mb-save:active{background:var(--line)}
+.ch-save:disabled{opacity:.5}
+.mediabox{display:block;margin:6px 0 10px;border:1px solid var(--line);border-radius:14px;background:var(--surface);overflow:hidden;max-width:100%}
+.mediabox .mb-i{display:block;max-width:100%;max-height:420px;margin:0 auto;object-fit:contain;cursor:zoom-in;background:var(--bg)}
+.mediabox .mb-v{display:block;width:100%;max-height:440px;background:#000}
+.mediabox .mb-a{display:block;width:calc(100% - 16px);margin:10px 8px}
+.mb-bar{display:flex;align-items:center;gap:8px;padding:7px 10px 7px 12px;border-top:1px solid var(--line)}
+.mb-cap{flex:1;min-width:0;font-size:12.5px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mediabox.miss{padding:10px 12px;font-size:13px;color:var(--muted)}

@@ -922,3 +922,9 @@
 920|Copied the whole message
 921|Grant permission
 922|Select all
+923|Save image
+924|Couldn't save
+925|Couldn't save: {}
+926|Saved to {}
+927|Couldn't save the chart
+928|File not found: {}

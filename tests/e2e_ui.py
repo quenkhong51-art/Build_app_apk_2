@@ -2294,6 +2294,43 @@ with sync_playwright() as p:
     pg.screenshot(path=f"{SHOTS}/set_6_math.png")
     pg.evaluate("closeAll()")
 
+    print("== Lưu biểu đồ thành ảnh, hiện ảnh/video trong chat")
+    pg.evaluate(r"""(() => { closeAll(); window.__saved = []; window.__media = {'/root/pic.png': {path: '/tmp/octo-media/pic.png'}, '/sdcard/Movies/clip.mp4': {path: '/storage/emulated/0/Movies/clip.mp4'}};
+      const T = n => TOOLS.find(t => t.name === n); const c = newChat(); c.views = {};
+      const mk = (id, name, input) => { const res = T(name).run(c, input); return Promise.resolve(res).then(r => { c.messages.push({role:'assistant', content:[{type:'tool_use', id, name, input}]}); c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id: id, content: r.text}]}); c.views[id] = {isError: !!r.isError, text: r.text, view: r.view}; return r; }); };
+      c.messages.push({role:'user', content:[{type:'text', text:'vẽ và hiện'}]});
+      window.__mres = {};
+      return mk('cs1', 'chart', {type:'bar', title:'Doanh thu quý', unit:'tr', labels:['T1','T2','T3'], series:[{name:'2025', data:[10, 25, 17]}, {name:'2026', data:[12, 30, 21]}]})
+        .then(() => mk('md1', 'show_media', {src:'/root/pic.png', caption:'Ảnh thử'})).then(r => { window.__mres.img = r.text; })
+        .then(() => mk('md2', 'show_media', {src:'/sdcard/Movies/clip.mp4'})).then(r => { window.__mres.vid = r.text; })
+        .then(() => mk('md3', 'show_media', {src:'/root/khong-co.png'})).then(r => { window.__mres.miss = !!r.isError; })
+        .then(() => mk('md4', 'show_media', {src:'/root/note.txt'})).then(r => { window.__mres.txt = !!r.isError; })
+        .then(() => { c.messages.push({role:'assistant', content:[{type:'text', text:'Đây là ảnh: ![Ảnh md](/root/pic.png)'}]}); chat = c; render(); }); })()""")
+    pg.wait_for_timeout(500)
+    md = pg.evaluate(r"""(() => { const sc = document.getElementById('scroll');
+      const img = sc.querySelector('.mediabox.mb-image img.mb-i'), vid = sc.querySelector('.mediabox.mb-video video.mb-v');
+      return { res: window.__mres, imgSrc: img ? img.getAttribute('src') : '', vidSrc: vid ? vid.getAttribute('src') : '', controls: !!(vid && vid.controls),
+        zoom: !!(img && img.classList.contains('zoomable')), boxes: sc.querySelectorAll('.mediabox').length,
+        mdImg: !!sc.querySelector('.a .mediabox img[alt="Ảnh md"]'), saveBtns: sc.querySelectorAll('.mediabox [data-msave]').length,
+        chartBtn: !!sc.querySelector('.chartbox [data-chsave]') }; })()""")
+    check(md["imgSrc"] == "file:///tmp/octo-media/pic.png" and md["zoom"], f"show_media hiện ảnh của tệp trong chat, chạm để phóng to: {md}")
+    check(md["vidSrc"] == "file:///storage/emulated/0/Movies/clip.mp4" and md["controls"], f"show_media hiện video có nút phát: {md}")
+    check(md["res"].get("miss") and md["res"].get("txt"), f"tệp không có hoặc không phải ảnh/video thì báo lỗi cho agent: {md}")
+    check(md["mdImg"] and md["boxes"] == 3, f"ảnh viết kiểu ![..](đường dẫn) trong tin cũng hiện: {md}")
+    pg.screenshot(path=f"{SHOTS}/set_7_media.png")
+    pg.locator("#scroll .mediabox.mb-image [data-msave]").first.click()
+    pg.wait_for_timeout(200)
+    sv = pg.evaluate("(() => window.__saved.slice())()")
+    check(md["saveBtns"] == 3 and len(sv) == 1 and sv[0].get("path") == "/root/pic.png" and sv[0].get("mime") == "image/png", f"nút Lưu chép ảnh vào thư viện của máy: {sv}")
+    check(md["chartBtn"], f"thẻ biểu đồ có nút Lưu ảnh: {md}")
+    pg.locator("#scroll .chartbox [data-chsave]").first.click()
+    pg.wait_for_timeout(1200)
+    sv = pg.evaluate("(() => window.__saved.slice())()")
+    last = sv[-1] if sv else {}
+    check(len(sv) == 2 and last.get("mime") == "image/png" and last.get("head", "").startswith("iVBOR") and last.get("len", 0) > 2000 and last.get("name", "").startswith("Doanh-thu-quy-"), f"Lưu ảnh biểu đồ tạo tệp PNG đặt tên theo tiêu đề: {last}")
+    check("Đã lưu vào" in pg.locator("#toast").inner_text(), "báo đã lưu ảnh")
+    pg.evaluate("closeAll()")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});

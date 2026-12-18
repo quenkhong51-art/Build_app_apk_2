@@ -355,4 +355,78 @@ class JsBridge {
     @JavascriptInterface public void capShot(String id, int scalePct) {
         pool.execute(() -> act.js("__native.cap(" + JSONObject.quote(id) + "," + act.screenCap.capture(scalePct) + ")"));
     }
+
+    // ── Ảnh/video trong chat: tìm tệp thật để hiện, lưu vào thư viện ảnh của máy ──
+    /** Đường dẫn do agent đưa (Linux hoặc Android) → JSON {path,size} của tệp thật, "" nếu không có. */
+    @JavascriptInterface
+    public String mediaInfo(String path) {
+        try {
+            java.io.File f = act.files.resolve(path == null ? "" : path);
+            if (f == null || !f.isFile()) return "";
+            JSONObject o = new JSONObject();
+            o.put("path", f.getAbsolutePath());
+            o.put("size", f.length());
+            return o.toString();
+        } catch (Throwable e) { return ""; }
+    }
+
+    /** Lưu dữ liệu base64 (vd ảnh PNG của biểu đồ) vào Ảnh/Phim/Tải về › Octopus. Trả nơi lưu, hoặc "err:…". */
+    @JavascriptInterface
+    public String saveMedia(String name, String mime, String b64) {
+        try {
+            byte[] d = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+            return saveToGallery(name, mime, new java.io.ByteArrayInputStream(d));
+        } catch (Throwable e) { return "err:" + e.getMessage(); }
+    }
+
+    /** Chép một tệp ảnh/video có sẵn (đường dẫn Linux hoặc Android) vào thư viện của máy. */
+    @JavascriptInterface
+    public String saveMediaFile(String path, String mime) {
+        try {
+            java.io.File f = act.files.resolve(path == null ? "" : path);
+            if (f == null || !f.isFile()) return "err:Không thấy tệp";
+            try (java.io.InputStream in = new java.io.FileInputStream(f)) { return saveToGallery(f.getName(), mime, in); }
+        } catch (Throwable e) { return "err:" + e.getMessage(); }
+    }
+
+    private String saveToGallery(String name, String mime, java.io.InputStream in) throws Exception {
+        String safe = (name == null || name.trim().isEmpty()) ? "octopus" : name.trim();
+        StringBuilder sb = new StringBuilder();
+        for (char ch : safe.toCharArray()) sb.append("/\\:*?\"<>|".indexOf(ch) >= 0 || ch < 32 ? '_' : ch);
+        safe = sb.toString();
+        if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
+        boolean video = mime.startsWith("video/"), image = mime.startsWith("image/");
+        String dirName = video ? android.os.Environment.DIRECTORY_MOVIES : image ? android.os.Environment.DIRECTORY_PICTURES : android.os.Environment.DIRECTORY_DOWNLOADS;
+        byte[] buf = new byte[65536]; int n;
+        if (Build.VERSION.SDK_INT >= 29) {
+            android.content.ContentValues cv = new android.content.ContentValues();
+            cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safe);
+            cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime);
+            cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, dirName + "/Octopus");
+            cv.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+            android.net.Uri col = video ? android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    : image ? android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    : android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+            android.content.ContentResolver r = act.getContentResolver();
+            android.net.Uri u = r.insert(col, cv);
+            if (u == null) return "err:Không tạo được tệp trong thư viện";
+            try (java.io.OutputStream out = r.openOutputStream(u)) {
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            } catch (Exception e) { try { r.delete(u, null, null); } catch (Exception ignored) {} throw e; }
+            cv.clear();
+            cv.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+            r.update(u, cv, null, null);
+            return dirName + "/Octopus/" + safe;
+        }
+        java.io.File dir = new java.io.File(android.os.Environment.getExternalStoragePublicDirectory(dirName), "Octopus");
+        dir.mkdirs();
+        java.io.File out = new java.io.File(dir, safe);
+        for (int k = 1; out.exists() && k < 1000; k++) {
+            int dot = safe.lastIndexOf('.');
+            out = new java.io.File(dir, dot > 0 ? safe.substring(0, dot) + " (" + k + ")" + safe.substring(dot) : safe + " (" + k + ")");
+        }
+        try (java.io.OutputStream o = new java.io.FileOutputStream(out)) { while ((n = in.read(buf)) > 0) o.write(buf, 0, n); }
+        android.media.MediaScannerConnection.scanFile(act, new String[]{ out.getAbsolutePath() }, new String[]{ mime }, null);
+        return dirName + "/Octopus/" + out.getName();
+    }
 }

@@ -344,6 +344,7 @@ function mdMath(src, keep) {
   const put = h => { keep.push(h); return `\u0001${keep.length - 1}\u0001`; };
   return src
     .replace(/(`+)([^`\n]|[^`\n][\s\S]*?[^`\n])\1(?!`)/g, (m, ticks, code) => ticks.length === 1 && !code.includes('\n') ? put(`<code>${esc(code)}</code>`) : m)
+    .replace(/!\[([^\]\n]*)\]\(<?([^)\s>]+)>?\)/g, (m, alt, u) => /^(https?:|data:image\/|\/|~\/|file:)/i.test(u) ? put(mediaHTML({ src: u.replace(/^file:\/\//i, ''), caption: alt, save: /^(https?:|data:)/i.test(u) ? '' : u.replace(/^file:\/\//i, '') })) : m)
     .replace(/\$\$([\s\S]+?)\$\$/g, (m, t) => t.trim() ? put(texHTML(t.trim(), true)) : m)
     .replace(/\\\[([\s\S]+?)\\\]/g, (m, t) => t.trim() ? put(texHTML(t.trim(), true)) : m)
     .replace(/\\\(([^\n]+?)\\\)/g, (m, t) => t.trim() ? put(texHTML(t.trim(), false)) : m)
@@ -388,6 +389,99 @@ function md(src) {
   flush();
   return out.join('').replace(/\u0000(\d+)\u0000/g, (m, i) => blocks[+i]).replace(/\u0001(\d+)\u0001/g, (m, i) => keep[+i]);
 }
+
+/* ───── ảnh / video / âm thanh trong chat ───── */
+const MEDIA_SRC = new Map();
+/** src để hiện: link http(s)/data giữ nguyên; đường dẫn tệp → file:// của tệp thật (nhớ 15 giây). null nếu không thấy. */
+function mediaSrcOf(src) {
+  src = String(src || '');
+  if (/^(https?:|data:)/i.test(src)) return src;
+  const now = Date.now(), c = MEDIA_SRC.get(src);
+  if (c && now - c.t < 15000) return c.v;
+  let info = null; try { info = Host.mediaInfo(src); } catch (e) {}
+  const v = info && info.path ? 'file://' + info.path.split('/').map(encodeURIComponent).join('/') : null;
+  MEDIA_SRC.set(src, { v, t: now }); if (MEDIA_SRC.size > 300) MEDIA_SRC.clear();
+  return v;
+}
+function mediaMime(src, kind) {
+  const ext = (String(src || '').split(/[?#]/)[0].split('.').pop() || '').toLowerCase();
+  const M = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', heic: 'image/heic', avif: 'image/avif',
+    mp4: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', mov: 'video/quicktime', '3gp': 'video/3gpp', m4v: 'video/mp4',
+    mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', oga: 'audio/ogg', wav: 'audio/wav', flac: 'audio/flac', opus: 'audio/opus' };
+  return M[ext] || (kind === 'video' ? 'video/mp4' : kind === 'audio' ? 'audio/mpeg' : 'image/jpeg');
+}
+/** Khối hiện ảnh/video/âm thanh (dùng span để nằm được cả trong đoạn văn). save: đường dẫn tệp để nút Lưu chép vào thư viện. */
+function mediaHTML(o) {
+  const kind = o.kind || mediaKindOf(o.src) || 'image';
+  const shown = o.data || mediaSrcOf(o.src);
+  const name = String(o.src || '').split(/[?#]/)[0].split('/').filter(Boolean).pop() || '';
+  const cap = o.caption || '';
+  if (!shown) return `<span class="mediabox miss"><span class="mb-miss">Không thấy tệp ${esc(name || o.src)}</span></span>`;
+  let el;
+  if (kind === 'video') el = `<video class="mb-v" src="${esc(shown)}" controls playsinline preload="metadata"></video>`;
+  else if (kind === 'audio') el = `<audio class="mb-a" src="${esc(shown)}" controls preload="metadata"></audio>`;
+  else el = `<img class="zoomable mb-i" src="${esc(shown)}" alt="${esc(cap || name || 'ảnh')}" loading="lazy">`;
+  const local = o.save && !/^(https?:|data:)/i.test(o.save);
+  const bar = (cap || local) ? `<span class="mb-bar"><span class="mb-cap">${esc(cap || name)}</span>${local ? `<button class="mb-save" data-msave="${esc(o.save)}" data-mime="${esc(mediaMime(o.save, kind))}">${MI_SAVE}<span>Lưu</span></button>` : ''}</span>` : '';
+  return `<span class="mediabox mb-${kind}">${el}${bar}</span>`;
+}
+const MI_SAVE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>';
+function savedToast(r) {
+  if (!r || /^err:/.test(r)) return toast('Không lưu được' + (r ? ': ' + r.slice(4) : ''));
+  toast('Đã lưu vào ' + r);
+}
+/** Vẽ thẻ biểu đồ ra ảnh PNG (nền theo giao diện, có tiêu đề và chú giải) → base64. */
+async function chartPNG(box) {
+  const S2 = 2, pad = 16;
+  const title = (box.querySelector('.ch-title') || {}).textContent || '';
+  const cs = getComputedStyle(box), bg = cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' ? cs.backgroundColor : '#ffffff';
+  const fg = getComputedStyle(document.body).color || '#222';
+  let img, w, h;
+  const svgEl = box.querySelector('svg.chart'), imgEl = box.querySelector('img.ch-img');
+  const load = src => new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = no; im.src = src; });
+  if (svgEl) {
+    const vb = (svgEl.getAttribute('viewBox') || '').split(/\s+/).map(Number);
+    w = vb[2] || svgEl.clientWidth || 600; h = vb[3] || svgEl.clientHeight || 300;
+    const cl = svgEl.cloneNode(true), a = [svgEl, ...svgEl.querySelectorAll('*')], b = [cl, ...cl.querySelectorAll('*')];
+    a.forEach((el, i) => { const st = getComputedStyle(el), t = b[i];
+      ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'opacity', 'font-size', 'font-weight', 'font-family'].forEach(k => { const v = st.getPropertyValue(k); if (v && !(k === 'stroke' && v === 'none' && !t.getAttribute('stroke'))) t.setAttribute(k, v); }); });
+    cl.querySelectorAll('title').forEach(t => t.remove());
+    cl.setAttribute('xmlns', 'http://www.w3.org/2000/svg'); cl.setAttribute('width', w); cl.setAttribute('height', h);
+    img = await load('data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(new XMLSerializer().serializeToString(cl)))));
+  } else if (imgEl) {
+    img = await load(imgEl.src); w = img.naturalWidth || 600; h = img.naturalHeight || 400;
+    if (w > 1600) { h = Math.round(h * 1600 / w); w = 1600; }
+  } else throw new Error('no chart');
+  const leg = [...box.querySelectorAll('.ch-leg > span, .ch-leg > div')].map(x => ({ c: (x.querySelector('i') || {}).style ? x.querySelector('i').style.background : '', t: x.textContent.trim() })).filter(x => x.t);
+  const th = title ? 30 : 0, lh = leg.length ? 22 * Math.ceil(leg.length / 3) + 6 : 0;
+  const W = w + pad * 2, H = h + pad * 2 + th + lh;
+  const cv = document.createElement('canvas'); cv.width = W * S2; cv.height = H * S2;
+  const g = cv.getContext('2d'); g.scale(S2, S2);
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  if (imgEl) { g.fillStyle = '#ffffff'; g.fillRect(pad, pad + th, w, h); }
+  g.fillStyle = fg; g.textBaseline = 'middle';
+  if (title) { g.font = '600 16px sans-serif'; g.fillText(title, pad, pad + 10, W - pad * 2); }
+  g.drawImage(img, pad, pad + th, w, h);
+  g.font = '12px sans-serif';
+  leg.forEach((x, k) => { const col = k % 3, row = Math.floor(k / 3), lx = pad + col * ((W - pad * 2) / 3), ly = pad + th + h + 14 + row * 22;
+    if (x.c) { g.fillStyle = x.c; g.fillRect(lx, ly - 5, 10, 10); } g.fillStyle = fg; g.fillText(x.t, lx + 15, ly, (W - pad * 2) / 3 - 20); });
+  return cv.toDataURL('image/png').split(',')[1];
+}
+document.addEventListener('click', async e => {
+  const cb = e.target.closest('[data-chsave]');
+  if (cb) {
+    e.stopPropagation(); const box = cb.closest('.chartbox'); if (!box || cb.disabled) return;
+    cb.disabled = true;
+    try {
+      const b64 = await chartPNG(box);
+      const t = ((box.querySelector('.ch-title') || {}).textContent || 'bieu-do').trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'bieu-do';
+      savedToast(Host.saveMedia(`${t}-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}.png`, 'image/png', b64));
+    } catch (err) { toast('Không lưu được biểu đồ'); }
+    cb.disabled = false; return;
+  }
+  const mb = e.target.closest('[data-msave]');
+  if (mb) { e.stopPropagation(); savedToast(Host.saveMediaFile(mb.dataset.msave, mb.dataset.mime)); }
+}, true);
 
 /* ───── hiển thị công cụ ───── */
 function toolHead(name, input) {
@@ -447,7 +541,7 @@ function toolRow(b, st, mi, rep) {
   const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
   const bgc = b.name === 'bg_run' && v && !v.isError ? bgChipHTML(bgJobOf(v.text)) : '';
   return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}${unk ? ' tr-unk' : ''}${isErr ? ' tr-err' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${unk ? '<i class="tx-ic">!</i>' : h.icon}</span><span class="tl"><b>${unk ? 'Công cụ không có' : esc(h.verb)}</b> ${unk ? `<code>${esc(String(b.name || '').slice(0, 80))}</code>` : `<code>${esc(String(h.lab).slice(0, 120))}</code>`}</span>${rep > 1 ? `<span class="trep">×${rep}</span>` : ''}${bgc}<span class="ts">${unk ? '<span class="errc">!</span>' : status}</span>${IC.chev}</button>
-    <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div>${v && v.view && v.view.kind === 'chart' ? `<div class="chartbox">${renderChart(v.view)}</div>` : ''}</span>`;
+    <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div>${v && v.view && v.view.kind === 'chart' ? `<div class="chartbox">${renderChart(v.view)}<button class="ch-save" data-chsave title="Lưu ảnh">${MI_SAVE}<span>Lưu ảnh</span></button></div>` : ''}${v && !v.isError && v.view && v.view.kind === 'media' ? mediaHTML({ src: v.view.src, kind: v.view.media, caption: v.view.caption, save: v.view.src }) : ''}${v && !v.isError && b.name === 'view_image' && v.view && v.view.kind === 'image' && v.view.data ? mediaHTML({ src: (b.input || {}).path, data: 'data:image/jpeg;base64,' + v.view.data, kind: 'image', save: (b.input || {}).path }) : ''}</span>`;
 }
 
 /* bản 232: THÔNG BÁO TỰ ĐỘNG (lệnh chạy nền xong/lỗi, việc hẹn giờ tới) hiện GỌN như dòng lệnh, bấm để mở 20 dòng cuối + đường dẫn log.

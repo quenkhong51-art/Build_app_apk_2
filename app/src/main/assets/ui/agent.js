@@ -188,6 +188,14 @@ function chartSpec(i) {
 }
 
 /* ───────────── công cụ ───────────── */
+/** Loại tệp theo đuôi: 'image' | 'video' | 'audio' | '' (dùng chung cho công cụ và giao diện). */
+function mediaKindOf(src) {
+  const ext = (String(src || '').split(/[?#]/)[0].split('.').pop() || '').toLowerCase();
+  if (/^(png|jpe?g|gif|webp|bmp|svg|heic|avif)$/.test(ext)) return 'image';
+  if (/^(mp4|webm|mkv|mov|3gp|m4v)$/.test(ext)) return 'video';
+  if (/^(mp3|m4a|aac|ogg|oga|wav|flac|opus)$/.test(ext)) return 'audio';
+  return '';
+}
 const S = (props, req) => ({ type: 'object', properties: props, required: req || [] });
 let SETTINGS = {};   // trỏ tới settings của lượt đang chạy (để công cụ đọc, vd thời gian chờ mặc định)
 /** Thời gian chờ mặc định (giây) khi mô hình không tự đặt — người dùng chỉnh trong Cài đặt. 0 = không giới hạn. */
@@ -674,6 +682,27 @@ const TOOLS = [
       let text = r.stdout || '(file trống)';
       if (total >= s + n) text += `\n… (file có ${total} dòng; đọc tiếp với start_line=${s + n})`;
       return { text: clip(text, 80000), view: { kind: 'code', path: p, body: r.stdout } };
+    },
+  },
+  {
+    name: 'show_media', icon: '🎞',
+    description: 'HIỆN ảnh, video hoặc âm thanh NGAY TRONG KHUNG CHAT cho người dùng xem/nghe (chạm để phóng to hoặc phát, có nút lưu về máy). Nhận đường dẫn tệp (Linux tích hợp như ~/out.png, hoặc /sdcard/Download/a.mp4) hoặc link http(s). Dùng khi đã tạo, tải về hoặc tìm được ảnh/video mà người dùng muốn xem. Không dùng để TỰ xem ảnh (việc đó là view_image). Mỗi lần một tệp; nhiều tệp thì gọi nhiều lần.',
+    input_schema: S({ src: { type: 'string', description: 'đường dẫn tệp hoặc link http(s)' }, caption: { type: 'string', description: 'chú thích ngắn (tuỳ chọn)' } }, ['src']),
+    label: i => String(i.src || '').split(/[/?#]/).filter(Boolean).pop() || '', verb: 'Hiện',
+    async run(chat, i) {
+      const src = String(i.src || '').trim(); const caption = String(i.caption || '').trim().slice(0, 200);
+      if (!src) return { text: 'Thiếu src (đường dẫn tệp hoặc link).', isError: true };
+      if (/^https?:\/\//i.test(src)) {
+        const kind = mediaKindOf(src) || 'image';
+        return { text: `Đã hiện ${kind === 'video' ? 'video' : kind === 'audio' ? 'âm thanh' : 'ảnh'} từ link trong khung chat.`, view: { kind: 'media', src, media: kind, caption } };
+      }
+      const p = Linux.resolve(chat, src);
+      const kind = mediaKindOf(p);
+      if (!kind) return { text: `"${p}" không phải ảnh, video hay âm thanh (đuôi tệp hỗ trợ: png jpg gif webp bmp svg, mp4 webm mkv mov 3gp, mp3 m4a aac ogg wav flac).`, isError: true };
+      let info = Host.mediaInfo(p);
+      if (!info) { const m = p.match(/^\/storage\/emulated\/0(\/.*)$/); if (m) info = Host.mediaInfo('/sdcard' + m[1]); }
+      if (!info) return { text: 'Không tìm thấy tệp: ' + p, isError: true };
+      return { text: `Đã hiện ${kind === 'video' ? 'video' : kind === 'audio' ? 'âm thanh' : 'ảnh'} ${p} trong khung chat.`, view: { kind: 'media', src: p, media: kind, caption } };
     },
   },
   {
@@ -1244,6 +1273,7 @@ const TOOL_DESC_EN = {
   save_skill: 'Save a reusable SKILL: a package of INSTRUCTIONS (how to do a kind of task, a procedure, caveats). Unlike define_tool (a command that runs immediately), a skill is KNOWLEDGE/a procedure you load when a matching task comes up. name: short name. when: when to use it (one sentence, so you recognize the moment). instructions: detailed steps/notes. Use when you learn a procedure worth reusing many times.',
   use_skill: 'Load the full INSTRUCTIONS of a saved skill (by name from "AVAILABLE SKILLS" at the top of the prompt). Call it when a task matches a skill, to follow the saved procedure.',
   remove_skill: 'Delete a saved skill by name.',
+  show_media: 'SHOW an image, video or audio RIGHT IN THE CHAT for the user to see/hear (tap to enlarge or play, with a save button). Takes a file path (integrated Linux like ~/out.png, or /sdcard/Download/a.mp4) or an http(s) link. Use it after you made, downloaded or found an image/video the user wants to see. Not for viewing an image yourself (that is view_image). One file per call.',
   read_doc: 'Extract TEXT from a document: PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV or a text file — at a path (integrated Linux or /sdcard). Picks the method by format (PDF auto-installs poppler if needed; docx/xlsx/pptx read directly). Use when you need a document\'s CONTENT (read_file is for plain text only). For a scanned-image PDF, use view_image to OCR.',
   spawn_agent: 'Hand off a bounded SUBTASK to a separate CHILD AGENT and get back a CONCISE result. The child has all tools (bash, browser, files…) and SHARES your Linux/working directory, but has its OWN context — good for: multi-step research/gathering then summarizing, trying a risky approach, or an independent branch of work WITHOUT cluttering your main context. Describe the task clearly and SELF-CONTAINED (the child cannot see your conversation); put needed info in context. It returns what it did + the result. Use for small subtasks; do not nest too deep.',
   run_js: 'SELF-MODIFY: run JavaScript right inside the app (same UI context) to inspect and fix Octopus\'s own bugs when something doesn\'t work. You can access window.Agent (TOOLS, TOOL, AgentRun, Linux, PROVIDERS…), window.Host (bridge to Android), document, localStorage. Returns the value (JSON-encoded). Example, list current tools: `JSON.stringify(Agent.TOOLS.map(t=>t.name))`; hot-patch a tool or add one via Agent.TOOLS.push(...). Changes via run_js only last until the app closes — to keep them use save_self_patch.',
@@ -2096,6 +2126,7 @@ function systemPrompt(chat, settings) {
     '- Browser (in-app, user can watch): browser_navigate → browser_read → browser_click/browser_type → browser_read to check. For quick facts prefer web_search / web_fetch. browser_download saves a file (returns its path); browser_upload attaches an image/video/file (on Facebook/Zalo click the Photo button first, upload, then click Post). Tabs: browser_tab (list/new/switch/close, up to 10 tabs) — tab #1 is yours; you can NEVER read/close/switch to a LOCKED 🔒 tab (the user\'s private tab).',
     (activeProfile(settings) || {}).webAsk ? '- When stuck, open the browser and ask Claude (claude.ai) or Gemini (gemini.google.com): type the question (browser_upload to attach an image/file), send, then browser_read the reply.' : '',
     '- view_image: read an image that exists as a FILE AT A PATH (one the user gives, a screenshot you saved, /sdcard/… or /root/uploads/…) and is NOT already attached in this chat. Call it with the path directly — do NOT ls/cp/copy first and do NOT run OCR yourself; the tool finds the file and handles everything (OCR only if the model has no vision). An image the user attached is already visible — just answer, do not call this for it.',
+    '- show_media: to SHOW the user an image/video/audio file or link you made or found, call show_media (it appears right in the chat); do not just print the path.',
     '- ask_user: ask the user for a needed choice/value. For a password/OTP use type="password" → you get a token (never the real value); pass that token as text to browser_type to fill the web field.',
     '- SELF-EXTENSION — if you need a capability that is missing, build it: define_tool makes a new reusable tool from a bash script (params used as $ARG_<name>; remove_tool deletes), or write a program to /root/.local/bin/<name> (chmod +x, on PATH, reusable). A custom tool/program is callable next turns; the user can also run it by typing its name in chat.' + custom,
     '- ALWAYS TEST what you build or fix: after define_tool, RUN the new tool once with sample args and check it really works (no error, sensible output); if it fails, fix it and test again before saying done. Same for a program (run it), a self-patch, or any file you create/edit — verify, don\'t assume. A tool result marked error means it genuinely failed: never present its output as correct.',
@@ -2127,6 +2158,7 @@ function systemPrompt(chat, settings) {
     '- Trình duyệt (trong app, người dùng xem được): browser_navigate → browser_read → browser_click/browser_type → browser_read để kiểm. Tra cứu nhanh thì ưu tiên web_search / web_fetch. browser_download lưu file (trả đường dẫn); browser_upload đính ảnh/video/file (trên Facebook/Zalo bấm nút Ảnh trước, upload, rồi bấm Đăng). Nhiều THẺ: browser_tab (list/new/switch/close, tối đa 10 thẻ) — thẻ #1 là của bạn; TUYỆT ĐỐI không đọc/đóng/chuyển sang thẻ KHOÁ 🔒 (thẻ riêng tư của người dùng).',
     (activeProfile(settings) || {}).webAsk ? '- Khi bí, mở trình duyệt hỏi Claude (claude.ai) hoặc Gemini (gemini.google.com): gõ câu hỏi (browser_upload để đính ảnh/file), gửi, rồi browser_read đọc trả lời.' : '',
     '- view_image: đọc một ảnh là FILE THEO ĐƯỜNG DẪN (người dùng đưa, ảnh chụp bạn đã lưu, /sdcard/… hay /root/uploads/…) và CHƯA đính kèm trong chat. Gọi thẳng với đường dẫn — đừng ls/cp/copy trước và đừng tự chạy OCR; công cụ tự tìm file và lo hết (OCR chỉ khi model không có thị giác). Ảnh người dùng đã đính kèm thì bạn đã thấy — cứ trả lời, đừng gọi công cụ này cho nó.',
+    '- show_media: muốn CHO NGƯỜI DÙNG XEM ảnh/video/âm thanh (tệp hay link) bạn đã tạo hoặc tìm được thì gọi show_media (hiện ngay trong chat); đừng chỉ in đường dẫn.',
     '- ask_user: hỏi người dùng khi cần một lựa chọn/giá trị. Mật khẩu/OTP dùng type="password" → bạn nhận một token (không bao giờ thấy giá trị thật); truyền token đó làm text cho browser_type để điền vào ô web.',
     '- TỰ MỞ RỘNG — thiếu khả năng gì thì tự làm: define_tool tạo công cụ tái dùng từ script bash (tham số dùng dạng $ARG_<tên>; remove_tool để xoá), hoặc viết chương trình vào /root/.local/bin/<tên> (chmod +x, nằm trên PATH, tái dùng được). Công cụ/chương trình tự tạo gọi được ở các lượt sau; người dùng cũng chạy được bằng cách gõ tên nó trong chat.' + custom,
     '- LUÔN THỬ thứ bạn tạo hay sửa: sau define_tool, CHẠY công cụ mới một lần với tham số mẫu và kiểm tra nó thật sự chạy (không lỗi, kết quả hợp lý); lỗi thì sửa và thử lại trước khi coi là xong. Tương tự với một chương trình (chạy nó), một self-patch, hay bất kỳ file bạn tạo/sửa — kiểm tra, đừng cho là đúng. Kết quả công cụ báo lỗi nghĩa là nó THẬT SỰ lỗi: đừng bao giờ coi output đó là đúng.',
@@ -2152,6 +2184,7 @@ function systemPrompt(chat, settings) {
     '- Browser: browser_navigate → browser_read → browser_click/browser_type. For quick facts use web_search / web_fetch. browser_download saves a file, browser_upload attaches one. Tabs: browser_tab (list/new/switch/close, max 10); never touch LOCKED 🔒 tabs.',
     (activeProfile(settings) || {}).webAsk ? '- When stuck you may open the browser to ask Claude/Gemini, then browser_read the reply.' : '',
     '- view_image: view an image that is a FILE AT A PATH, not already attached; call it with the path, do not run OCR yourself. An attached image needs no call.',
+    '- show_media: show the user an image/video/audio file or link in the chat; do not just print the path.',
     '- ask_user: ask the user for a needed choice/value (password/OTP via type="password" → token for browser_type).',
     '- Missing a capability? build it (define_tool, or a program in /root/.local/bin/) and fix yourself (install packages, run_js, save_self_patch). Always RUN what you make to test it.' + custom,
     dev,
@@ -2174,6 +2207,7 @@ function systemPrompt(chat, settings) {
     '- Trình duyệt: browser_navigate → browser_read → browser_click/browser_type. Tra cứu nhanh: web_search / web_fetch. browser_download tải file, browser_upload đính kèm. Nhiều thẻ: browser_tab (list/new/switch/close, tối đa 10); không đụng thẻ KHOÁ 🔒.',
     (activeProfile(settings) || {}).webAsk ? '- Khi bí có thể mở trình duyệt hỏi Claude/Gemini rồi browser_read đọc trả lời.' : '',
     '- view_image: xem ảnh là FILE theo đường dẫn, CHƯA đính kèm; gọi thẳng với path, đừng tự OCR. Ảnh đã đính kèm thì khỏi gọi.',
+    '- show_media: cho người dùng xem ảnh/video/âm thanh (tệp hay link) ngay trong chat; đừng chỉ in đường dẫn.',
     '- ask_user: hỏi người dùng khi cần lựa chọn/giá trị (mật khẩu/OTP dùng type="password" → token cho browser_type).',
     '- Thiếu khả năng thì tự tạo (define_tool, hoặc viết chương trình vào /root/.local/bin/) và tự sửa mình (cài gói, run_js, save_self_patch). Tạo/sửa xong phải CHẠY THỬ.' + custom,
     dev,
