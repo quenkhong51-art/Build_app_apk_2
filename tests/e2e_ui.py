@@ -2274,6 +2274,26 @@ with sync_playwright() as p:
     check(ov["cls"].startswith("rst") and ov["tf"] in ("none", "") and ov["inside"], f"'Đã bật / Cấp quyền' ở Cửa sổ nổi nằm thẳng trong thẻ: {ov}")
     pg.evaluate("closeAll()")
 
+    print("== Công thức toán trong tin của Octopus")
+    mt = pg.evaluate("""(() => { closeAll(); const c = newChat();
+      const txt = 'Tổng $\\vec{v}_1 + \\vec{v}_2$ theo quy tắc hình bình hành.\n- **Vector $\\vec{v}_1$ (Xanh):** hướng lên\n\n$$\\hat{H}|\\psi(t)\\rangle = i\\hbar\\frac{\\partial}{\\partial t}|\\psi(t)\\rangle$$\n\nGiá $5 và $10, hoặc $5-$10.\nMã `echo $HOME $PATH` với $\\hbar$ và $i^2 = -1$\n```bash\necho $a $b\n```';
+      c.messages.push({role:'user', content:[{type:'text', text:'hỏi'}]}, {role:'assistant', content:[{type:'text', text: txt}]});
+      chat = c; render();
+      const a = [...document.querySelectorAll('#scroll .a')].pop() || document.getElementById('scroll');
+      const T = a.textContent;
+      return { katex: !!window.katex, inl: a.querySelectorAll('.mathi .katex').length, disp: a.querySelectorAll('.mathd .katex-display, .mathd .katex').length > 0,
+        boldMath: !!a.querySelector('li b .mathi'), raw: /\\\\vec|\\\\frac|\\\\hbar/.test(T),
+        money: T.includes('Giá $5 và $10, hoặc $5-$10.'), code: [...a.querySelectorAll('code')].some(x => x.textContent === 'echo $HOME $PATH'),
+        block: [...a.querySelectorAll('pre code')].some(x => x.textContent.includes('echo $a $b')),
+        font: getComputedStyle(a.querySelector('.mathi .mathnormal') || a).fontFamily }; })()""")
+    pg.wait_for_timeout(400)
+    check(mt["katex"] and mt["inl"] >= 5 and mt["disp"] and not mt["raw"], f"công thức $...$ và $$...$$ hiện thành công thức, không còn mã LaTeX: {mt}")
+    check(mt["boldMath"], f"công thức trong chữ đậm của danh sách cũng được vẽ: {mt}")
+    check(mt["money"] and mt["code"] and mt["block"], f"dấu $ tiền tệ, mã inline và khối code giữ nguyên: {mt}")
+    check("KaTeX" in mt["font"], f"phông công thức đóng gói sẵn trong app: {mt}")
+    pg.screenshot(path=f"{SHOTS}/set_6_math.png")
+    pg.evaluate("closeAll()")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});

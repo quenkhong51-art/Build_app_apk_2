@@ -320,6 +320,37 @@ function saveChat(c) {
 function loadChat(id) { const c = loadJSON(`chats/${id}.json`, null); if (c) { c.allow = c.allow || {}; c.views = c.views || {}; } return c; }
 const R = () => chat && runs[chat.id];
 
+/* ───── công thức toán (KaTeX đóng gói sẵn trong app, chạy cả khi không có mạng) ───── */
+const MATH_CACHE = new Map();
+function texHTML(tex, display) {
+  const k = (display ? 'D' : 'I') + tex;
+  if (MATH_CACHE.has(k)) return MATH_CACHE.get(k);
+  let h;
+  try {
+    if (!window.katex) throw 0;
+    h = katex.renderToString(tex, { displayMode: !!display, throwOnError: false, strict: 'ignore', trust: false, output: 'html' });
+  } catch (e) { h = null; }
+  h = h ? (display ? `<span class="mathd">${h}</span>` : `<span class="mathi">${h}</span>`)
+        : `<code class="mathraw">${esc(display ? '$$' + tex + '$$' : '$' + tex + '$')}</code>`;
+  if (MATH_CACHE.size > 500) MATH_CACHE.clear();
+  MATH_CACHE.set(k, h);
+  return h;
+}
+/** Tách mã inline và công thức ra chỗ giữ (\u0001n\u0001) trước khi xử lý markdown.
+ *  $$…$$ và \[…\] là công thức khối; $…$ và \(…\) là công thức trong dòng.
+ *  $ kiểu tiền tệ không bị bắt: sau $ mở phải là chữ khác khoảng trắng, trước $ đóng cũng vậy,
+ *  và $ đóng không được nối liền chữ số (vd "$5 và $10", "$5-$10" giữ nguyên). */
+function mdMath(src, keep) {
+  const put = h => { keep.push(h); return `\u0001${keep.length - 1}\u0001`; };
+  return src
+    .replace(/(`+)([^`\n]|[^`\n][\s\S]*?[^`\n])\1(?!`)/g, (m, ticks, code) => ticks.length === 1 && !code.includes('\n') ? put(`<code>${esc(code)}</code>`) : m)
+    .replace(/\$\$([\s\S]+?)\$\$/g, (m, t) => t.trim() ? put(texHTML(t.trim(), true)) : m)
+    .replace(/\\\[([\s\S]+?)\\\]/g, (m, t) => t.trim() ? put(texHTML(t.trim(), true)) : m)
+    .replace(/\\\(([^\n]+?)\\\)/g, (m, t) => t.trim() ? put(texHTML(t.trim(), false)) : m)
+    .replace(/(^|[^\\$\w])\$(?=[^\s$])((?:\\\$|[^$\n])*?[^\s\\$])\$(?![\d$\w])/g, (m, pre, t) => pre + put(texHTML(t, false)))
+    .replace(/(^|[^\\$\w])\$([^\s$\\])\$(?![\d$\w])/g, (m, pre, t) => pre + put(texHTML(t, false)));
+}
+
 /* ───── markdown ───── */
 function md(src) {
   const blocks = [];
@@ -328,6 +359,8 @@ function md(src) {
     blocks.push(`<div class="cb"><div class="cbh"><span class="grow">${esc(lang || 'code')}</span><button class="mini" data-copy="${CODES.length - 1}">Sao chép</button></div><pre><code>${esc(code.replace(/\n$/, ''))}</code></pre></div>`);
     return `\u0000${blocks.length - 1}\u0000`;
   });
+  const keep = [];
+  src = mdMath(src, keep);
   const inline = s => esc(s)
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<i>$2</i>')
@@ -353,7 +386,7 @@ function md(src) {
     out.push(`<p>${inline(line)}</p>`);
   }
   flush();
-  return out.join('').replace(/\u0000(\d+)\u0000/g, (m, i) => blocks[+i]);
+  return out.join('').replace(/\u0000(\d+)\u0000/g, (m, i) => blocks[+i]).replace(/\u0001(\d+)\u0001/g, (m, i) => keep[+i]);
 }
 
 /* ───── hiển thị công cụ ───── */
