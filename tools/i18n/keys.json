@@ -915,5 +915,11 @@
 "Thời gian chờ API phản hồi",
 "API im lặng quá thời gian này thì coi là treo: huỷ và chuyển ngay sang API kế. Mặc định 180 giây (3 phút). Tắt thì chờ đến khi API trả lời hoặc bạn bấm ■. API dùng riêng lẻ (không trong nhóm) không có thời gian chờ.",
 "Công cụ không có",
-"Xem thêm"
+"Xem thêm",
+"Chọn văn bản",
+"Nhấn giữ một từ để bắt đầu chọn, kéo hai tay cầm để chọn thêm.",
+"Đã chép phần đã chọn",
+"Đã chép cả tin",
+"Cấp quyền",
+"Chọn tất cả"
 ]

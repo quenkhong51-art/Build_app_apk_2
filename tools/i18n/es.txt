@@ -916,3 +916,9 @@
 914|Si una API calla más de este tiempo se considera bloqueada: se cancela y pasa directamente a la siguiente API. Predeterminado 180 segundos (3 minutos). Desactivado: espera hasta que la API responda o pulses ■. Una API usada sola (fuera de un grupo) no tiene límite de espera.
 915|Herramienta inexistente
 916|Ver más
+917|Seleccionar texto
+918|Mantén pulsada una palabra para empezar a seleccionar y arrastra los dos tiradores para seleccionar más.
+919|Selección copiada
+920|Mensaje completo copiado
+921|Conceder permiso
+922|Seleccionar todo

@@ -2255,6 +2255,25 @@ with sync_playwright() as p:
     pg.wait_for_timeout(300)
     check(pg.locator(".chartbox img.ch-img").count() == 1 and pg.evaluate("!window.__pwn && document.querySelectorAll('.chartbox script').length === 0"), "SVG tự viết hiện như ảnh, script bên trong không chạy")
 
+    print("== Chọn văn bản trong tin của Octopus")
+    sel = pg.evaluate("""(() => { closeAll(); const c = newChat(); c.messages.push({role:'user', content:[{type:'text', text:'hỏi'}]}, {role:'assistant', content:[{type:'text', text:'Xin chào bạn Xun, đây là câu trả lời'}]});
+      chat = c; render(); openMsgMenu(1, false);
+      const btn = document.querySelector('#sheet [data-s="select"]'); const has = !!btn; if (btn) btn.click();
+      const pgOn = document.getElementById('selpage').classList.contains('on'); const body = document.getElementById('sel-body');
+      const us = getComputedStyle(body).userSelect || getComputedStyle(body).webkitUserSelect;
+      const r = document.createRange(); r.setStart(body.firstChild, 4); r.setEnd(body.firstChild, 8); const sl = window.getSelection(); sl.removeAllRanges(); sl.addRange(r);
+      window.__copied = ''; document.getElementById('sel-copy').click(); const part = window.__copied;
+      sl.removeAllRanges(); document.getElementById('sel-all').click(); const all = window.getSelection().toString();
+      const back = window.__onBack(); const off = !document.getElementById('selpage').classList.contains('on');
+      return { has, pgOn, text: body.textContent, us, part, all, back, off }; })()""")
+    check(sel["has"] and sel["pgOn"] and sel["text"] == "Xin chào bạn Xun, đây là câu trả lời", f"nhấn giữ tin Octopus có 'Chọn văn bản', mở trang chọn chữ: {sel}")
+    check(sel["us"] == "text" and sel["part"] == "chào", f"chữ chọn được từng từ, Sao chép chép đúng phần đã chọn: {sel}")
+    check(sel["all"] == "Xin chào bạn Xun, đây là câu trả lời" and sel["back"] and sel["off"], f"Chọn tất cả chọn cả tin, nút quay lại đóng trang: {sel}")
+    ov = pg.evaluate("""(() => { closeAll(); openSettings('ui'); const st = document.getElementById('s-overlay-st'); const r = st.getBoundingClientRect(), row = st.closest('.row').getBoundingClientRect();
+      return { cls: st.className, tf: getComputedStyle(st).transform, inside: r.right <= row.right + 0.5 && r.left >= row.left && r.width > 20, txt: st.textContent }; })()""")
+    check(ov["cls"].startswith("rst") and ov["tf"] in ("none", "") and ov["inside"], f"'Đã bật / Cấp quyền' ở Cửa sổ nổi nằm thẳng trong thẻ: {ov}")
+    pg.evaluate("closeAll()")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});

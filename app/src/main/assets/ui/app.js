@@ -51,6 +51,7 @@ const MI = {
   eye: _svg('<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>'),
   edit: _svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
   copy: _svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>'),
+  select: _svg('<path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><path d="M9 9h6M9 12h6M9 15h3"/>'),
   cut: _svg('<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/>'),
   export: _svg('<path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/><path d="M12 3v13M7 8l5-5 5 5"/>'),
   trash: _svg('<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m2 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/>'),
@@ -972,8 +973,10 @@ function openMsgMenu(mi, isUser) {
   sheet(`<h3>${isUser ? 'Tin nhắn của bạn' : 'Tin của Octopus'}</h3>
     ${editBtn}
     <button class="opt" data-s="copy"><span class="oi">${MI.copy}</span><span class="ot"><b>Sao chép</b></span></button>
+    <button class="opt" data-s="select"><span class="oi">${MI.select}</span><span class="ot"><b>Chọn văn bản</b></span></button>
     <button class="opt" data-s="fork"><span class="oi">${MI.export}</span><span class="ot"><b>Tạo phiên mới từ đây</b></span></button>`, s => {
     if (s === 'copy') copy(text);
+    if (s === 'select') openSelectText(text);
     if (s === 'fork') forkFrom(mi);
     if (s === 'edit') {
       if (R()) return toast('Đang chạy — bấm ■ để dừng trước.');
@@ -983,6 +986,20 @@ function openMsgMenu(mi, isUser) {
     }
   });
 }
+// Chọn văn bản: mở trang riêng, chữ chọn được từng từ bằng tay cầm của Android, có Chọn tất cả / Sao chép
+function openSelectText(text) {
+  const body = $('#sel-body'); body.textContent = text || '';
+  try { window.getSelection().removeAllRanges(); } catch (e) {}
+  $('#selpage').classList.add('on'); $('#selpage .page-body').scrollTop = 0;
+}
+function closeSelectText() { try { window.getSelection().removeAllRanges(); } catch (e) {} $('#selpage').classList.remove('on'); }
+$('#sel-back').innerHTML = IC.back;
+$('#sel-back').onclick = closeSelectText;
+$('#sel-all').onclick = () => { const r = document.createRange(); r.selectNodeContents($('#sel-body')); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); };
+$('#sel-copy').onclick = () => {
+  const s = window.getSelection(); const t = s && $('#sel-body').contains(s.anchorNode) ? s.toString() : '';
+  copy(t || $('#sel-body').textContent); toast(t ? 'Đã chép phần đã chọn' : 'Đã chép cả tin');
+};
 // Fork: tạo đoạn chat MỚI gồm hội thoại TỚI tin đã chọn (gồm cả tin đó). Các tin phía sau KHÔNG có mặt → agent không thể xem lại/chế.
 /* Dựng lại kế hoạch ĐÚNG với một đoạn lịch sử đã cắt (fork/sửa): phát lại các lệnh
    plan_write/plan_step CÒN trong phạm vi. Không còn plan_write → không có kế hoạch.
@@ -1258,7 +1275,7 @@ function closeLightbox() { const lb = $('#lightbox'); lb.classList.remove('on', 
 $('#lightbox').addEventListener('click', e => { if (e.target.id === 'lb-img') $('#lightbox').classList.toggle('zoom'); else closeLightbox(); });
 document.addEventListener('click', e => { const im = e.target.closest('img.zoomable'); if (im && im.src) { e.stopPropagation(); openLightbox(im.src); } }, true);
 
-function closeAll() { closeSheet(); closeDrawer(); if (typeof closeDropdown === 'function') closeDropdown(); $('#settings').classList.remove('on'); $('#termpage').classList.remove('on'); $('#auditpage').classList.remove('on'); $('#inspectpage').classList.remove('on'); $('#filespage').classList.remove('on'); }
+function closeAll() { closeSheet(); closeDrawer(); if (typeof closeDropdown === 'function') closeDropdown(); $('#settings').classList.remove('on'); $('#termpage').classList.remove('on'); $('#auditpage').classList.remove('on'); $('#inspectpage').classList.remove('on'); $('#filespage').classList.remove('on'); $('#selpage').classList.remove('on'); }
 
 /* ───── dropdown nhỏ neo theo nút (kiểu menu ⋯ của Claude) ───── */
 let ddClose = null;
@@ -2080,7 +2097,7 @@ function renderSettings() {
   <div class="grp">
     <div class="row"><div class="rl">Chủ đề</div><div class="seg" id="s-theme">${[['auto', 'Tự động'], ['light', 'Sáng'], ['dark', 'Tối']].map(([k, l]) => `<button data-v="${k}" class="${settings.theme === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row"><div class="rl">Giữ màn hình luôn sáng<small>Màn hình không tự tắt khi đang mở Octopus</small></div><div class="sw ${settings.keepScreen !== false ? 'on' : ''}" id="s-screen"></div></div>
-    <div class="row" id="s-overlay"><div class="rl">Cửa sổ nổi khi điều khiển máy<small>Khi Octopus mở/điều khiển app khác, tự hiện cửa sổ nổi: tiến trình + nút Mở/Dừng + vài tin nhắn mới. Kéo 🐙 để di chuyển, chạm 🐙 để thu nhỏ dần (đầy đủ → chỉ nút → chỉ tiến trình), kéo ⤢ để đổi cỡ (số tin hiện theo kích thước)</small></div><span class="chev" id="s-overlay-st">›</span></div>
+    <div class="row" id="s-overlay"><div class="rl">Cửa sổ nổi khi điều khiển máy<small>Khi Octopus mở/điều khiển app khác, tự hiện cửa sổ nổi: tiến trình + nút Mở/Dừng + vài tin nhắn mới. Kéo 🐙 để di chuyển, chạm 🐙 để thu nhỏ dần (đầy đủ → chỉ nút → chỉ tiến trình), kéo ⤢ để đổi cỡ (số tin hiện theo kích thước)</small></div><span class="rst" id="s-overlay-st"></span></div>
     <div class="row"><div class="rl">Luôn hiện bong bóng nổi<small>Giữ bong bóng Octopus trên màn hình kể cả khi KHÔNG chạy phiên (lúc bạn thoát ra ngoài). Chạm nút Mở trên bong bóng để quay lại app chat/chọn phiên. Khi chụp màn hình, bong bóng tự ẩn để không dính vào ảnh.</small></div><div class="sw ${settings.bubbleAlways ? 'on' : ''}" id="s-bubble"></div></div>
     <div class="row"><div class="rl">Chế độ giọng nói<small>Nói xong tự gửi, đọc to câu trả lời</small></div><div class="sw ${settings.voice ? 'on' : ''}" id="s-voice"></div></div>
   </div>
@@ -2104,7 +2121,7 @@ function renderSettings() {
 
   <div class="sec" id="sec-audit">Nhật ký kiểm toán</div>
   <div class="grp">
-    <div class="row" id="s-audit-open"><div class="rl">Xem nhật ký<small>Ghi lại mọi lệnh/hành động của agent để xem lại</small></div><span class="chev">›</span></div>
+    <div class="row" id="s-audit-open"><div class="rl">Xem nhật ký<small>Ghi lại mọi lệnh/hành động của agent để xem lại</small></div><span class="rgo">›</span></div>
     <div class="row"><div class="rl">Tạm dừng ghi nhật ký<small>Không ghi hành động mới (vẫn giữ nhật ký cũ)</small></div><div class="sw ${settings.auditOff ? 'on' : ''}" id="s-auditoff"></div></div>
   </div>
 
@@ -2345,7 +2362,7 @@ function renderSettings() {
     toast(on ? 'Không giới hạn số bước — bấm ■ để dừng' : 'Tối đa ' + settings.maxSteps + ' bước mỗi lượt');
   };
   $('#s-screen').onclick = e => { e.currentTarget.classList.toggle('on'); settings.keepScreen = e.currentTarget.classList.contains('on'); saveSettings(); Host.call('keepScreen', settings.keepScreen); };
-  if ($('#s-overlay-st')) $('#s-overlay-st').textContent = Host.call('canOverlay') ? 'Đã bật ✓' : 'Cấp quyền ›';
+  if ($('#s-overlay-st')) { const on = !!Host.call('canOverlay'); const st = $('#s-overlay-st'); st.textContent = on ? 'Đã bật' : 'Cấp quyền'; st.classList.toggle('ok', on); }
   $('#s-overlay').onclick = () => { if (Host.call('canOverlay')) { Host.call('overlay', true, 'Xem thử cửa sổ nổi — chạm để mở lại'); setTimeout(() => Host.call('overlay', false, ''), 2500); toast('Cửa sổ nổi đã bật'); } else { Host.call('requestOverlay'); toast('Bật “Hiển thị trên ứng dụng khác” cho Octopus'); } };
   if ($('#s-bubble')) $('#s-bubble').onclick = e => {
     const el = e.currentTarget, on = !el.classList.contains('on');
@@ -2484,6 +2501,7 @@ window.__onBack = () => {
   if ($('#lightbox').classList.contains('on')) { closeLightbox(); return true; }
   if (ddClose) { closeDropdown(); return true; }
   if ($('#sheet').classList.contains('on')) { closeSheet(); return true; }
+  if ($('#selpage').classList.contains('on')) { closeSelectText(); return true; }
   if ($('#drawer').classList.contains('on')) { closeDrawer(); return true; }
   if ($('#auditpage').classList.contains('on')) { $('#auditpage').classList.remove('on'); return true; }
   if ($('#inspectpage').classList.contains('on')) { $('#inspectpage').classList.remove('on'); return true; }
