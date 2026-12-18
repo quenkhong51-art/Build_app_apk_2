@@ -2419,7 +2419,8 @@ with sync_playwright() as p:
 
     browser.close()
 
-real = [e for e in errors if "Failed to load resource" not in e]
+# trang thử chạy qua http nên trình duyệt chặn file:// của ảnh/video thử (trong app trang chạy từ file:// nên tải được)
+real = [e for e in errors if "Failed to load resource" not in e and "Not allowed to load local resource: file:///tmp/octo-media/" not in e and "Not allowed to load local resource: file:///storage/emulated/0/Movies/clip.mp4" not in e]
 check(not real, f"không có lỗi JS ({real[:3]})")
 print(f"\n{'TẤT CẢ ĐẠT' if not fails else f'{fails} LỖI'}  — ảnh: {SHOTS}")
 sys.exit(1 if fails else 0)
