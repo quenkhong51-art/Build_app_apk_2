@@ -1619,14 +1619,14 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
   let ms = groupMembers(st, g);
   if (!ms.length) {
     const en = groupEnabled(st, g);
-    if (!en.length) throw new Error(`Nhóm API «${g.name || ''}» không còn API nào bật — vào Cài đặt › Nhóm API để bật lại.`);
+    if (!en.length) throw new Error(`Nhóm API ${g.name || ''} không còn API nào bật — vào Cài đặt › Nhóm API để bật lại.`);
     // mọi API đang tạm nghỉ → chờ API được bật lại sớm nhất rồi gọi tiếp (không báo lỗi)
     const until = Math.min(...en.map(p => (groupCool(g, p.id) || { until: Date.now() }).until));
-    hook('api', `⏳ Mọi API trong nhóm «${g.name}» đang tạm nghỉ — chờ API sớm nhất được bật lại`, '');
+    hook('api', `⏳ Mọi API trong nhóm ${g.name} đang tạm nghỉ — chờ API sớm nhất được bật lại`, '');
     while (Date.now() < until) {
       if (ctl && ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
       const left = Math.max(0, Math.ceil((until - Date.now()) / 1000));
-      try { ctl && ctl.onWait && ctl.onWait(`⏳ Mọi API trong nhóm «${g.name}» đang tạm nghỉ — thử lại sau ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`); } catch (x) {}
+      try { ctl && ctl.onWait && ctl.onWait(`⏳ Mọi API trong nhóm ${g.name} đang tạm nghỉ — thử lại sau ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`); } catch (x) {}
       await new Promise(res => setTimeout(res, Math.min(1000, until - Date.now() + 20)));
     }
     try { ctl && ctl.onWait && ctl.onWait(null); } catch (x) {}
@@ -1646,7 +1646,7 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
         const r = await (mc.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(mc, system, messages, tools, onUpdate, ctl);
         g.fails[p.id] = 0;
         r.model = mc.model; r.servedBy = name; g.lastId = p.id;
-        hook('api', `⇄ Nhóm «${g.name}» (${g.mode === 'roundrobin' ? 'xoay vòng' : 'dự phòng'}) · trả lời bởi ${name}`, (i ? `đã thử ${i} API lỗi trước đó · ` : '') + mc.base + ' · ' + mc.model);
+        hook('api', `⇄ Nhóm ${g.name} (${g.mode === 'roundrobin' ? 'xoay vòng' : 'dự phòng'}) · trả lời bởi ${name}`, (i ? `đã thử ${i} API lỗi trước đó · ` : '') + mc.base + ' · ' + mc.model);
         if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
         return r;
       } catch (e) {
@@ -1658,7 +1658,7 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
         const whyLog = e && e.status === 429 ? why + ' · ' + (qid || 'không có quotaId') : why;   // ghi quotaId gốc để kiểm tra trên máy
         g.fails[p.id] = att;
         if (att < GROUP_MAX_FAILS && !(e && e.stall)) {   // treo → không thử lại cùng API (mỗi lần treo mất cả phút), chuyển luôn
-          hook('api', `↻ ${name} lỗi — thử lại 1 lần (nhóm «${g.name}»)`, why);
+          hook('api', `↻ ${name} lỗi — thử lại 1 lần (nhóm ${g.name})`, why);
           await new Promise(res => setTimeout(res, 800));
           if (ctl && ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
           continue;
@@ -1668,19 +1668,19 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
         if (daily || hardApiError(e)) {
           g.disabled[p.id] = { reason: why, short: apiShortWhy(e), status: e && e.status, t: Date.now(), hard: true, daily };
           delete g.cool[p.id];
-          hook('api', daily ? `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì hết hạn mức ngày — chuyển sang API kế` : `⛔ Đã TẮT ${name} trong nhóm «${g.name}» vì lỗi cần bạn sửa (key, tên model…) — chuyển sang API kế`, whyLog);
+          hook('api', daily ? `⛔ Đã TẮT ${name} trong nhóm ${g.name} vì hết hạn mức ngày — chuyển sang API kế` : `⛔ Đã TẮT ${name} trong nhóm ${g.name} vì lỗi cần bạn sửa (key, tên model…) — chuyển sang API kế`, whyLog);
           try { API_HOOK.onDisable && API_HOOK.onDisable(name, g.name, why); } catch (x) {}
         } else {
           const coolMs = Math.max(groupCoolSec(g) * 1000, retryAfterMs(e));   // lấy thời gian dài hơn giữa cài đặt và máy chủ yêu cầu
           g.cool[p.id] = { until: Date.now() + coolMs, reason: why, short: apiShortWhy(e), status: e && e.status, t: Date.now() };
-          hook('api', `⏸ ${name} tạm nghỉ ${Math.round(coolMs / 1000)} giây vì lỗi tạm — chuyển sang API kế (nhóm «${g.name}»)`, whyLog);
+          hook('api', `⏸ ${name} tạm nghỉ ${Math.round(coolMs / 1000)} giây vì lỗi tạm — chuyển sang API kế (nhóm ${g.name})`, whyLog);
         }
         if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
         break;
       }
     }
   }
-  if (last) { last.message = `Mọi API trong nhóm «${g.name}» đều lỗi. Lỗi cuối: ${last.message}`; throw last; }
+  if (last) { last.message = `Mọi API trong nhóm ${g.name} đều lỗi. Lỗi cuối: ${last.message}`; throw last; }
   throw new Error('Nhóm API không có API nào dùng được.');
 }
 /** Lý do một lời gọi phụ không có chữ trả lời (để ghi vào Kiểm tra thay cho câu chung chung). */
@@ -3092,7 +3092,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       try { await this.ocrFallback(); } catch (e) {}
       if (this.h.onRetry) this.h.onRetry(null);
     }
-    if (cfg.groupEmpty) throw new Error(`Nhóm API «${cfg.groupName || ''}» không còn API nào bật — vào Cài đặt › Nhóm API để bật lại.`);
+    if (cfg.groupEmpty) throw new Error(`Nhóm API ${cfg.groupName || ''} không còn API nào bật — vào Cài đặt › Nhóm API để bật lại.`);
     if (cfg.wire === 'none') throw new Error('Chưa có mô hình nào. Vào Cài đặt › Mô hình AI › “Thêm mô hình”.');
     if (!cfg.group && cfg.wire === 'anthropic' && !cfg.key) throw new Error('Chưa có API key. Vào Cài đặt › Mô hình để nhập key Anthropic.');
     if (!cfg.group && cfg.wire === 'openai' && !cfg.base) throw new Error('Chưa có Base URL cho provider tuỳ chỉnh (Cài đặt › Mô hình).');
@@ -3530,7 +3530,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
         const left = chat.plan.steps.filter(s => !s.done).length, dropped = this._ctxDropped();
         this.h.onToolStart(call.id);
         let ok = false;
-        try { ok = await this.h.confirm(`Agent muốn lập KẾ HOẠCH MỚI trong khi kế hoạch cũ${chat.plan.title ? ' «' + clip(chat.plan.title, 80) + '»' : ''} còn ${left} bước chưa xong. Tiếp tục sẽ thay kế hoạch cũ.${dropped ? '\n\n⚠ Ngữ cảnh vừa tụt mạnh — có thể agent mất lịch sử nên tưởng là việc mới.' : ''}\n\nHủy = giữ kế hoạch cũ và DỪNG phiên ngay. Tiếp tục = dùng kế hoạch mới.`); } catch (e) {}
+        try { ok = await this.h.confirm(`Agent muốn lập KẾ HOẠCH MỚI trong khi kế hoạch cũ${chat.plan.title ? ' ' + clip(chat.plan.title, 80) : ''} còn ${left} bước chưa xong. Tiếp tục sẽ thay kế hoạch cũ.${dropped ? '\n\n⚠ Ngữ cảnh vừa tụt mạnh — có thể agent mất lịch sử nên tưởng là việc mới.' : ''}\n\nHủy = giữ kế hoạch cũ và DỪNG phiên ngay. Tiếp tục = dùng kế hoạch mới.`); } catch (e) {}
         this.h.onToolEnd(call.id, {});
         if (this.h.onDebug) this.h.onDebug('replan', ok ? '⚠ Lập kế hoạch mới — người dùng chọn Tiếp tục' : '⚠ Lập kế hoạch mới — người dùng chọn Hủy', `kế hoạch cũ còn ${left} bước`, '');
         if (!ok) {

@@ -533,7 +533,7 @@
 539|palabra clave, nombre de archivo, "frase"…
 540|trabajo en segundo plano
 541|bajar
-542|{} Comando en segundo plano «{}» {}
+542|{} Comando en segundo plano {} {}
 543|{} pasos
 544|{} elementos entre sesiones
 545|{}k tokens (~{}k caracteres)
@@ -808,15 +808,15 @@
 817|Grupo eliminado
 818|Usando el grupo: {}
 819|⛔ Se cerró {} en el grupo {}
-820|⇄ Grupo «{}» ({})
+820|⇄ Grupo {} ({})
 821|respondió {}
 822|se probaron antes {} API con error
-823|⛔ {} CERRADA en el grupo «{}» tras {} errores seguidos
-824|↪ {} falló ({}/{}): se cambia a la siguiente API del grupo «{}»
+823|⛔ {} CERRADA en el grupo {} tras {} errores seguidos
+824|↪ {} falló ({}/{}): se cambia a la siguiente API del grupo {}
 825|⚙ El servidor no acepta el parámetro {} → se quitó y se reenvió
 826|el servidor no acepta el parámetro {}, así que la app lo quitó
-827|Todas las API del grupo «{}» fallaron. Último error: {}
-828|El grupo de API «{}» no tiene API activas: ve a Ajustes › Grupos de API para reactivar una.
+827|Todas las API del grupo {} fallaron. Último error: {}
+828|El grupo de API {} no tiene API activas: ve a Ajustes › Grupos de API para reactivar una.
 829|El grupo de API se eliminó: elige otro modelo.
 830|Cada llamada usa la siguiente API por turnos.
 831|Siempre usa la API n.º 1; si falla o se agota la cuota pasa a la siguiente. Tras {} errores seguidos la API se cierra.
@@ -829,23 +829,23 @@
 838|Bajar
 839|Desactivaste esta API
 840|Desactivada tras {} errores seguidos: {}
-841|{} activada en el grupo «{}»
-842|{} desactivada en el grupo «{}»
+841|{} activada en el grupo {}
+842|{} desactivada en el grupo {}
 843|Cada llamada usa la siguiente API por turnos. Una API que falla se reintenta 1 vez; si sigue fallando, se desactiva.
 844|Siempre usa la API 1; ante un error o falta de cuota reintenta 1 vez y, si sigue fallando, la desactiva y pasa a la siguiente.
-845|↻ {} falló — reintentando 1 vez (grupo «{}»)
-846|⛔ {} DESACTIVADA en el grupo «{}» tras {} errores seguidos — pasando a la siguiente API
+845|↻ {} falló — reintentando 1 vez (grupo {})
+846|⛔ {} DESACTIVADA en el grupo {} tras {} errores seguidos — pasando a la siguiente API
 847|Ver las API del grupo
 848|API disponibles / total
 849|Desactivada a mano
 850|Posición de la API en uso en el grupo
 851|Desplegar grupo
 852|Contraer grupo
-853|⏳ Todas las API del grupo «{}» están en pausa — esperando a la primera que vuelva
-854|⏳ Todas las API del grupo «{}» están en pausa — reintento en {}
-855|⛔ {} DESACTIVADA en el grupo «{}» por un error que debes corregir (clave, nombre del modelo…) — pasando a la siguiente API
-856|⛔ {} DESACTIVADA en el grupo «{}» por agotar la cuota diaria — pasando a la siguiente API
-857|⏸ {} en pausa {} min por un error temporal — pasando a la siguiente API (grupo «{}»)
+853|⏳ Todas las API del grupo {} están en pausa — esperando a la primera que vuelva
+854|⏳ Todas las API del grupo {} están en pausa — reintento en {}
+855|⛔ {} DESACTIVADA en el grupo {} por un error que debes corregir (clave, nombre del modelo…) — pasando a la siguiente API
+856|⛔ {} DESACTIVADA en el grupo {} por agotar la cuota diaria — pasando a la siguiente API
+857|⏸ {} en pausa {} min por un error temporal — pasando a la siguiente API (grupo {})
 858|Desactivada: cuota diaria agotada: {}
 859|Desactivada: error que debes corregir (clave, nombre del modelo…): {}
 860|En pausa, se reactiva a las {} · {}
@@ -856,7 +856,7 @@
 865|Tiempo de pausa tras un error temporal
 866|min
 867|Ante sobrecarga o límite por minuto, la API descansa este tiempo y luego vuelve. Si el servidor pide esperar más, se usa ese tiempo.
-868|⏸ {} en pausa {} s por un error temporal — pasando a la siguiente API (grupo «{}»)
+868|⏸ {} en pausa {} s por un error temporal — pasando a la siguiente API (grupo {})
 869|s
 870|no existe esta herramienta
 871|en segundo plano
@@ -881,7 +881,7 @@
 890|Desactivada: cuota agotada
 891|Desactivada: error que debes corregir: {}
 892|En pausa, se reactiva a las {}
-893|⛔ {} DESACTIVADA en el grupo «{}» por cuota agotada — pasando a la siguiente API
+893|⛔ {} DESACTIVADA en el grupo {} por cuota agotada — pasando a la siguiente API
 894|Cada llamada usa la siguiente API por turnos. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa y luego vuelve; la cuota agotada, una clave o un modelo incorrectos la desactivan.
 895|Siempre usa la API 1. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa y luego vuelve; la cuota agotada, una clave o un modelo incorrectos la desactivan. Mientras tanto se usa la siguiente API.
 896|cuota diaria agotada
@@ -897,7 +897,7 @@
 898|Desactivada: cuota diaria agotada
 891|Desactivada: error que debes corregir: {}
 892|En pausa, se reactiva a las {}
-899|⛔ {} DESACTIVADA en el grupo «{}» por cuota agotada — pasando a la siguiente API
+899|⛔ {} DESACTIVADA en el grupo {} por cuota agotada — pasando a la siguiente API
 900|Cada llamada usa la siguiente API por turnos. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa y luego vuelve; la cuota diaria agotada, una clave o un modelo incorrectos la desactivan.
 901|Siempre usa la API 1. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa y luego vuelve; la cuota diaria agotada, una clave o un modelo incorrectos la desactivan. Mientras tanto se usa la siguiente API.
 902|sin respuesta (bloqueada)

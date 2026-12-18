@@ -205,7 +205,7 @@ function toggleGroupMember(gid, pid) {
   if (turnOn) delete g.disabled[pid]; else g.disabled[pid] = { manual: true, reason: 'Tắt tay', t: Date.now() };
   g.fails[pid] = 0; if (g.cool) delete g.cool[pid];
   saveSettings(); updateComposer();
-  toast(turnOn ? `Đã bật ${profileName(p)} trong nhóm «${g.name}»` : `Đã tắt ${profileName(p)} trong nhóm «${g.name}»`);
+  toast(turnOn ? `Đã bật ${profileName(p)} trong nhóm ${g.name}` : `Đã tắt ${profileName(p)} trong nhóm ${g.name}`);
   return turnOn;
 }
 /** Nhóm đang thu gọn? Bạn chưa chọn thì: nhóm đang dùng mở, các nhóm khác thu gọn. */
@@ -430,10 +430,10 @@ function autoNoteHTML(mm, out) {
     const sc = !bg && t.match(/^⏰ Việc hẹn giờ «([^»]*)» \(([^)]*)\):\n([\s\S]*)$/);
     if (bg) {
       ok = !/lỗi|failed|exit [1-9]|dừng|killed|stopped/i.test(bg[3]);
-      icon = '🔔'; verb = 'Lệnh nền'; lab = `#${bg[1]} «${bg[2]}» · ${bg[3]}`;
+      icon = '🔔'; verb = 'Lệnh nền'; lab = `#${bg[1]} ${bg[2]} · ${bg[3]}`;
       body = `<pre class="term">${esc(bg[4] || '')}</pre><div class="autolog">Log đầy đủ: <code>${esc(bg[5])}</code></div>`;
     } else if (sc) {
-      ok = true; icon = '⏰'; verb = 'Việc hẹn giờ'; lab = `«${sc[1]}» · ${sc[2]}`;
+      ok = true; icon = '⏰'; verb = 'Việc hẹn giờ'; lab = `${sc[1]} · ${sc[2]}`;
       body = `<pre class="term">${esc(sc[3])}</pre>`;
     } else if (/^⚠ (Có vẻ bạn đang LẶP LẠI|It looks like you are REPEATING)/.test(t)) {
       warn = true; icon = '🧭'; verb = 'Chống kẹt'; lab = 'nhắc model đổi hướng' + (hm ? ' · ' + hm : '');
@@ -1996,6 +1996,19 @@ $('#title-btn').onclick = async () => { if (chat && chat.messages.length) { cons
 /* ───── cài đặt ───── */
 function openSettings(focus) { if (focus) { window.__secCol = window.__secCol || {}; window.__secCol['sec-' + focus] = false; } renderSettings(); $('#settings').classList.add('on'); if (focus) setTimeout(() => { const el = document.getElementById('sec-' + focus); if (el) el.scrollIntoView({ block: 'start' }); }, 250); }
 $('#set-back').onclick = () => { $('#settings').classList.remove('on'); render(); };
+function syncSettingDeps() {
+  // ẩn các mục cài đặt không dùng tới với lựa chọn hiện tại
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+  const sum = settings.summarize !== false;
+  const tier = settings.compactMode === 'tier';
+  show('row-cmode', sum);
+  show('row-cpct', sum && !tier);     // chỉ kiểu nén mới
+  show('row-cchunk', sum && tier);    // chỉ kiểu nén cũ
+  show('row-sumto', sum);
+  const as = (settings.antiStuckMode || 'llm') !== 'off' && settings.antiStuck !== false;
+  show('row-stuckevery', as);
+  show('row-stuckmodel', as);
+}
 function renderSettings() {
   const lx = Host.linux();
   $('#set-body').innerHTML = `
@@ -2083,12 +2096,12 @@ function renderSettings() {
   <div class="grp">
     <div class="row"><div class="rl">Tóm tắt khi nén lịch sử<small>Khi hội thoại quá dài, model tự tóm tắt các lượt cũ (theo tầng: nhiều tóm tắt nhỏ gộp dần thành tóm tắt lớn), tập trung vào việc đã làm + lệnh đã dùng — đỡ "quên"</small></div><div class="sw ${settings.summarize !== false ? 'on' : ''}" id="s-summarize"></div></div>
     <div class="row"><div class="rl">Tự nhớ lại tin cũ liên quan<small>Tin đã nén KHÔNG bị xoá. Ngay cả khi agent đang làm (sau mỗi lần nén và vài bước một lần), app tìm trong phần đã nén các tin khớp yêu cầu mới nhất của bạn và việc agent đang làm (theo tên, đường dẫn, số, IP…), rồi đưa vài đoạn trích ngắn có số # cho agent. Agent cũng tự gọi history_search / history_read (tìm cả các đoạn chat trước) khi thiếu thông tin</small></div><div class="sw ${settings.autoRecall !== false ? 'on' : ''}" id="s-recall"></div></div>
-    <div class="row"><div class="rl">Kiểu nén ngữ cảnh<small>Mới (mặc định): giống cách Claude xử lý khi ngữ cảnh sắp đầy — dọn kết quả công cụ cũ trước, vẫn đầy thì viết MỘT bản tóm tắt có cấu trúc cho phần cũ, giữ nguyên các tin gần nhất; lần sau gộp bản cũ vào bản mới. Cũ: nén phân tầng theo từng cụm tin</small></div><select id="s-cmode" style="padding:8px 10px;border-radius:10px"><option value="claude" ${(settings.compactMode || 'claude') === 'claude' ? 'selected' : ''}>Mới — giống Claude</option><option value="tier" ${settings.compactMode === 'tier' ? 'selected' : ''}>Cũ — phân tầng</option></select></div>
-    <div class="row"><div class="rl">Nén khi đầy (% giới hạn)<small>Chỉ cho kiểu nén mới: nén khi prompt chạm bao nhiêu % ngưỡng thật (ngưỡng = ngữ cảnh model trừ phần dành cho câu trả lời). 100 = sát ngưỡng</small></div><input type="number" id="s-cpct" min="50" max="100" step="5" value="${+settings.compactPct || 100}"></div>
+    <div class="row" id="row-cmode"><div class="rl">Kiểu nén ngữ cảnh<small>Mới (mặc định): giống cách Claude xử lý khi ngữ cảnh sắp đầy — dọn kết quả công cụ cũ trước, vẫn đầy thì viết MỘT bản tóm tắt có cấu trúc cho phần cũ, giữ nguyên các tin gần nhất; lần sau gộp bản cũ vào bản mới. Cũ: nén phân tầng theo từng cụm tin</small></div><select id="s-cmode" style="padding:8px 10px;border-radius:10px"><option value="claude" ${(settings.compactMode || 'claude') === 'claude' ? 'selected' : ''}>Mới — giống Claude</option><option value="tier" ${settings.compactMode === 'tier' ? 'selected' : ''}>Cũ — phân tầng</option></select></div>
+    <div class="row" id="row-cpct"><div class="rl">Nén khi đầy (% giới hạn)<small>Chỉ cho kiểu nén mới: nén khi prompt chạm bao nhiêu % ngưỡng thật (ngưỡng = ngữ cảnh model trừ phần dành cho câu trả lời). 100 = sát ngưỡng</small></div><input type="number" id="s-cpct" min="50" max="100" step="5" value="${+settings.compactPct || 100}"></div>
     <div class="row"><div class="rl">Giới hạn token prompt<small>Ép prompt (system + hội thoại) không vượt số token này: vượt là tự tóm tắt lượt cũ để giữ dưới mức. 0 = tự động theo ngữ cảnh máy chủ</small></div><input type="number" id="s-promptlimit" min="0" max="2000000" step="1000" value="${+settings.promptLimit || 0}"></div>
-    <div class="row"><div class="rl">Số tin gộp mỗi lần nén<small>Mỗi lần nén sẽ tóm tắt khoảng bao nhiêu tin cũ thành một ghi chú (mặc định 10)</small></div><input type="number" id="s-cchunk" min="2" max="100" value="${+settings.compactChunk || 10}"></div>
+    <div class="row" id="row-cchunk"><div class="rl">Số tin gộp mỗi lần nén<small>Mỗi lần nén sẽ tóm tắt khoảng bao nhiêu tin cũ thành một ghi chú (mặc định 10)</small></div><input type="number" id="s-cchunk" min="2" max="100" value="${+settings.compactChunk || 10}"></div>
     <div class="row"><div class="rl">Số tin mới nhất giữ nguyên<small>Số tin gần nhất TỐI THIỂU luôn giữ nguyên (không nén), mặc định 100. Đây là mức tối thiểu, không cố định: còn chỗ trong ngưỡng token thì app vẫn đưa thêm tin cũ hơn (vd đặt 150 mà còn chỗ thì có thể gửi 200 tin trở lên). Chỉ khi chừng đó tin không vừa ngưỡng mới giữ ít hơn, và Kiểm tra sẽ ghi rõ</small></div><input type="number" id="s-ckeep" min="2" max="5000" step="10" value="${+settings.compactKeep || 100}"></div>
-    <div class="row"><div class="rl">Thời gian chờ tóm tắt (phút)<small>Model chạy máy có thể tóm tắt chậm. Mặc định 10 phút. Nếu quá giờ mà vẫn chưa xong thì bỏ, và nén bằng cách CHỈ lưu lệnh (không lưu kết quả) — tin gốc vẫn còn để đọc lại</small></div><input type="number" id="s-sumto" min="1" max="60" value="${+settings.sumTimeout || 10}"></div>
+    <div class="row" id="row-sumto"><div class="rl">Thời gian chờ tóm tắt (phút)<small>Model chạy máy có thể tóm tắt chậm. Mặc định 10 phút. Nếu quá giờ mà vẫn chưa xong thì bỏ, và nén bằng cách CHỈ lưu lệnh (không lưu kết quả) — tin gốc vẫn còn để đọc lại</small></div><input type="number" id="s-sumto" min="1" max="60" value="${+settings.sumTimeout || 10}"></div>
     <div class="row"><div class="rl">Lưu kết quả lớn ra file<small>Kết quả công cụ quá dài (>8000 ký tự) tự lưu ra file, chỉ giữ phần đầu + đường dẫn trong ngữ cảnh (model dùng read_file đọc đầy đủ khi cần)</small></div><div class="sw ${settings.offloadBig !== false ? 'on' : ''}" id="s-offload"></div></div>
     <div class="row"><div class="rl">Cắt gọt lịch sử trước khi gửi<small>TẮT (khuyên dùng): gửi đủ lịch sử, chỉ cắt khi máy chủ báo tràn token rồi gửi lại. BẬT: cắt sẵn theo ước lượng ngay từ lần đầu (ít round-trip hơn với máy chủ ngữ cảnh nhỏ)</small></div><div class="sw ${settings.preTrim === true ? 'on' : ''}" id="s-pretrim"></div></div>
   </div>
@@ -2121,8 +2134,8 @@ function renderSettings() {
     <div class="row"><div class="rl">Luôn hỏi lại trước khi dừng<small>Khi tưởng đã xong, agent tự kiểm tra lại "nhiệm vụ thực sự hoàn thành chưa" — chưa thì làm tiếp. Tắt để dừng ngay khi model nghĩ là xong</small></div><div class="sw ${settings.verifyAlways !== false ? 'on' : ''}" id="s-verify"></div></div>
     <div class="row" id="row-vrounds" style="${settings.verifyAlways === false ? 'display:none' : ''}"><div class="rl">Số lần hỏi lại mỗi lượt<small>Tối đa bao nhiêu lần tự kiểm tra trong một lượt (1–5)</small></div><input type="number" id="s-vrounds" min="1" max="5" value="${settings.verifyRounds || 1}"></div>
     <div class="row"><div class="rl">Cơ chế chống kẹt<small>Hỏi model: khi phát hiện DẤU HIỆU kẹt thì hỏi model tự kiểm tra ngay; nếu đúng là lặp/sai hướng thì chèn một tin nhắc như bạn gửi để nó đổi hướng. KHÔNG BAO GIỜ tự dừng agent. Tắt: không dùng gì</small></div><select id="s-antistuckmode" style="padding:8px 10px;border-radius:10px"><option value="llm" ${(settings.antiStuckMode || 'llm') !== 'off' ? 'selected' : ''}>Hỏi model (không tự dừng)</option><option value="off" ${settings.antiStuckMode === 'off' ? 'selected' : ''}>Tắt</option></select></div>
-    <div class="row"><div class="rl">Chu kỳ kiểm tra kẹt (lượt)<small>Ngoài lúc có dấu hiệu kẹt, cứ sau bấy nhiêu lượt lại hỏi model tự kiểm tra ĐỊNH KỲ một lần. Khi có kiểm tra (kể cả do phát hiện kẹt) thì đếm lại từ đầu. Mặc định 20</small></div><input type="number" id="s-stuckevery" min="5" max="200" value="${+settings.stuckCheckEvery || 20}"></div>
-    <div class="row"><div class="rl">Model kiểm tra chống kẹt<small>Model dùng để hỏi "có đang lặp/sai hướng không". Mặc định theo model đang dùng. Mỗi đoạn chat có thể chọn riêng ở trang Kiểm tra (mục Chống kẹt)</small></div><select id="s-stuckmodel"><option value="">Theo model đang dùng</option>${(settings.profiles || []).map(p => `<option value="${esc(p.id)}"${settings.stuckProfile === p.id ? ' selected' : ''}>${esc(profileName(p))}</option>`).join('')}</select></div>
+    <div class="row" id="row-stuckevery"><div class="rl">Chu kỳ kiểm tra kẹt (lượt)<small>Ngoài lúc có dấu hiệu kẹt, cứ sau bấy nhiêu lượt lại hỏi model tự kiểm tra ĐỊNH KỲ một lần. Khi có kiểm tra (kể cả do phát hiện kẹt) thì đếm lại từ đầu. Mặc định 20</small></div><input type="number" id="s-stuckevery" min="5" max="200" value="${+settings.stuckCheckEvery || 20}"></div>
+    <div class="row" id="row-stuckmodel"><div class="rl">Model kiểm tra chống kẹt<small>Model dùng để hỏi "có đang lặp/sai hướng không". Mặc định theo model đang dùng. Mỗi đoạn chat có thể chọn riêng ở trang Kiểm tra (mục Chống kẹt)</small></div><select id="s-stuckmodel"><option value="">Theo model đang dùng</option>${(settings.profiles || []).map(p => `<option value="${esc(p.id)}"${settings.stuckProfile === p.id ? ' selected' : ''}>${esc(profileName(p))}</option>`).join('')}</select></div>
     <div class="row"><div class="rl">Báo khi ngữ cảnh tụt (%)<small>Tụt sâu hơn mức này so với đỉnh trong phiên thì báo "có thể mất lịch sử" (và là một trong các điều kiện hỏi xác nhận khi agent lập lại kế hoạch). Mặc định 60%</small></div><input type="number" id="s-ctxdrop" min="20" max="95" value="${+settings.ctxDropPct || 60}"></div>
     <div class="row"><div class="rl">Ngôn ngữ prompt hệ thống<small>Hướng dẫn gửi cho model viết bằng tiếng Việt hay tiếng Anh. Model nhỏ thường theo tiếng Việt tốt hơn nếu bạn chủ yếu dùng tiếng Việt</small></div><select id="s-promptlang" style="padding:8px 10px;border-radius:10px"><option value="en" ${settings.promptLang !== 'vi' ? 'selected' : ''}>English</option><option value="vi" ${settings.promptLang === 'vi' ? 'selected' : ''}>Tiếng Việt</option></select></div>
     <div class="row"><div class="rl">Prompt thu gọn (cho model nhỏ)<small>Rút ngắn hướng dẫn hệ thống, ít mệnh lệnh tuyệt đối hơn — model nhỏ/ngữ cảnh hẹp đỡ loạn. Tắt = bản đầy đủ chi tiết</small></div><div class="sw ${settings.leanPrompt === true ? 'on' : ''}" id="s-leanprompt"></div></div>
@@ -2167,14 +2180,15 @@ function renderSettings() {
     toast(on ? 'Agent sẽ tự kiểm tra lại trước khi dừng' : 'Đã tắt tự kiểm tra — dừng ngay khi model nghĩ là xong');
   };
   if ($('#s-antistuckmode')) $('#s-antistuckmode').onchange = e => {
-    settings.antiStuckMode = e.target.value; settings.antiStuck = e.target.value !== 'off'; saveSettings();
+    settings.antiStuckMode = e.target.value; settings.antiStuck = e.target.value !== 'off'; saveSettings(); syncSettingDeps();
     toast(e.target.value === 'off' ? 'Chống kẹt: TẮT' : e.target.value === 'llm' ? 'Chống kẹt: Mới (hỏi model)' : e.target.value === 'both' ? 'Chống kẹt: Cả hai' : 'Chống kẹt: Cũ (chủ động)');
   };
   if ($('#s-ctxdrop')) $('#s-ctxdrop').onchange = e => { settings.ctxDropPct = Math.min(95, Math.max(20, +e.target.value || 60)); e.target.value = settings.ctxDropPct; saveSettings(); };
   if ($('#s-stuckmodel')) $('#s-stuckmodel').onchange = e => { settings.stuckProfile = e.target.value || ''; saveSettings(); };
   if ($('#s-stuckevery')) $('#s-stuckevery').onchange = e => { settings.stuckCheckEvery = Math.min(200, Math.max(5, Math.round(+e.target.value || 20))); e.target.value = settings.stuckCheckEvery; saveSettings(); };
+  syncSettingDeps();
   if ($('#s-cmode')) $('#s-cmode').onchange = e => {
-    settings.compactMode = e.target.value === 'tier' ? 'tier' : 'claude'; saveSettings();
+    settings.compactMode = e.target.value === 'tier' ? 'tier' : 'claude'; saveSettings(); syncSettingDeps();
     toast(settings.compactMode === 'tier' ? 'Kiểu nén: cũ (phân tầng)' : 'Kiểu nén: mới (giống Claude)');
   };
   if ($('#s-promptlang')) $('#s-promptlang').onchange = e => {
@@ -2239,7 +2253,7 @@ function renderSettings() {
     if (ed) { const s = (settings.skills || []).find(x => x.id === ed.dataset.skilledit); if (s) { _skillEdit = s.id; const f = $('#skill-form'); f.style.display = ''; f.innerHTML = skillFormHTML(s); wireSkillForm(); } }
     else if (dl) {   // bản 232: hỏi trước khi xoá
       const s = (settings.skills || []).find(x => x.id === dl.dataset.skilldel);
-      uiConfirm(`Xoá kỹ năng${s && s.name ? ' «' + s.name + '»' : ''}? Không hoàn tác được.`, { ok: 'Tiếp tục', cancel: 'Hủy', danger: true }).then(ok => {
+      uiConfirm(`Xoá kỹ năng${s && s.name ? ' ' + s.name : ''}? Không hoàn tác được.`, { ok: 'Tiếp tục', cancel: 'Hủy', danger: true }).then(ok => {
         if (!ok) return;
         settings.skills = (settings.skills || []).filter(x => x.id !== dl.dataset.skilldel); saveSettings(); refresh(); toast('Đã xoá kỹ năng');
       });
@@ -2262,7 +2276,7 @@ function renderSettings() {
     toast(settings.autoRecall ? 'Tự nhớ lại tin cũ liên quan: BẬT' : 'Tự nhớ lại: TẮT (agent vẫn tự tìm được khi cần)');
   };
   if ($('#s-summarize')) $('#s-summarize').onclick = e => {
-    settings.summarize = e.currentTarget.classList.toggle('on'); saveSettings();
+    settings.summarize = e.currentTarget.classList.toggle('on'); saveSettings(); syncSettingDeps();
     toast(settings.summarize ? 'Sẽ tóm tắt lịch sử khi nén' : 'Tắt tóm tắt — chỉ cắt bỏ lượt cũ');
   };
   if ($('#s-offload')) $('#s-offload').onclick = e => {
@@ -2494,7 +2508,7 @@ BG.onDone = async j => {
   const text = vi
     ? `🔔 [Thông báo tự động] Lệnh chạy nền #${j.id} «${j.name}» ${BG.statusTxt(j)}.\n20 dòng cuối của đầu ra:\n${cut1(tail, 3000) || '(không có đầu ra)'}\n(Log đầy đủ: ${j.log}). Hãy xử lý tiếp theo kết quả này.`
     : `🔔 [Automatic notice] Background command #${j.id} «${j.name}» ${BG.statusTxt(j).replace('đã xong', 'finished').replace('bị lỗi', 'failed').replace('sau', 'after')}.\nLast 20 lines of output:\n${cut1(tail, 3000) || '(no output)'}\n(Full log: ${j.log}). Continue based on this result.`;
-  const short = `${j.status === 'done' ? '✓' : '⚠'} Lệnh nền «${j.name}» ${BG.statusTxt(j)}`;
+  const short = `${j.status === 'done' ? '✓' : '⚠'} Lệnh nền ${j.name} ${BG.statusTxt(j)}`;
   if (!j.notify) { toast(short); saveChat(c); return; }
   if (runs[c.id]) (c._inbox = c._inbox || []).push(text);   // agent đang chạy → chèn vào lượt hiện tại
   else {
