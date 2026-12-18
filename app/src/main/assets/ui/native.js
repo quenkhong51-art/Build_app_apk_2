@@ -14,6 +14,7 @@
     browser(id, res) { const c = cbs[id]; if (!c) return; delete cbs[id]; c.done(res || {}); },
     root(id, res) { const c = cbs[id]; if (!c) return; delete cbs[id]; c.done(res || {}); },
     cap(id, res) { const c = cbs[id]; if (!c) return; delete cbs[id]; c.done(res || {}); },
+    media(id, res) { const c = cbs[id]; if (!c) return; delete cbs[id]; c.done(res || {}); },
     capPerm(id, res) { const c = cbs[id]; if (!c) return; delete cbs[id]; c.done(res || {}); },
     dl(d) { if (window.__dl) window.__dl(d); },
   };
@@ -118,6 +119,10 @@
     // ── Ảnh/video trong chat ──
     mediaInfo(path) { if (!N || typeof N.mediaInfo !== 'function') { const m = (window.__media || {})[path]; return m ? Object.assign({ size: 1 }, m) : null; } try { const s = N.mediaInfo(String(path || '')); return s ? JSON.parse(s) : null; } catch (e) { return null; } },
     saveMedia(name, mime, b64) { if (!N || typeof N.saveMedia !== 'function') { (window.__saved = window.__saved || []).push({ name, mime, len: String(b64 || '').length, head: String(b64 || '').slice(0, 12) }); return 'Pictures/Octopus/' + name; } try { return N.saveMedia(String(name), String(mime), String(b64)); } catch (e) { return 'err:' + e; } },
+    saveMediaUrl(url, name, mime) { return new Promise(done => {
+      if (!N || typeof N.saveMediaUrl !== 'function') { (window.__saved = window.__saved || []).push({ url, name, mime }); return done(/^https?:\/\//i.test(url) ? (/^video\//.test(mime || '') ? 'Movies/Octopus/' : 'Pictures/Octopus/') + (name || String(url).split(/[?#]/)[0].split('/').pop()) : 'err:Link không hợp lệ'); }
+      const id = nid('ms'); cbs[id] = { done: r => done(r && r.ok ? r.where : 'err:' + ((r && r.error) || 'không rõ lỗi')) };
+      try { N.saveMediaUrl(id, String(url), String(name || ''), String(mime || '')); } catch (e) { delete cbs[id]; done('err:' + e); } }); },
     saveMediaFile(path, mime) { if (!N || typeof N.saveMediaFile !== 'function') { (window.__saved = window.__saved || []).push({ path, mime }); return 'Pictures/Octopus/' + String(path).split('/').pop(); } try { return N.saveMediaFile(String(path), String(mime || '')); } catch (e) { return 'err:' + e; } },
     call(name, ...a) { if (N && typeof N[name] === 'function') return N[name](...a); },
   };

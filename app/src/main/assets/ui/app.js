@@ -422,7 +422,10 @@ function mediaHTML(o) {
   else if (kind === 'audio') el = `<audio class="mb-a" src="${esc(shown)}" controls preload="metadata"></audio>`;
   else el = `<img class="zoomable mb-i" src="${esc(shown)}" alt="${esc(cap || name || 'ảnh')}" loading="lazy">`;
   const local = o.save && !/^(https?:|data:)/i.test(o.save);
-  const bar = (cap || local) ? `<span class="mb-bar"><span class="mb-cap">${esc(cap || name)}</span>${local ? `<button class="mb-save" data-msave="${esc(o.save)}" data-mime="${esc(mediaMime(o.save, kind))}">${MI_SAVE}<span>Lưu</span></button>` : ''}</span>` : '';
+  const url = !local && /^https?:\/\//i.test(String(o.src || '')) ? String(o.src) : '';
+  const btn = local ? `<button class="mb-save" data-msave="${esc(o.save)}" data-mime="${esc(mediaMime(o.save, kind))}">${MI_SAVE}<span>Lưu</span></button>`
+    : url ? `<button class="mb-save" data-murl="${esc(url)}" data-mime="${esc(mediaKindOf(url) ? mediaMime(url, kind) : '')}">${MI_SAVE}<span>Lưu</span></button>` : '';
+  const bar = (cap || btn) ? `<span class="mb-bar"><span class="mb-cap">${esc(cap || name)}</span>${btn}</span>` : '';
   return `<span class="mediabox mb-${kind}">${el}${bar}</span>`;
 }
 const MI_SAVE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>';
@@ -480,7 +483,14 @@ document.addEventListener('click', async e => {
     cb.disabled = false; return;
   }
   const mb = e.target.closest('[data-msave]');
-  if (mb) { e.stopPropagation(); savedToast(Host.saveMediaFile(mb.dataset.msave, mb.dataset.mime)); }
+  if (mb) { e.stopPropagation(); savedToast(Host.saveMediaFile(mb.dataset.msave, mb.dataset.mime)); return; }
+  const mu = e.target.closest('[data-murl]');
+  if (mu) {
+    e.stopPropagation(); if (mu.disabled) return;
+    mu.disabled = true; mu.classList.add('busy'); const lab = mu.querySelector('span'); if (lab) lab.textContent = 'Đang tải…';
+    try { savedToast(await Host.saveMediaUrl(mu.dataset.murl, '', mu.dataset.mime)); } catch (err) { toast('Không lưu được'); }
+    mu.disabled = false; mu.classList.remove('busy'); if (lab) lab.textContent = 'Lưu';
+  }
 }, true);
 
 /* ───── hiển thị công cụ ───── */

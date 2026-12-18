@@ -928,3 +928,4 @@
 926|Saved to {}
 927|Couldn't save the chart
 928|File not found: {}
+929|Downloading…

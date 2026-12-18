@@ -928,3 +928,4 @@
 926|Guardado en {}
 927|No se pudo guardar el gráfico
 928|No se encontró el archivo {}
+929|Descargando…

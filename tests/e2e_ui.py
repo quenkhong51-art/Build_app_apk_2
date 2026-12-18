@@ -2329,6 +2329,13 @@ with sync_playwright() as p:
     last = sv[-1] if sv else {}
     check(len(sv) == 2 and last.get("mime") == "image/png" and last.get("head", "").startswith("iVBOR") and last.get("len", 0) > 2000 and last.get("name", "").startswith("Doanh-thu-quy-"), f"Lưu ảnh biểu đồ tạo tệp PNG đặt tên theo tiêu đề: {last}")
     check("Đã lưu vào" in pg.locator("#toast").inner_text(), "báo đã lưu ảnh")
+    lk = pg.evaluate(r"""(() => { window.__saved = []; const c = chat; c.messages.push({role:'assistant', content:[{type:'text', text:'Ảnh mạng: ![Mèo](https://example.invalid/anh/meo.jpg) và video ![Clip](https://example.invalid/v/clip.mp4)'}]}); render();
+      const btns = [...document.querySelectorAll('#scroll .mediabox [data-murl]')]; return { n: btns.length, urls: btns.map(b => b.dataset.murl), mimes: btns.map(b => b.dataset.mime) }; })()""")
+    check(lk["n"] == 2 and lk["mimes"] == ["image/jpeg", "video/mp4"], f"ảnh và video từ link có nút Lưu: {lk}")
+    pg.locator("#scroll .mediabox [data-murl]").nth(1).click()
+    pg.wait_for_timeout(300)
+    sv = pg.evaluate("(() => window.__saved.slice())()")
+    check(len(sv) == 1 and sv[0].get("url") == "https://example.invalid/v/clip.mp4" and sv[0].get("mime") == "video/mp4" and "Movies/Octopus/clip.mp4" in pg.locator("#toast").inner_text(), f"Lưu video từ link tải về và báo nơi lưu: {sv}")
     pg.evaluate("closeAll()")
 
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")

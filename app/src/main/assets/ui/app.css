@@ -672,3 +672,4 @@ code.mathraw{white-space:pre-wrap}
 .mb-bar{display:flex;align-items:center;gap:8px;padding:7px 10px 7px 12px;border-top:1px solid var(--line)}
 .mb-cap{flex:1;min-width:0;font-size:12.5px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mediabox.miss{padding:10px 12px;font-size:13px;color:var(--muted)}
+.mb-save.busy{opacity:.6}

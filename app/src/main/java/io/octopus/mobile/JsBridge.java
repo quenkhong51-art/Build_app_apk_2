@@ -389,6 +389,72 @@ class JsBridge {
         } catch (Throwable e) { return "err:" + e.getMessage(); }
     }
 
+
+    /** Tải ảnh/video/âm thanh từ link rồi lưu vào thư viện. Kết quả về JS: window.__native.media(id, {ok, where} | {ok:false, error}). */
+    @JavascriptInterface
+    public void saveMediaUrl(final String id, final String url, final String name, final String mimeHint) {
+        pool.execute(() -> {
+            JSONObject res = new JSONObject();
+            java.net.HttpURLConnection c = null;
+            try {
+                String u = url == null ? "" : url.trim();
+                if (!u.startsWith("http://") && !u.startsWith("https://")) throw new Exception("Link không hợp lệ");
+                for (int hop = 0; ; hop++) {
+                    c = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+                    c.setInstanceFollowRedirects(false);
+                    c.setConnectTimeout(20000);
+                    c.setReadTimeout(60000);
+                    String ua = null;
+                    try { ua = act.browser.userAgent; } catch (Throwable ignored) {}
+                    c.setRequestProperty("User-Agent", ua != null && !ua.isEmpty() ? ua : "Mozilla/5.0 (Linux; Android) Octopus");
+                    int code = c.getResponseCode();
+                    if (code >= 300 && code < 400 && hop < 6) {
+                        String loc = c.getHeaderField("Location");
+                        if (loc == null) throw new Exception("Link chuyển hướng lỗi");
+                        u = new java.net.URL(new java.net.URL(u), loc).toString();
+                        c.disconnect();
+                        continue;
+                    }
+                    if (code >= 400) throw new Exception("Link lỗi HTTP " + code);
+                    break;
+                }
+                String ct = c.getContentType();
+                ct = ct == null ? "" : ct.split(";")[0].trim().toLowerCase(java.util.Locale.ROOT);
+                String hint = mimeHint == null ? "" : mimeHint.trim().toLowerCase(java.util.Locale.ROOT);
+                boolean media = ct.startsWith("image/") || ct.startsWith("video/") || ct.startsWith("audio/");
+                String mime;
+                if (media) mime = ct;
+                else if ((ct.isEmpty() || ct.equals("application/octet-stream") || ct.equals("binary/octet-stream")) && !hint.isEmpty()) mime = hint;
+                else throw new Exception("Link không phải ảnh hay video (" + (ct.isEmpty() ? "không rõ kiểu" : ct) + ")");
+                long len = c.getContentLengthLong();
+                if (len > 1024L * 1024 * 1024) throw new Exception("Tệp quá lớn (" + (len / 1048576) + " MB)");
+                String fn = name == null ? "" : name.trim();
+                if (fn.isEmpty()) {
+                    String path = new java.net.URL(u).getPath();
+                    fn = path.substring(path.lastIndexOf('/') + 1);
+                    try { fn = java.net.URLDecoder.decode(fn, "UTF-8"); } catch (Exception ignored) {}
+                }
+                if (fn.isEmpty()) fn = "octopus-" + System.currentTimeMillis();
+                if (fn.lastIndexOf('.') <= 0) {
+                    String ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
+                    if (ext != null) fn = fn + "." + ext;
+                }
+                if (fn.length() > 120) fn = fn.substring(fn.length() - 120);
+                try (java.io.InputStream in = c.getInputStream()) {
+                    String where = saveToGallery(fn, mime, in);
+                    if (where.startsWith("err:")) throw new Exception(where.substring(4));
+                    res.put("ok", true);
+                    res.put("where", where);
+                }
+            } catch (Throwable e) {
+                try { res.put("ok", false); res.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); } catch (Exception ignored) {}
+            } finally {
+                if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
+            }
+            act.js("window.__native&&window.__native.media(" + JSONObject.quote(id) + "," + res.toString() + ")");
+        });
+    }
+
     private String saveToGallery(String name, String mime, java.io.InputStream in) throws Exception {
         String safe = (name == null || name.trim().isEmpty()) ? "octopus" : name.trim();
         StringBuilder sb = new StringBuilder();
