@@ -175,6 +175,13 @@ class Mock(BaseHTTPRequestHandler):
             return self.reply(429, json.dumps({"error": {"message": "You exceeded your current quota, please check your plan and billing details.", "type": "insufficient_quota", "code": "insufficient_quota"}}))
         if self.path.startswith("/minute/"):
             return self.reply(429, json.dumps([{"error": {"code": 429, "message": "You exceeded your current quota.", "status": "RESOURCE_EXHAUSTED", "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]}, {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "90s"}]}}]))
+        if self.path.startswith("/hang/"):   # trả header 200 rồi im lặng (giống API treo)
+            self.send_response(200); self.cors(); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            try:
+                self.wfile.flush(); time.sleep(12)
+            except Exception:
+                pass
+            return
         if self.path.startswith("/badkey/"):
             return self.reply(401, json.dumps({"error": {"message": "API key not valid. Please pass a valid API key.", "code": 401}}))
         if self.path.startswith("/down/"):
@@ -509,6 +516,42 @@ with sync_playwright() as p:
     check(grp["r2"][:2] == ["A", "B"], "xoay vòng gặp API hỏng → chuyển sang API kế")
     check("Mọi API trong nhóm" in grp["allErr"] or "không còn API nào bật" in grp["allErr"], "mọi API đều hỏng → báo lỗi rõ ràng: " + grp["allErr"][:80])
     check(grp["cfgGroup"] == "gF" and grp["cfgModel"] == "m-srvA" and grp["active"] == "gpA", "nhóm đang dùng: cấu hình theo API đầu tiên còn bật")
+
+    print("== API treo: chuyển ngay sang API kế, nút Dừng vẫn dừng ngay")
+    nh0 = sum(1 for (pp, b, h) in REQS if "/hang/" in pp)
+    stall = pg.evaluate("""async () => {
+      SETTINGS = settings; const M='http://127.0.0.1:%d', keep = settings.activeProfile;
+      upsertProfile({id:'gpH', name:'Treo', provider:'custom', model:'m-hang', baseUrl:M+'/hang/v1', key:'k'});
+      settings.activeProfile = keep;
+      const g = upsertGroup({id:'gS', name:'Treo', mode:'failover', members:['gpH','gpA']});
+      const msgs=[{role:'user',content:[{type:'text',text:'hi'}]}];
+      settings._stallMs = 2500; settings.activeProfile = 'gS';
+      const waits = []; const t0 = Date.now();
+      const r = await callModel(apiCfg(settings),'S',msgs,[],()=>{},{onWait: m => waits.push(m)});
+      const ms = Date.now() - t0;
+      // bấm Dừng khi API đang treo: phải dừng ngay, không chờ hết giờ
+      settings._stallMs = 60000; settings.activeProfile = 'gpH';
+      const ctl = {}; let stopErr = null; const t1 = Date.now();
+      const pr = streamOpenAI(apiCfg(settings),'S',msgs,[],()=>{},ctl).catch(e => { stopErr = e; });
+      setTimeout(() => { ctl.stopped = true; ctl.cancel(); }, 600);
+      await pr;
+      const stopMs = Date.now() - t1;
+      delete settings._stallMs; settings.activeProfile = keep;
+      const ev = (inspOf(chat).events||[]).filter(e => e.kind === 'api').map(e => e.detail || '').join(' | ');
+      return {by: r.servedBy, ms, cool: Object.keys(g.cool||{}), short: (g.cool.gpH||{}).short, msg: waits.find(m => m && m.startsWith('API 1')) || '',
+        stopAborted: !!(stopErr && stopErr.aborted), stopMs, logged: /không phản hồi trong/.test(ev)};
+    }""" % MOCK)
+    nh = sum(1 for (pp, b, h) in REQS if "/hang/" in pp) - nh0
+    check(stall["by"] == "A" and stall["ms"] < 12000, f"API treo → huỷ sau giới hạn chờ và chuyển sang API kế ({stall['ms']} ms)")
+    check(stall["cool"] == ["gpH"] and stall["short"] == "không phản hồi (treo)", "API treo được cho tạm nghỉ, lý do ngắn 'không phản hồi (treo)': " + str(stall["short"]))
+    check(nh == 2, f"API treo KHÔNG thử lại cùng API trong nhóm (1 lần ở nhóm + 1 lần ở bài thử Dừng): {nh}")
+    check("đang thử API 2" in stall["msg"], "khung chat báo đang chuyển sang API 2: " + stall["msg"][:80])
+    check(stall["stopAborted"] and stall["stopMs"] < 5000, f"bấm Dừng khi API treo vẫn dừng ngay ({stall['stopMs']} ms)")
+    check(stall["logged"], "trang Kiểm tra ghi lý do API treo")
+    th = pg.evaluate("""(() => { runs[chat.id] = {live: null, toolsRunning: new Set(), approval: null, callT0: Date.now() - 65000}; render();
+      const el = document.querySelector('#thread .thinking .tk-t'); const t = el ? el.textContent : ''; delete runs[chat.id]; render(); return t; })()""")
+    check(th == "1:05", "'Đang suy nghĩ' hiện thời gian đã chờ: " + repr(th))
+    pg.evaluate("deleteGroup('gS'); deleteProfile('gpH')")
     pg.evaluate("chat=newChat(); render(); updateComposer()")
     check(pg.locator("#model-name").inner_text().startswith("⇄"), "ô chọn mô hình hiện tên nhóm")
     check(pg.locator("#model-name .gcnt.part").inner_text() == "2/3", "khung chat hiện số API dùng được trên tổng (2/3, màu vàng khi có API tắt)")

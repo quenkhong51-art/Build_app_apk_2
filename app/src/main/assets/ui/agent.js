@@ -1425,12 +1425,24 @@ function htmlToText(html, base) {
 }
 
 /* ───────────── mô hình (stream) ───────────── */
-const STREAM_IDLE_MS = 150000;   // không nhận byte nào trong 150s → coi như máy chủ mô hình treo, huỷ để thử lại
-/** Theo dõi "im lặng" của stream: gọi onIdle nếu quá lâu không có dữ liệu. Trả hàm bump() để báo có dữ liệu + stop(). */
+const STREAM_IDLE_SEC = 90;   // mặc định: không nhận byte nào trong 90 giây → coi như API treo (đổi được trong Cài đặt)
+function streamIdleMs() { if ((SETTINGS || {})._stallMs) return +SETTINGS._stallMs; const v = +((SETTINGS || {}).stallSec); return Math.max(30, Math.min(v || STREAM_IDLE_SEC, 300)) * 1000; }
+/** Theo dõi "im lặng" của stream: gọi onIdle nếu quá lâu không có dữ liệu.
+ *  wait(p): chờ p nhưng KHÔNG chờ mãi — khi treo hoặc khi bấm Dừng mà lời gọi gốc không chịu kết thúc, sau vài giây tự trả về. */
 function idleGuard(onIdle) {
-  let last = Date.now(), hit = false;
-  const timer = setInterval(() => { if (!hit && Date.now() - last > STREAM_IDLE_MS) { hit = true; onIdle(); } }, 5000);
-  return { bump: () => { last = Date.now(); }, stop: () => clearInterval(timer), get hit() { return hit; } };
+  let last = Date.now(), hit = false, kicked = false, wake = null;
+  const limit = streamIdleMs();
+  const fire = () => { if (wake) { const w = wake; wake = null; setTimeout(() => w({ status: -2, text: '' }), 3000); } };
+  const timer = setInterval(() => { if (!hit && Date.now() - last > limit) { hit = true; try { onIdle(); } catch (e) {} fire(); } }, 2000);
+  return {
+    bump: () => { last = Date.now(); }, stop: () => clearInterval(timer), get hit() { return hit; }, limit,
+    kick: () => { kicked = true; fire(); },
+    wait: p => Promise.race([p, new Promise(res => { wake = res; if (kicked || hit) fire(); })]),
+  };
+}
+/** Lỗi "API không phản hồi" (treo) — lỗi tạm, đánh dấu stall để nhóm API chuyển ngay sang API kế. */
+function stallError(guard) {
+  return Object.assign(apiError(0, `API không phản hồi trong ${Math.round(guard.limit / 1000)} giây (treo).`), { stall: true });
 }
 /** Phát hiện model (thường là model nhỏ/yếu) bị kẹt LẶP VÔ HẠN: đuôi văn bản là một đoạn ngắn lặp lại nhiều lần liên tiếp. */
 function isRepeating(s) {
@@ -1519,6 +1531,7 @@ function apiShortWhy(e) {
   if (s === 429) return /quota/i.test(String((e && e.raw) || '') + m) ? 'vượt hạn mức theo phút' : 'vượt giới hạn theo phút';
   if (s === 503 || /overloaded|high demand|quá tải/i.test(m)) return 'máy chủ quá tải';
   if (s >= 500) return 'lỗi máy chủ';
+  if (e && e.stall) return 'không phản hồi (treo)';
   if (!s || /network|timeout|timed out|fetch/i.test(m)) return 'lỗi mạng';
   return 'lỗi ' + s;
 }
@@ -1623,7 +1636,7 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
         const qid = e && e.status === 429 ? quotaIdOf(e) : '';
         const whyLog = e && e.status === 429 ? why + ' · ' + (qid || 'không có quotaId') : why;   // ghi quotaId gốc để kiểm tra trên máy
         g.fails[p.id] = att;
-        if (att < GROUP_MAX_FAILS) {
+        if (att < GROUP_MAX_FAILS && !(e && e.stall)) {   // treo → không thử lại cùng API (mỗi lần treo mất cả phút), chuyển luôn
           hook('api', `↻ ${name} lỗi — thử lại 1 lần (nhóm «${g.name}»)`, why);
           await new Promise(res => setTimeout(res, 800));
           if (ctl && ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
@@ -1642,6 +1655,9 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
           hook('api', `⏸ ${name} tạm nghỉ ${Math.round(coolMs / 1000)} giây vì lỗi tạm — chuyển sang API kế (nhóm «${g.name}»)`, whyLog);
         }
         if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
+        const nx = ms[i + 1];
+        if (nx) try { ctl && ctl.onWait && ctl.onWait(`API ${i + 1} «${name}» ${e && e.stall ? 'không phản hồi' : apiShortWhy(e)} — đang thử API ${i + 2} «${(nx.name || '').trim() || nx.model || ''}»…`); } catch (x) {}
+        break;
       }
     }
   }
@@ -1745,13 +1761,13 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
       }
       onUpdate(blocks);
     }));
-  ctl.cancel = p.cancel;
-  let res; try { res = await p; } finally { guard.stop(); }
+  ctl.cancel = () => { try { p.cancel(); } catch (e) {} guard.kick(); };
+  let res; try { res = await guard.wait(p); } finally { guard.stop(); }
   if (loop.hit && !ctl.stopped) {   // model lặp text vô hạn → CẮT luồng này cho đỡ tốn, nhưng KHÔNG dừng nhiệm vụ: giữ phần đã có, vòng sau tự nhắc đổi hướng
     for (const b of blocks) if (b && b.type === 'tool_use' && b._json !== undefined) { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch (x) { b.input = {}; } delete b._json; }
     return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text)), stop, usage, _looped: true };
   }
-  if (guard.hit && !ctl.stopped) throw apiError(0, 'Máy chủ mô hình ngưng phản hồi (treo) — thử lại.');
+  if (guard.hit && !ctl.stopped) throw stallError(guard);
   if (res.status === -1 || ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true, partial: blocks.filter(b => b && b.type === 'text' && b.text) });
   if (res.status !== 200) throw apiError(res.status, res.text);
   if (apiErr) throw apiError({ overloaded_error: 529, rate_limit_error: 429, api_error: 500 }[apiErr.type] || 400, JSON.stringify({ error: apiErr }));
@@ -1911,12 +1927,12 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
     if (ch.finish_reason) stop = ch.finish_reason;
     onUpdate(view());
   }));
-  ctl.cancel = p.cancel;
-  let res; try { res = await p; } finally { guard.stop(); }
+  ctl.cancel = () => { try { p.cancel(); } catch (e) {} guard.kick(); };
+  let res; try { res = await guard.wait(p); } finally { guard.stop(); }
   if (loop.hit && !ctl.stopped) {   // model lặp text vô hạn → CẮT luồng này cho đỡ tốn, nhưng KHÔNG dừng nhiệm vụ (bản cũ dùng biến 'blocks' không tồn tại ở nhánh OpenAI → lỗi)
     return { blocks: [text, ...finalCalls()].filter(b => b.type !== 'text' || b.text), stop, usage, _looped: true };
   }
-  if (guard.hit && !ctl.stopped) throw apiError(0, 'Máy chủ mô hình ngưng phản hồi (treo) — thử lại.');
+  if (guard.hit && !ctl.stopped) throw stallError(guard);
   if (res.status === -1 || ctl.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true, partial: text.text ? [text] : [] });
   if (res.status !== 200) throw apiError(res.status, res.text);
   if (apiErr) throw apiError(apiErr.code >= 400 ? apiErr.code : 400, JSON.stringify({ error: apiErr }));
@@ -3084,6 +3100,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       if (step > 0) this.buildRecall();   // nhớ lại cả TRONG lượt: sau mỗi lần nén và theo việc agent đang làm
       const fn = callModel;
       let res, overflowTries = 0, transientTries = 0, offlineWaits = 0;
+      if (this.h.onCallStart) try { this.h.onCallStart(Date.now()); } catch (x) {}
       for (;;) {
         // ngân sách ký tự ≈ (ngữ cảnh − phần trả lời − system/tools) × ~2.6 ký tự/token × hệ số học được
         const sys = systemPrompt(chat, this.settings);
@@ -3161,10 +3178,10 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
             if (this.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
             continue;
           }
-          if (transientError(e) && transientTries < 6) {   // 429 / 5xx / mất mạng → chờ rồi thử lại (bản 232: 6 lần, chờ tối đa 60s, có độ lệch ngẫu nhiên)
+          if (transientError(e) && transientTries < ((e.stall || cfg.group) ? 2 : 6)) {   // 429 / 5xx / mất mạng → chờ rồi thử lại (bản 232: 6 lần, chờ tối đa 60s, có độ lệch ngẫu nhiên)
             transientTries++;
             const wait = Math.round(Math.min(60, 2 ** transientTries) * (0.85 + Math.random() * 0.3) * 1000);
-            if (this.h.onRetry) this.h.onRetry(`${e.status === 429 ? 'Bị giới hạn tốc độ' : e.status ? 'Máy chủ lỗi ' + e.status : 'Mất kết nối'} — thử lại sau ${Math.round(wait / 1000)}s (${transientTries}/6)…`);
+            if (this.h.onRetry) this.h.onRetry(`${e.stall ? 'API không phản hồi' : e.status === 429 ? 'Bị giới hạn tốc độ' : e.status ? 'Máy chủ lỗi ' + e.status : 'Mất kết nối'} — thử lại sau ${Math.round(wait / 1000)}s (${transientTries}/${(e.stall || cfg.group) ? 2 : 6})…`);
             await new Promise(r => setTimeout(r, wait));
             if (this.stopped) throw Object.assign(new Error('Đã dừng'), { aborted: true });
             continue;

@@ -598,3 +598,5 @@ mark.find-hit.cur{background:#FF7A1A !important;color:#fff !important;-webkit-te
 .autotext{font:13px/1.5 var(--sans);color:var(--text2);white-space:pre-wrap;overflow-wrap:anywhere}
 .warnc{color:#b7791f}
 .tr .alab{font-size:12.5px;color:var(--muted)}
+
+.thinking .tk-t{font-variant-numeric:tabular-nums;font-size:12.5px;color:var(--muted);opacity:.85}

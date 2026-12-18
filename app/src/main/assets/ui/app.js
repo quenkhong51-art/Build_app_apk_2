@@ -643,7 +643,7 @@ function liveHTML(r) {
   if (r.live && r.live.length) out.push(turnHTML(r.live, false, true));
   if (r.ask) out.push(askHTML(r.ask));
   else if (r.approval) out.push(approvalHTML(r.approval));
-  else if (!r.toolsRunning.size && !(r.live && r.live.some(b => b.type === 'text' && b.text))) out.push(`<div class="thinking">${IC.spark}<span>${r.retryMsg ? esc(r.retryMsg) : r.live ? 'Đang viết…' : 'Đang suy nghĩ…'}</span></div>`);
+  else if (!r.toolsRunning.size && !(r.live && r.live.some(b => b.type === 'text' && b.text))) out.push(`<div class="thinking">${IC.spark}<span>${r.retryMsg ? esc(r.retryMsg) : r.live ? 'Đang viết…' : 'Đang suy nghĩ…'}</span>${r.callT0 ? `<span class="tk-t" data-t0="${r.callT0}">${bgClock(Date.now() - r.callT0)}</span>` : ''}</div>`);
   return out.join('');
 }
 // Khi stream: CHỈ cập nhật khối #live, giữ nguyên DOM các tin đã xong → cuộn mượt + nhấn-giữ không bị nuốt.
@@ -772,6 +772,7 @@ async function runAgent(c) {
   st.run = new AgentRun(c, settings, {
     onStream: b => { st.live = b ? b.map(x => Object.assign({}, x)) : null; if (chat === c) patchLiveSoon(); renderDrawer(); },   // stream: chỉ vá khối #live, không dựng lại cả thread
     onRetry: msg => { st.retryMsg = msg; refresh(); },
+    onCallStart: t => { st.callT0 = t; },
     onPrompt: (sys, ctx, cfg) => pushPrompt(c, sys, ctx, cfg),
     onDebug: (kind, text, detail, body) => pushEvent(c, kind, text, detail, body),
     notify: (a, b) => { if (b === undefined) toast(a); else { try { Host.call('notify', a, b); } catch (e) {} } },   // 1 tham số = toast trong app; 2 tham số = thông báo hệ thống
@@ -2086,6 +2087,7 @@ function renderSettings() {
     <div class="row"><div class="rl">Cho agent sửa mã nguồn app (nâng cao)<small>Khi BẬT, agent có công cụ tự đọc/sửa/thêm/xoá mã nguồn của chính app (app.js, agent.js, native.js, css, html) rồi nạp lại để áp dụng — thêm tính năng, sửa prompt, mô tả tool, thêm nút… theo lời bạn. Rủi ro: sửa sai có thể hỏng giao diện (app tự khôi phục bản gốc nếu không khởi động được; hoặc dùng "Khôi phục mã nguồn gốc")</small></div><div class="sw ${settings.selfEdit ? 'on' : ''}" id="s-selfedit"></div></div>
     <div class="row" id="row-srcreset" style="${settings.selfEdit ? '' : 'display:none'}"><div class="rl">Khôi phục mã nguồn gốc<small>Bỏ mọi chỉnh sửa, về bản đi kèm APK</small></div><button class="btn" id="s-srcreset" style="color:var(--err)">Khôi phục</button></div>
     <div class="row"><div class="rl">max_tokens</div><input type="number" id="s-maxtok" value="${settings.maxTokens}"></div>
+    <div class="row"><div class="rl">Chờ API phản hồi tối đa (giây)<small>Quá thời gian này mà API không gửi gì thì coi là treo: huỷ và thử lại, trong nhóm API thì chuyển ngay sang API kế (30–300, mặc định 90)</small></div><input type="number" id="s-stall" min="30" max="300" value="${+settings.stallSec || 90}"></div>
     <div class="row"><div class="rl">Không giới hạn thời gian<small>Lệnh chạy bao lâu cũng được — chỉ dừng khi bạn bấm ■ (vẫn có trần 24 giờ để không kẹt mãi)</small></div><div class="sw ${settings.noTimeLimit ? 'on' : ''}" id="s-notime"></div></div>
     <div class="row" id="row-cmdto" style="${settings.noTimeLimit ? 'display:none' : ''}"><div class="rl">Thời gian chờ lệnh (giây)<small>Mặc định cho bash/android khi agent không tự đặt; quá hạn sẽ tự huỷ để tránh treo (5–3600)</small></div><input type="number" id="s-cmdto" min="5" max="3600" value="${settings.cmdTimeout || 120}"></div>
     <div class="row"><div class="rl">Luôn hỏi lại trước khi dừng<small>Khi tưởng đã xong, agent tự kiểm tra lại "nhiệm vụ thực sự hoàn thành chưa" — chưa thì làm tiếp. Tắt để dừng ngay khi model nghĩ là xong</small></div><div class="sw ${settings.verifyAlways !== false ? 'on' : ''}" id="s-verify"></div></div>
@@ -2108,6 +2110,7 @@ function renderSettings() {
     settings.maxSteps = +$('#s-steps').value || 60; settings.maxTokens = +$('#s-maxtok').value || 8192;
     if ($('#s-substeps')) settings.subAgentSteps = Math.max(1, Math.min(+$('#s-substeps').value || 50, 200));
     if ($('#s-cmdto')) settings.cmdTimeout = Math.max(5, Math.min(+$('#s-cmdto').value || 120, 3600));
+    if ($('#s-stall')) settings.stallSec = Math.max(30, Math.min(+$('#s-stall').value || 90, 300));
     if ($('#s-vrounds')) settings.verifyRounds = Math.max(1, Math.min(+$('#s-vrounds').value || 1, 5));
     if ($('#s-promptlimit')) settings.promptLimit = Math.max(0, Math.min(+$('#s-promptlimit').value || 0, 2000000));
     if ($('#s-cchunk')) settings.compactChunk = Math.max(2, Math.min(+$('#s-cchunk').value || 10, 100));
@@ -2316,7 +2319,7 @@ function renderSettings() {
   $('#s-voice').onclick = e => { e.currentTarget.classList.toggle('on'); settings.voice = e.currentTarget.classList.contains('on'); saveSettings(); };
   $$('#s-theme button').forEach(b => b.onclick = () => { settings.theme = b.dataset.v; saveSettings(); applyTheme(); renderSettings(); });
   { const sl = $('#s-lang'); if (sl) sl.onchange = () => { settings.uiLang = sl.value || 'auto'; saveSettings(); try { if (window.I18N) I18N.apply(settings.uiLang); } catch (e) {} renderSettings(); toast('Đã đổi ngôn ngữ giao diện'); }; }
-  ['#s-name', '#s-instr', '#s-steps', '#s-substeps', '#s-maxtok', '#s-cmdto', '#s-vrounds', '#s-promptlimit', '#s-cchunk', '#s-ckeep', '#s-sumto', '#s-cpct'].forEach(s => { const el = $(s); if (el) el.addEventListener('change', persistForm); });
+  ['#s-name', '#s-instr', '#s-steps', '#s-substeps', '#s-maxtok', '#s-stall', '#s-cmdto', '#s-vrounds', '#s-promptlimit', '#s-cchunk', '#s-ckeep', '#s-sumto', '#s-cpct'].forEach(s => { const el = $(s); if (el) el.addEventListener('change', persistForm); });
   $('#s-wipe').onclick = async () => { if (!await uiConfirm('Xoá toàn bộ đoạn chat?', {ok:'Xoá hết', danger:true})) return; for (const x of index) Host.del(`chats/${x.id}.json`); index = []; Host.write('chats.json', '[]'); chat = newChat(); toast('Đã xoá'); };
   setupSecToggle();
 }
@@ -2505,6 +2508,7 @@ setInterval(() => {
   if (!BG.running()) return;
   const now = Date.now();
   $$('#bgbar .bgt[data-st], #thread .bgst.run .bgt[data-st]').forEach(e => { e.textContent = bgClock(now - +e.dataset.st); });
+  $$('#thread .thinking .tk-t[data-t0]').forEach(e => { e.textContent = bgClock(now - +e.dataset.t0); });
 }, 1000);
 function bgListHTML() {
   if (!chat) return '';

@@ -900,3 +900,6 @@
 899|⛔ {} DESACTIVADA en el grupo «{}» por cuota agotada — pasando a la siguiente API
 900|Cada llamada usa la siguiente API por turnos. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa y luego vuelve; la cuota diaria agotada, una clave o un modelo incorrectos la desactivan.
 901|Siempre usa la API 1. Una API que falla se reintenta 1 vez: un error temporal (sobrecarga, límite por minuto) la pausa y luego vuelve; la cuota diaria agotada, una clave o un modelo incorrectos la desactivan. Mientras tanto se usa la siguiente API.
+902|sin respuesta (bloqueada)
+903|Espera máxima de respuesta de la API (segundos)
+904|Si la API no envía nada durante este tiempo, se considera bloqueada: se cancela y se reintenta, y en un grupo de API pasa directamente a la siguiente (30–300, predeterminado 90)

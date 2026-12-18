@@ -900,5 +900,8 @@
 "Tắt vì hết hạn mức ngày",
 "⛔ Đã TẮT {} trong nhóm «{}» vì hết hạn mức ngày — chuyển sang API kế",
 "Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn.",
-"Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế."
+"Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế.",
+"không phản hồi (treo)",
+"Chờ API phản hồi tối đa (giây)",
+"Quá thời gian này mà API không gửi gì thì coi là treo: huỷ và thử lại, trong nhóm API thì chuyển ngay sang API kế (30–300, mặc định 90)"
 ]

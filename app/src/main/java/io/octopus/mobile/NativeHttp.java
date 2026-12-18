@@ -41,7 +41,7 @@ class NativeHttp {
                 c = (HttpURLConnection) new URL(url).openConnection();
                 live.put(id, c);
                 c.setConnectTimeout(20000);
-                c.setReadTimeout(stream ? 300000 : 60000);
+                c.setReadTimeout(stream ? 320000 : 60000);   // dự phòng: JS tự huỷ khi treo (mặc định 90s, tối đa 300s)
                 c.setRequestMethod(method);
                 c.setInstanceFollowRedirects(true);
                 c.setUseCaches(false);
