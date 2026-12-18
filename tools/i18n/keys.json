@@ -914,5 +914,6 @@
 "Mặc định 180 giây (3 phút), từ 30 đến 3600",
 "Thời gian chờ API phản hồi",
 "API im lặng quá thời gian này thì coi là treo: huỷ và chuyển ngay sang API kế. Mặc định 180 giây (3 phút). Tắt thì chờ đến khi API trả lời hoặc bạn bấm ■. API dùng riêng lẻ (không trong nhóm) không có thời gian chờ.",
-"Công cụ không có"
+"Công cụ không có",
+"Xem thêm"
 ]

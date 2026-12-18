@@ -59,6 +59,9 @@ jobs:
           path: |
             out/*.apk
             shots/*.png
+      - name: Gói ảnh chụp giao diện Cài đặt
+        continue-on-error: true
+        run: cd shots && zip -q ../out/ui-screens-${{ github.run_number }}.zip set_*.png
       - name: Release (tải APK trực tiếp trên điện thoại)
         uses: softprops/action-gh-release@v2
         with:
@@ -69,7 +72,9 @@ jobs:
           body: |
             Tải file **.apk** bên dưới về điện thoại rồi mở để cài.
             Lần đầu mở app: bấm **Cài Linux** (tải Alpine Linux ~10 MB) — không cần Termux.
-          files: out/*.apk
+          files: |
+            out/*.apk
+            out/*.zip
 
   emulator:
     needs: apk

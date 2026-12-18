@@ -1231,6 +1231,32 @@ with sync_playwright() as p:
     check(pg.evaluate("settings.compactMode") == "claude" and pg.evaluate("settings.compactPct") == 80, "lưu được kiểu nén mới + % ngưỡng nén")
     pg.evaluate("$('#set-back').click(); settings.compactPct=100; settings.compactMode='claude'; saveSettings()")
 
+    print("== Giao diện Cài đặt mới (thẻ nhóm, ô chọn xuống dòng, mô tả gọn)")
+    pg.evaluate("closeAll(); window.__secCol = {}; settings.secCol = {}; window.__secInit = false; saveSettings(); openSettings('compact')"); pg.wait_for_timeout(400)
+    ui = pg.evaluate("""(() => { const r = id => document.querySelector(id).closest('.row');
+      const row = r('#s-cmode'), sel = document.querySelector('#s-cmode');
+      const cl = document.querySelector('#set-body small.clamp'); const mb = cl && cl.nextElementSibling;
+      const h0 = cl ? cl.getBoundingClientRect().height : 0; if (mb) mb.click(); const h1 = cl ? cl.getBoundingClientRect().height : 0;
+      const t1 = mb ? mb.textContent : ''; if (mb) mb.click();
+      return { stk: row.classList.contains('stk'), selFull: sel.getBoundingClientRect().width > row.getBoundingClientRect().width * 0.8,
+        selBelow: sel.getBoundingClientRect().top >= row.querySelector('.rl').getBoundingClientRect().bottom - 1,
+        clamp: !!cl, more: !!(mb && mb.classList.contains('rmore')), grows: h1 > h0 + 4, t1: t1, back: mb ? mb.textContent : '',
+        ic: document.querySelector('#sec-compact').dataset.ic || '', num: document.querySelector('#s-ckeep').getBoundingClientRect().width < 130 }; })()""")
+    check(ui["stk"] and ui["selFull"] and ui["selBelow"], f"ô chọn 'Kiểu nén' nằm dòng riêng dưới tên mục, rộng hết thẻ: {ui}")
+    check(ui["clamp"] and ui["more"] and ui["grows"] and ui["t1"] == "Thu gọn" and ui["back"] == "Xem thêm", f"mô tả dài gọn 2 dòng, chạm 'Xem thêm' để mở, 'Thu gọn' để đóng: {ui}")
+    check(ui["ic"] != "" and ui["num"], f"tiêu đề nhóm có biểu tượng, ô số gọn bên phải: {ui}")
+    pg.evaluate("closeAll(); window.__secCol = {}; window.__secInit = false; openSettings()"); pg.wait_for_timeout(400)
+    pg.evaluate("document.querySelector('#set-body').scrollTop = document.querySelector('#sec-perm').offsetTop - 60"); pg.wait_for_timeout(100)
+    pg.screenshot(path=f"{SHOTS}/set_1_list.png")
+    for sid, name in [("compact", "set_2_compact"), ("adv", "set_3_adv"), ("me", "set_4_me")]:
+        pg.evaluate(f"closeAll(); window.__secCol = {{}}; window.__secInit = false; openSettings('{sid}')"); pg.wait_for_timeout(500)
+        pg.screenshot(path=f"{SHOTS}/{name}.png")
+        pg.evaluate("document.querySelector('#set-body').scrollTop += 600"); pg.wait_for_timeout(100)
+        pg.screenshot(path=f"{SHOTS}/{name}_b.png")
+    pg.evaluate("settings.theme='dark'; saveSettings(); applyTheme && applyTheme(); closeAll(); window.__secCol = {}; window.__secInit = false; openSettings('compact')"); pg.wait_for_timeout(500)
+    pg.screenshot(path=f"{SHOTS}/set_5_dark.png")
+    pg.evaluate("settings.theme='auto'; saveSettings(); applyTheme && applyTheme(); closeAll(); settings.secCol = {}; saveSettings()")
+
     print("== Nút ⚡ tự chạy mọi lệnh (cạnh icon web)")
     pg.evaluate("settings.permission='ask'; saveSettings(); syncAutoBtn(); closeAll()")
     check(pg.locator("#btn-auto").count() == 1 and not pg.locator("#btn-auto.on").count(), "có nút ⚡ cạnh icon web, mặc định tắt")

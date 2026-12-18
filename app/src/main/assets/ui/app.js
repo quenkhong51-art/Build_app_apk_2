@@ -2009,6 +2009,22 @@ function syncSettingDeps() {
   show('row-stuckevery', as);
   show('row-stuckmodel', as);
 }
+const SEC_IC = { 'sec-groups': '⇄', 'sec-models': '✦', 'sec-linux': '⌨', 'sec-root': '#', 'sec-perm': '🔒', 'sec-me': '☺', 'sec-ui': '◐', 'sec-tools': '🧩', 'sec-skills': '📘', 'sec-patches': '🛠', 'sec-audit': '📋', 'sec-compact': '🗜', 'sec-sched': '⏰', 'sec-phone': '📱', 'sec-adv': '⚙' };
+function polishSettings() {
+  // giao diện Cài đặt: biểu tượng nhóm, ô chọn xuống dòng riêng, mô tả gọn 2 dòng (chạm để xem đủ)
+  const body = document.getElementById('set-body'); if (!body) return;
+  body.querySelectorAll('.sec').forEach(sec => { if (sec.id && SEC_IC[sec.id]) sec.dataset.ic = SEC_IC[sec.id]; });
+  body.querySelectorAll('.row').forEach(row => {
+    if (row.classList.contains('col') || row.classList.contains('grp-row')) return;
+    if ([...row.children].some(c => c.tagName === 'SELECT' || (c.tagName === 'INPUT' && /^(text|password)$/.test(c.type)))) row.classList.add('stk');
+    const sm = row.querySelector(':scope > .rl > small');
+    if (!sm || sm.id || sm.querySelector('*') || (sm.textContent || '').trim().length < 95) return;
+    sm.classList.add('clamp');
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'rmore'; b.textContent = 'Xem thêm';
+    b.onclick = e => { e.stopPropagation(); const o = sm.classList.toggle('open'); b.textContent = o ? 'Thu gọn' : 'Xem thêm'; };
+    sm.after(b);
+  });
+}
 function renderSettings() {
   const lx = Host.linux();
   $('#set-body').innerHTML = `
@@ -2049,18 +2065,18 @@ function renderSettings() {
     <div class="row"><div class="rl">Chạy lệnh root không cần hỏi<small>Nguy hiểm — agent có thể sửa hệ thống mà không xác nhận</small></div><div class="sw ${settings.rootAuto ? 'on' : ''}" id="s-rootauto"></div></div>
   </div>`; })()}
 
-  <div class="sec">Quyền</div>
+  <div class="sec" id="sec-perm">Quyền</div>
   <div class="grp">
     <div class="row"><div class="rl">Hỏi trước khi chạy lệnh / sửa file<small>Tắt = agent tự chạy mọi lệnh (giống “auto-accept”)</small></div><div class="sw ${settings.permission !== 'auto' ? 'on' : ''}" id="s-perm"></div></div>
   </div>
 
-  <div class="sec">Cá nhân hoá</div>
+  <div class="sec" id="sec-me">Cá nhân hoá</div>
   <div class="grp">
     <div class="row col"><div class="rl">Tên của bạn</div><input type="text" id="s-name" value="${esc(settings.name)}" placeholder="để Octopus chào bạn"></div>
     <div class="row col"><div class="rl">Hướng dẫn tuỳ chỉnh<small>Octopus luôn làm theo trong mọi đoạn chat</small></div><textarea id="s-instr" rows="4">${esc(settings.instructions)}</textarea></div>
   </div>
 
-  <div class="sec">Giao diện &amp; giọng nói</div>
+  <div class="sec" id="sec-ui">Giao diện &amp; giọng nói</div>
   <div class="grp">
     <div class="row"><div class="rl">Chủ đề</div><div class="seg" id="s-theme">${[['auto', 'Tự động'], ['light', 'Sáng'], ['dark', 'Tối']].map(([k, l]) => `<button data-v="${k}" class="${settings.theme === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row"><div class="rl">Giữ màn hình luôn sáng<small>Màn hình không tự tắt khi đang mở Octopus</small></div><div class="sw ${settings.keepScreen !== false ? 'on' : ''}" id="s-screen"></div></div>
@@ -2086,7 +2102,7 @@ function renderSettings() {
     ${settings.patches.map(p => `<div class="row"><span class="pav pv-custom">🛠</span><div class="rl"><b>${esc(p.name)}</b><small>JavaScript tự chạy khi mở app</small></div><button class="ib sm" data-ptdel="${esc(p.name)}" aria-label="Xoá">🗑</button></div>`).join('')}
   </div>` : ''}
 
-  <div class="sec">Nhật ký kiểm toán</div>
+  <div class="sec" id="sec-audit">Nhật ký kiểm toán</div>
   <div class="grp">
     <div class="row" id="s-audit-open"><div class="rl">Xem nhật ký<small>Ghi lại mọi lệnh/hành động của agent để xem lại</small></div><span class="chev">›</span></div>
     <div class="row"><div class="rl">Tạm dừng ghi nhật ký<small>Không ghi hành động mới (vẫn giữ nhật ký cũ)</small></div><div class="sw ${settings.auditOff ? 'on' : ''}" id="s-auditoff"></div></div>
@@ -2367,6 +2383,7 @@ function renderSettings() {
 // Gập/mở từng mục Cài đặt cho đỡ rối. Mặc định chỉ mở "Mô hình AI"; nhớ trạng thái.
 function setupSecToggle() {
   window.__secCol = window.__secCol || {};
+  polishSettings();
   const secs = $$('#set-body .sec');
   if (!window.__secInit) { window.__secInit = true; secs.forEach(s => { const k = s.id || s.textContent; if (!(k in window.__secCol)) window.__secCol[k] = (s.id !== 'sec-models' && s.id !== 'sec-lang' && s.id !== 'sec-groups'); }); }
   secs.forEach(sec => {
