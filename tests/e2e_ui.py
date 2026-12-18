@@ -2275,14 +2275,14 @@ with sync_playwright() as p:
     pg.evaluate("closeAll()")
 
     print("== Công thức toán trong tin của Octopus")
-    mt = pg.evaluate("""(() => { closeAll(); const c = newChat();
+    mt = pg.evaluate(r"""(() => { closeAll(); const c = newChat();
       const txt = 'Tổng $\\vec{v}_1 + \\vec{v}_2$ theo quy tắc hình bình hành.\n- **Vector $\\vec{v}_1$ (Xanh):** hướng lên\n\n$$\\hat{H}|\\psi(t)\\rangle = i\\hbar\\frac{\\partial}{\\partial t}|\\psi(t)\\rangle$$\n\nGiá $5 và $10, hoặc $5-$10.\nMã `echo $HOME $PATH` với $\\hbar$ và $i^2 = -1$\n```bash\necho $a $b\n```';
       c.messages.push({role:'user', content:[{type:'text', text:'hỏi'}]}, {role:'assistant', content:[{type:'text', text: txt}]});
       chat = c; render();
       const a = [...document.querySelectorAll('#scroll .a')].pop() || document.getElementById('scroll');
       const T = a.textContent;
       return { katex: !!window.katex, inl: a.querySelectorAll('.mathi .katex').length, disp: a.querySelectorAll('.mathd .katex-display, .mathd .katex').length > 0,
-        boldMath: !!a.querySelector('li b .mathi'), raw: /\\\\vec|\\\\frac|\\\\hbar/.test(T),
+        boldMath: !!a.querySelector('li b .mathi'), raw: /\\vec|\\frac|\\hbar/.test(T),
         money: T.includes('Giá $5 và $10, hoặc $5-$10.'), code: [...a.querySelectorAll('code')].some(x => x.textContent === 'echo $HOME $PATH'),
         block: [...a.querySelectorAll('pre code')].some(x => x.textContent.includes('echo $a $b')),
         font: getComputedStyle(a.querySelector('.mathi .mathnormal') || a).fontFamily }; })()""")
