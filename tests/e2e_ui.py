@@ -2260,13 +2260,16 @@ with sync_playwright() as p:
         edges:[{from:'a', to:'b', label:'mô tả $\\psi$'}, {from:'a', to:'d'}]};
       const res = T('chart').run(c, input);
       c.messages.push({role:'assistant', content:[{type:'tool_use', id:'ch9', name:'chart', input}]}); c.messages.push({role:'user', content:[{type:'tool_result', tool_use_id:'ch9', content: res.text}]});
-      c.views = c.views || {}; c.views.ch9 = res.view; render();
-      const box = [...document.querySelectorAll('#scroll .chartbox')].pop();
+      c.views = c.views || {}; c.views.ch9 = {isError: !!res.isError, text: res.text, view: res.view}; saveChat(c); render();
+      const box = [...document.querySelectorAll('#scroll .chartbox')].find(b => b.textContent.includes('Quantum'));
+      if (!box) return { missing: true, n: document.querySelectorAll('#scroll .chartbox').length, view: JSON.stringify(res.view).slice(0, 200), text: res.text };
       const nodes = [...box.querySelectorAll('.ch-node')].map(g => [...g.querySelectorAll('text')].map(t => t.textContent));
       const rects = [...box.querySelectorAll('.ch-node rect')], texts = [...box.querySelectorAll('.ch-node text')];
       const fit = rects.every((r, k) => { const g = r.parentNode, rb = r.getBBox(); return [...g.querySelectorAll('text')].every(t => { const b = t.getBBox(); return b.y >= rb.y - 0.5 && b.y + b.height <= rb.y + rb.height + 0.5; }); });
       return { nodes, title: box.querySelector('.ch-title').textContent, elab: [...box.querySelectorAll('.ch-elab')].map(t => t.textContent), fit,
         raw: box.textContent.includes('\\n') || box.textContent.includes('\\hbar') }; }""")
+    check(not fx.get("missing"), f"sơ đồ có công thức hiện trong khung chat: {fx}")
+    if fx.get("missing"): fx = {"nodes": [[], [""], []], "title": "", "elab": [""], "fit": False, "raw": True}
     check(fx["nodes"][0] == ["Toán tử Lượng tử", "(Quantum Operators)"] and not fx["raw"], f"sơ đồ: chữ \\n model gửi thành xuống dòng: {fx['nodes']}")
     check(fx["nodes"][1][-1] == "iħ∂/∂t|ψ⟩ = Ĥ|ψ⟩" and fx["title"] == "Cơ học ħ" and fx["elab"][0] == "mô tả ψ", f"sơ đồ: công thức $…$ hiện thành ký hiệu: {fx}")
     check(fx["nodes"][2] == ["Giá $5 và $10"] and fx["fit"], f"sơ đồ: giữ dấu $ tiền tệ, chữ nằm gọn trong khối: {fx}")
