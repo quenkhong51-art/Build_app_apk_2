@@ -398,7 +398,7 @@ function knownTool(n) {
   if (!knownTool._s || now - knownTool._t > 2000) { try { knownTool._s = new Set(allTools(settings).map(t => t.name)); } catch (e) { knownTool._s = new Set(Object.keys(TOOL)); } knownTool._t = now; }
   return knownTool._s.has(n);
 }
-function toolRow(b, st, mi) {
+function toolRow(b, st, mi, rep) {
   const h = toolHead(b.name, b.input), v = chat.views[b.id];
   const unk = !st.running && !st.partial && !st.waiting && (!v || v.isError) && !knownTool(b.name);   // model gọi tên công cụ không có (vd ghép nhầm "plan_stepbash") → hiện đỏ
   let status = '';
@@ -407,11 +407,12 @@ function toolRow(b, st, mi) {
   else if (v && v.denied) status = '<span class="errc">✕</span>';
   else if (v) status = v.isError ? '<span class="errc">!</span>' : '<span class="okc">✓</span>';
   else if (st.partial) status = '<div class="spin"></div>';
+  const isErr = unk || !!(v && !st.running && (v.isError || v.denied));
   const isOpen = open.has(b.id);
   const reason = b.input && typeof b.input.reason === 'string' ? b.input.reason.trim() : '';
   const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
   const bgc = b.name === 'bg_run' && v && !v.isError ? bgChipHTML(bgJobOf(v.text)) : '';
-  return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}${unk ? ' tr-unk' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${unk ? '⚠️' : h.icon}</span><span class="tl"><b>${esc(h.verb)}</b> ${unk ? '<small class="tunk">không có công cụ này</small>' : `<code>${esc(String(h.lab).slice(0, 120))}</code>`}</span>${bgc}<span class="ts">${unk ? '<span class="errc">✕</span>' : status}</span>${IC.chev}</button>
+  return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}${unk ? ' tr-unk' : ''}${isErr ? ' tr-err' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${unk ? '<i class="tx-ic">!</i>' : h.icon}</span><span class="tl"><b>${unk ? 'Công cụ không có' : esc(h.verb)}</b> ${unk ? `<code>${esc(String(b.name || '').slice(0, 80))}</code>` : `<code>${esc(String(h.lab).slice(0, 120))}</code>`}</span>${rep > 1 ? `<span class="trep">×${rep}</span>` : ''}${bgc}<span class="ts">${unk ? '<span class="errc">!</span>' : status}</span>${IC.chev}</button>
     <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div>${v && v.view && v.view.kind === 'chart' ? `<div class="chartbox">${renderChart(v.view)}</div>` : ''}</span>`;
 }
 
@@ -566,13 +567,20 @@ function boxState(id, defOpen) {
   return boxOpen.has(id) ? ' open' : '';
 }
 function turnHTML(items, isLast, live) {
-  const r = R(); let html = '', group = [];
-  const flushG = () => { if (group.length) { html += `<div class="tg">${group.join('')}</div>`; group = []; } };
+  const r = R(); let html = '', group = [], lastFail = null;
+  const flushG = () => { if (group.length) { html += `<div class="tg">${group.join('')}</div>`; group = []; } lastFail = null; };
   for (const it of items) {
     const b = it.b || it, mi = it.mi;   // it: {b,mi} (từ lịch sử) hoặc block thô (lượt đang chạy)
     const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
     if (b.type === 'text' && b.text) { flushG(); html += `<div class="a"${miA}>${md(b.text)}</div>`; }
-    else if (b.type === 'tool_use') group.push(toolRow(b, { running: r && r.toolsRunning.has(b.id), waiting: r && r.approval && r.approval.id === b.id, partial: live }, mi));
+    else if (b.type === 'tool_use') {
+      const st = { running: r && r.toolsRunning.has(b.id), waiting: r && r.approval && r.approval.id === b.id, partial: live };
+      // hai lần gọi HỎNG giống hệt nhau liền nhau (cùng tên, cùng tham số) → gộp thành một dòng "×2"
+      const v = chat.views && chat.views[b.id], failed = !st.running && !st.waiting && !st.partial && (v ? v.isError : !knownTool(b.name));
+      const key = failed ? b.name + '\u0000' + JSON.stringify(b.input || {}) : null;
+      if (key && lastFail && lastFail.key === key && lastFail.gi === group.length - 1) { lastFail.n++; group[lastFail.gi] = toolRow(lastFail.b, lastFail.st, lastFail.mi, lastFail.n); }
+      else { group.push(toolRow(b, st, mi)); lastFail = key ? { key, gi: group.length - 1, n: 1, b, st, mi } : null; }
+    }
   }
   flushG();
   if (isLast && !live && !R()) {

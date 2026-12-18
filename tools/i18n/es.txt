@@ -914,3 +914,4 @@
 912|Predeterminado 180 segundos (3 minutos), de 30 a 3600
 913|Tiempo de espera de respuesta de la API
 914|Si una API calla más de este tiempo se considera bloqueada: se cancela y pasa directamente a la siguiente API. Predeterminado 180 segundos (3 minutos). Desactivado: espera hasta que la API responda o pulses ■. Una API usada sola (fuera de un grupo) no tiene límite de espera.
+915|Herramienta inexistente

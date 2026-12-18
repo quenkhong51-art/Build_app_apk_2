@@ -914,3 +914,4 @@
 912|Default 180 seconds (3 minutes), from 30 to 3600
 913|API response wait time
 914|If an API stays silent longer than this, it counts as stuck: the call is cancelled and moves straight to the next API. Default 180 seconds (3 minutes). Off: wait until the API answers or you press ■. A single API used on its own (not in a group) has no wait limit.
+915|Tool not found

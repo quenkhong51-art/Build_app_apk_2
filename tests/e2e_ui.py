@@ -638,12 +638,17 @@ with sync_playwright() as p:
 
     print("== Model gọi tên công cụ không có (ghép nhầm) → dòng đỏ; trang Kiểm tra gập/mở từng mục")
     pg.evaluate("setActive(window.__pA); settings.permission='auto'; settings.antiStuckMode='off'; chat=newChat(); render()")
-    ANTH[0:0] = [a_msg([a_tool(0, "uk1", "plan_stepbash", {"command": "echo hi"})], "tool_use"), a_msg([a_text(0, "Xong UK")], "end_turn")]
+    ANTH[0:0] = [a_msg([a_tool(0, "uk1", "plan_stepbash", {"command": "echo hi"}), a_tool(1, "uk2", "plan_stepbash", {"command": "echo hi"})], "tool_use"), a_msg([a_text(0, "Xong UK")], "end_turn")]
     n0 = len(REQS)
     pg.fill("#input", "thử công cụ lạ"); pg.click("#btn-send")
     pg.wait_for_function("document.querySelector('#thread').innerText.includes('Xong UK')", timeout=15000)
     wait_idle(pg)
-    check(pg.locator("#thread .tr.tr-unk").count() == 1 and "không có công cụ này" in pg.locator("#thread .tr.tr-unk").inner_text(), "dòng gọi công cụ không có thật hiện đỏ, ghi 'không có công cụ này'")
+    uk = pg.evaluate("""(() => { const r = document.querySelector('#thread .tr.tr-unk'); if (!r) return null; const h = r.querySelector('.trh'), cs = getComputedStyle(h);
+      const ok = document.querySelector('#thread .tr:not(.tr-err) .trh'); return {n: document.querySelectorAll('#thread .tr.tr-unk').length, txt: r.innerText, bg: cs.backgroundColor, sh: cs.boxShadow,
+        h: h.getBoundingClientRect().height, rep: (r.querySelector('.trep')||{}).textContent || '', err: r.classList.contains('tr-err'), ic: !!r.querySelector('.tx-ic')}; })()""")
+    check(uk and uk["n"] == 1 and uk["rep"] == "×2", "hai lần gọi công cụ không có giống hệt nhau → gộp một dòng '×2': " + str(uk and (uk["n"], uk["rep"])))
+    check(uk and "Công cụ không có" in uk["txt"] and "plan_stepbash" in uk["txt"] and uk["err"] and uk["ic"], "dòng lỗi ghi 'Công cụ không có: plan_stepbash', dấu ! đỏ nhỏ: " + str(uk and uk["txt"][:60]))
+    check(uk and uk["bg"] in ("rgba(0, 0, 0, 0)", "transparent") and uk["sh"] == "none" and uk["h"] < 48, "dòng lỗi cùng khuôn dòng thường: không nền hồng, không viền đỏ dày: " + str(uk and (uk["bg"], uk["sh"], uk["h"])))
     ukreq = json.dumps([b for (pp, b, h) in REQS[n0:] if pp.endswith('/v1/messages')], ensure_ascii=False)
     check('Không có công cụ \\"plan_stepbash\\".' in ukreq or 'Không có công cụ \"plan_stepbash\".' in ukreq, "lỗi gửi cho model giữ nguyên như cũ (chỉ đổi giao diện)")
     pg.screenshot(path=os.path.join(SHOTS, "unknown_tool.png"))
