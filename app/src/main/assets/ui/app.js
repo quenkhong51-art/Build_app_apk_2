@@ -2524,10 +2524,11 @@ function updateBgBar() {
 $('#bg-pill').onclick = () => { const bar = $('#bgbar'); bar.classList.toggle('open'); $('#bg-pill').setAttribute('aria-expanded', bar.classList.contains('open')); updateBgBar(); };
 $('#bg-pop').addEventListener('click', e => { const x = e.target.closest('[data-bgx]'); if (!x) return; if (BG.stop(x.dataset.bgx)) toast('Đã dừng lệnh nền'); updateBgBar(); });
 setInterval(() => {
-  if (!BG.running()) return;
   const now = Date.now();
-  $$('#bgbar .bgt[data-st], #thread .bgst.run .bgt[data-st]').forEach(e => { e.textContent = bgClock(now - +e.dataset.st); });
+  // đồng hồ "Đang suy nghĩ" chạy mỗi giây, có hay không có lệnh nền
   $$('#thread .thinking .tk-t[data-t0]').forEach(e => { e.textContent = bgClock(now - +e.dataset.t0); });
+  if (!BG.running()) return;
+  $$('#bgbar .bgt[data-st], #thread .bgst.run .bgt[data-st]').forEach(e => { e.textContent = bgClock(now - +e.dataset.st); });
 }, 1000);
 function bgListHTML() {
   if (!chat) return '';
