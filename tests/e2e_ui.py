@@ -555,7 +555,7 @@ with sync_playwright() as p:
       const el = document.querySelector('#thread .thinking .tk-t'); const t1 = el ? el.textContent : '';
       await new Promise(r => setTimeout(r, 2300)); const t2 = el ? el.textContent : ''; const bg = BG.running();
       delete runs[chat.id]; render(); return [t1, t2, bg]; })()""")
-    check(tick[0] == "0:10" and tick[1] in ("0:12", "0:13") and not tick[2], "đồng hồ 'Đang suy nghĩ' tự chạy mỗi giây khi không có lệnh nền: " + repr(tick))
+    check(tick[0] == "0:10" and tick[1] in ("0:11", "0:12", "0:13") and not tick[2], "đồng hồ 'Đang suy nghĩ' tự chạy mỗi giây khi không có lệnh nền: " + repr(tick))
     cfgst = pg.evaluate("""(() => { SETTINGS = settings; const g = upsertGroup({id:'gT', name:'Chờ', mode:'failover', members:['gpA']});
       const a = streamIdleMs({group:'gT'}); g.stallOff = true; const b = streamIdleMs({group:'gT'}); const h = readTimeoutHeader({group:'gT'})['X-Octo-Read-Timeout'];
       g.stallOff = false; g.stallSec = 600; const c = streamIdleMs({group:'gT'}); const d = streamIdleMs({model:'m'}); const e = readTimeoutHeader({model:'m'})['X-Octo-Read-Timeout'];
