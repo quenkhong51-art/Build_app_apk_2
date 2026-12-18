@@ -657,7 +657,7 @@
 663|…[recortado al guardar]
 664|…[recortado — {} en total]
 667|↪ Enlace
-668|↳ Captura de pantalla (complemento)
+668|Captura de pantalla (complemento)
 669|⇅ Tamaño
 670|⇅ Nombre
 671|− ~{}k para la respuesta

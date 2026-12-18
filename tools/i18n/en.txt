@@ -657,7 +657,7 @@
 663|…[trimmed when saved]
 664|…[trimmed — {} in total]
 667|↪ link
-668|↳ Screen capture (add-on)
+668|Screen capture (add-on)
 669|⇅ Size
 670|⇅ Name
 671|− ~{}k reserved for the reply

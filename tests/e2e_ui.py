@@ -1197,6 +1197,12 @@ with sync_playwright() as p:
     check(pg.locator("#s-cchunk").count() == 1 and pg.locator("#s-ckeep").count() == 1 and pg.locator("#s-promptlimit").count() == 1, "mục 'Nén & ngữ cảnh' có ô số tin gộp, số tin giữ nguyên, giới hạn token")
     vis = lambda sel: pg.evaluate(f"(() => {{ const r = document.querySelector('{sel}').closest('.row'); return getComputedStyle(r).display !== 'none'; }})()")
     check(vis("#s-cpct") and not vis("#s-cchunk"), "kiểu nén mới: hiện 'Nén khi đầy', ẩn 'Số tin gộp mỗi lần nén'")
+    sub = pg.evaluate("""(() => { const r = id => document.querySelector(id).closest('.row'); const cm = r('#s-cmode');
+      return {cmode: cm.classList.contains('sub'), cpct: r('#s-cpct').classList.contains('sub2'), cchunk: r('#s-cchunk').classList.contains('sub2'),
+        afterParent: cm.previousElementSibling === r('#s-summarize'), chunkNear: [cm.nextElementSibling, cm.nextElementSibling.nextElementSibling].includes(r('#s-cchunk')),
+        steps: document.getElementById('row-steps').classList.contains('sub'), stuck: r('#s-stuckevery').classList.contains('sub'),
+        indent: parseInt(getComputedStyle(r('#s-cchunk')).paddingLeft) > parseInt(getComputedStyle(r('#s-summarize')).paddingLeft) }; })()""")
+    check(all(sub.values()), f"mục con nằm ngay dưới mục cha và thụt vào: {sub}")
     pg.select_option("#s-cmode", "tier"); pg.wait_for_timeout(100)
     check(vis("#s-cchunk") and not vis("#s-cpct"), "kiểu nén cũ: hiện 'Số tin gộp mỗi lần nén', ẩn 'Nén khi đầy'")
     pg.fill("#s-cchunk", "15"); pg.dispatch_event("#s-cchunk", "change"); pg.wait_for_timeout(100)
