@@ -2266,12 +2266,13 @@ with sync_playwright() as p:
       const nodes = [...box.querySelectorAll('.ch-node')].map(g => [...g.querySelectorAll('text')].map(t => t.textContent));
       const rects = [...box.querySelectorAll('.ch-node rect')], texts = [...box.querySelectorAll('.ch-node text')];
       const fit = rects.every((r, k) => { const g = r.parentNode, rb = r.getBBox(); return [...g.querySelectorAll('text')].every(t => { const b = t.getBBox(); return b.y >= rb.y - 0.5 && b.y + b.height <= rb.y + rb.height + 0.5; }); });
-      return { nodes, title: box.querySelector('.ch-title').textContent, elab: [...box.querySelectorAll('.ch-elab')].map(t => t.textContent), fit,
+      const row = [...document.querySelectorAll('#scroll .tr .trh')].find(h => h.textContent.includes('Cơ học'));
+      return { row: row ? row.textContent : '', nodes, title: box.querySelector('.ch-title').textContent, elab: [...box.querySelectorAll('.ch-elab')].map(t => t.textContent), fit,
         raw: box.textContent.includes('\\n') || box.textContent.includes('\\hbar') }; }""")
     check(not fx.get("missing"), f"sơ đồ có công thức hiện trong khung chat: {fx}")
     if fx.get("missing"): fx = {"nodes": [[], [""], []], "title": "", "elab": [""], "fit": False, "raw": True}
     check(fx["nodes"][0] == ["Toán tử Lượng tử", "(Quantum Operators)"] and not fx["raw"], f"sơ đồ: chữ \\n model gửi thành xuống dòng: {fx['nodes']}")
-    check(__import__("unicodedata").normalize("NFC", fx["nodes"][1][-1]) == __import__("unicodedata").normalize("NFC", "iħ∂/∂t|ψ⟩ = H\u0302|ψ⟩") and fx["title"] == "Cơ học ħ" and fx["elab"][0] == "mô tả ψ", f"sơ đồ: công thức $…$ hiện thành ký hiệu: {fx}")
+    check(__import__("unicodedata").normalize("NFC", fx["nodes"][1][-1]) == __import__("unicodedata").normalize("NFC", "iħ∂/∂t|ψ⟩ = H\u0302|ψ⟩") and fx["title"] == "Cơ học ħ" and "Cơ học ħ" in fx.get("row", "") and fx["elab"][0] == "mô tả ψ", f"sơ đồ: công thức $…$ hiện thành ký hiệu: {fx}")
     check(fx["nodes"][2] == ["Giá $5 và $10"] and fx["fit"], f"sơ đồ: giữ dấu $ tiền tệ, chữ nằm gọn trong khối: {fx}")
     pg.locator("#scroll .chartbox").last.scroll_into_view_if_needed()
     pg.screenshot(path=f"{SHOTS}/set_8_flowtex.png")

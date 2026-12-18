@@ -1033,7 +1033,7 @@ esac`;
       nodes: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, label: { type: 'string' } } } }, edges: { type: 'array', items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' }, label: { type: 'string' } } } },
       direction: { type: 'string', enum: ['TB', 'LR'] }, svg: { type: 'string' },
     }, ['type']),
-    label: i => i.title || i.type || '', verb: 'Vẽ',
+    label: i => i.title ? (typeof flowText === 'function' ? flowText(i.title).replace(/\n/g, ' ') : i.title) : (i.type || ''), verb: 'Vẽ',
     run(chat, i) {
       const v = chartSpec(i || {});
       if (v.error) return { text: v.error, isError: true };
