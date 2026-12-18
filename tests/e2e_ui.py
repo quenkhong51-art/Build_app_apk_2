@@ -551,9 +551,12 @@ with sync_playwright() as p:
     th = pg.evaluate("""(() => { runs[chat.id] = {live: null, toolsRunning: new Set(), approval: null, callT0: Date.now() - 65000}; render();
       const el = document.querySelector('#thread .thinking .tk-t'); const t = el ? el.textContent : ''; delete runs[chat.id]; render(); return t; })()""")
     check(th == "1:05", "'Đang suy nghĩ' hiện thời gian đã chờ: " + repr(th))
-    cfgst = pg.evaluate("""(() => { SETTINGS = settings; const a = streamIdleMs(); settings.stallOff = true; const b = streamIdleMs(); const h = readTimeoutHeader()['X-Octo-Read-Timeout'];
-      settings.stallOff = false; settings.stallSec = 600; const c = streamIdleMs(); delete settings.stallSec; delete settings.stallOff; return [a, b, h, c]; })()""")
-    check(cfgst == [180000, 0, "0", 600000], "thời gian chờ API: mặc định 3 phút, tắt được (0 = chờ mãi), đổi được: " + str(cfgst))
+    cfgst = pg.evaluate("""(() => { SETTINGS = settings; const g = upsertGroup({id:'gT', name:'Chờ', mode:'failover', members:['gpA']});
+      const a = streamIdleMs({group:'gT'}); g.stallOff = true; const b = streamIdleMs({group:'gT'}); const h = readTimeoutHeader({group:'gT'})['X-Octo-Read-Timeout'];
+      g.stallOff = false; g.stallSec = 600; const c = streamIdleMs({group:'gT'}); const d = streamIdleMs({model:'m'}); const e = readTimeoutHeader({model:'m'})['X-Octo-Read-Timeout'];
+      deleteGroup('gT'); return [a, b, h, c, d, e]; })()""")
+    check(cfgst == [180000, 0, "0", 600000, 0, "0"], "thời gian chờ chỉ cho nhóm API: mặc định 3 phút, tắt được, đổi được; API thường không có thời gian chờ: " + str(cfgst))
+    check(pg.evaluate("(() => { openSettings(); const x = !!document.querySelector('#s-stall, #s-stallon'); closeAll(); return x; })()") == False, "Cài đặt chung không còn mục thời gian chờ API")
     ps = pg.evaluate("""(() => {
       const c = newChat(); c.plan = {title: 'T', steps: [{text: 'a', done: true}, {text: 'b', done: false}, {text: 'c', done: false}]};
       const lab = TOOLS.find(x => x.name === 'plan_step').label;
@@ -617,9 +620,13 @@ with sync_playwright() as p:
     pg.locator("#gf-mem [data-gp='gpC']").click(); pg.wait_for_timeout(100)
     check(pg.locator("#gf-count").inner_text().startswith("4"), "chạm hàng để thêm API, đếm số đã chọn")
     check(pg.locator("#gf-cool").input_value() == "30", "bảng sửa nhóm: thời gian tạm nghỉ mặc định 30 giây")
+    check(pg.locator("#gf-stall").input_value() == "180" and pg.locator("#gf-stallon.on").count() == 1, "bảng sửa nhóm: thời gian chờ API mặc định 180 giây, đang bật")
+    pg.fill("#gf-stall", "240")
     pg.fill("#gf-cool", "45")
     pg.locator("#gf-save").click(); pg.wait_for_timeout(200)
     gsv = pg.evaluate("(() => { const g = groups().find(x => x.id === 'gF'); return [g.mode, g.members, g.coolSec]; })()")
+    gst = pg.evaluate("(() => { const g = groups().find(x => x.id === 'gF'); return [g.stallOff, g.stallSec]; })()")
+    check(gst == [False, 240], "lưu nhóm: thời gian chờ API 240 giây " + str(gst))
     check(gsv == ["roundrobin", ["gpD", "gpB", "gpA", "gpC"], 45], "lưu nhóm: đúng chế độ, thứ tự mới và thời gian tạm nghỉ 45 giây " + str(gsv))
     pg.set_viewport_size({"width": 392, "height": 830})
     pg.evaluate("closeAll(); for (const id of ['gF','gR','gR2','gX','gH','gWt','gQ','gB']) deleteGroup(id); for (const id of ['gpD','gpA','gpB','gpC','gpK','gpY','gpM','gpQ','gpO']) deleteProfile(id); setActive(window.__pA || profiles()[0].id)")

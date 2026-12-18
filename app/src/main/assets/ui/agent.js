@@ -1425,21 +1425,24 @@ function htmlToText(html, base) {
 }
 
 /* ───────────── mô hình (stream) ───────────── */
-const STREAM_IDLE_SEC = 180;   // mặc định: không nhận byte nào trong 3 phút → coi như API treo (đổi được / tắt được trong Cài đặt)
-/** Giới hạn chờ (ms); 0 = TẮT (chờ mãi, chỉ dừng khi bấm ■). */
-function streamIdleMs() {
+const STREAM_IDLE_SEC = 180;   // mặc định cho NHÓM API: không nhận byte nào trong 3 phút → coi như API treo (đặt / tắt riêng từng nhóm)
+/** Thời gian chờ của một nhóm API (giây); 0 = tắt. */
+function groupStallSec(g) { return !g || g.stallOff ? 0 : Math.max(30, Math.min(+g.stallSec || STREAM_IDLE_SEC, 3600)); }
+/** Giới hạn chờ (ms) cho một lời gọi; 0 = KHÔNG giới hạn (chờ đến khi API trả lời hoặc bấm ■).
+ *  Chỉ NHÓM API mới có thời gian chờ; API thường không có. */
+function streamIdleMs(cfg) {
   const st = SETTINGS || {};
   if (st._stallMs) return +st._stallMs;
-  if (st.stallOff) return 0;
-  return Math.max(30, Math.min(+st.stallSec || STREAM_IDLE_SEC, 3600)) * 1000;
+  if (!cfg || !cfg.group) return 0;
+  return groupStallSec((st.groups || []).find(x => x.id === cfg.group)) * 1000;
 }
 /** Header nội bộ báo phần Android đọc stream được im lặng bao lâu (0 = không giới hạn). Phần Android gỡ header này trước khi gửi. */
-function readTimeoutHeader() { const ms = streamIdleMs(); return { 'X-Octo-Read-Timeout': String(ms ? ms + 30000 : 0) }; }
+function readTimeoutHeader(cfg) { const ms = streamIdleMs(cfg); return { 'X-Octo-Read-Timeout': String(ms ? ms + 30000 : 0) }; }
 /** Theo dõi "im lặng" của stream: gọi onIdle nếu quá lâu không có dữ liệu.
  *  wait(p): chờ p nhưng KHÔNG chờ mãi — khi treo hoặc khi bấm Dừng mà lời gọi gốc không chịu kết thúc, sau vài giây tự trả về. */
-function idleGuard(onIdle) {
+function idleGuard(onIdle, cfg) {
   let last = Date.now(), hit = false, kicked = false, wake = null;
-  const limit = streamIdleMs();
+  const limit = streamIdleMs(cfg);
   const fire = () => { if (wake) { const w = wake; wake = null; setTimeout(() => w({ status: -2, text: '' }), 3000); } };
   const timer = setInterval(() => { if (limit && !hit && Date.now() - last > limit) { hit = true; try { onIdle(); } catch (e) {} fire(); } }, 2000);
   return {
@@ -1747,10 +1750,10 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
   const body = { model: cfg.model, max_tokens: cfg.maxTokens, system, messages: anthClean(messages), stream: true };
   if (tools.length) body.tools = tools.map(t => ({ name: t.name, description: toolDesc(t), input_schema: t.input_schema }));
   const blocks = []; let stop = null, usage = {}, apiErr = null, p;
-  const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} });
+  const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} }, cfg);
   const loop = loopGuard(() => { try { p && p.cancel(); } catch (e) {} });
   p = Host.stream('POST', cfg.base + '/v1/messages',
-    Object.assign({ 'content-type': 'application/json', 'x-api-key': cfg.key, 'anthropic-version': '2023-06-01' }, readTimeoutHeader()),
+    Object.assign({ 'content-type': 'application/json', 'x-api-key': cfg.key, 'anthropic-version': '2023-06-01' }, readTimeoutHeader(cfg)),
     JSON.stringify(body), sseLoop(data => {
       guard.bump();
       let e; try { e = JSON.parse(data); } catch (x) { return; }
@@ -1920,9 +1923,9 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
   const text = { type: 'text', text: '' }; const calls = []; let stop = null, usage = {}, apiErr = null, p, reasoning = '';
   const view = () => [text, ...calls].filter(b => b && (b.type !== 'text' || b.text));
   const finalCalls = () => { const out = []; for (const c of calls) { if (!c) continue; if (c._json !== undefined) { try { c.input = c._json ? JSON.parse(c._json) : {}; } catch (x) { c.input = { _raw: c._json }; } delete c._json; } c.name = String(c.name || '').trim(); if (c.name) out.push(c); } return out; };   // bỏ lệnh gọi công cụ TÊN RỖNG (gây lỗi HTTP 400 khi gửi lại)
-  const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} });
+  const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} }, cfg);
   const loop = loopGuard(() => { try { p && p.cancel(); } catch (e) {} });
-  p = Host.stream('POST', cfg.base + '/chat/completions', Object.assign({}, headers, readTimeoutHeader()), JSON.stringify(body), sseLoop(data => {
+  p = Host.stream('POST', cfg.base + '/chat/completions', Object.assign({}, headers, readTimeoutHeader(cfg)), JSON.stringify(body), sseLoop(data => {
     guard.bump();
     if (data.trim() === '[DONE]') return;
     let e; try { e = JSON.parse(data); } catch (x) { return; }

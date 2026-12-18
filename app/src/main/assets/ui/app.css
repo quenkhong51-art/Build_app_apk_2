@@ -600,3 +600,7 @@ mark.find-hit.cur{background:#FF7A1A !important;color:#fff !important;-webkit-te
 .tr .alab{font-size:12.5px;color:var(--muted)}
 
 .thinking .tk-t{font-variant-numeric:tabular-nums;font-size:12.5px;color:var(--muted);opacity:.85}
+
+.gfx-sw{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.gfx-sw>span{flex:1}
+.gfx-sw .sw{cursor:pointer}

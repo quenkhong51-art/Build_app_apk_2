@@ -244,6 +244,9 @@ function editGroup(id) {
       <small class="gfx-hint" id="gf-hint"></small>
       <label class="gfx-l">Thời gian tạm nghỉ khi lỗi tạm<span class="gf-cool"><input id="gf-cool" type="number" inputmode="numeric" min="5" max="3600" step="5" value="${esc(String(old ? groupCoolSec(old) : GROUP_COOL_SEC))}"><span>giây</span></span></label>
       <small class="gfx-hint">Quá tải hay giới hạn theo phút: API nghỉ chừng này rồi tự bật lại. Máy chủ yêu cầu chờ lâu hơn thì chờ theo máy chủ.</small>
+      <div class="gfx-l gfx-sw"><span>Tự huỷ khi API không phản hồi</span><div class="sw ${old && old.stallOff ? '' : 'on'}" id="gf-stallon"></div></div>
+      <label class="gfx-l" id="gf-stallrow" style="${old && old.stallOff ? 'display:none' : ''}">Thời gian chờ API phản hồi<span class="gf-cool"><input id="gf-stall" type="number" inputmode="numeric" min="30" max="3600" step="10" value="${esc(String(old && !old.stallOff ? groupStallSec(old) : STREAM_IDLE_SEC))}"><span>giây</span></span></label>
+      <small class="gfx-hint">API im lặng quá thời gian này thì coi là treo: huỷ và chuyển ngay sang API kế. Mặc định 180 giây (3 phút). Tắt thì chờ đến khi API trả lời hoặc bạn bấm ■. API dùng riêng lẻ (không trong nhóm) không có thời gian chờ.</small>
       <div class="gfx-l gfx-row"><span>Chọn API</span><small id="gf-count"></small></div>
       <div id="gf-mem">${ps.length ? '' : '<small>Chưa có mô hình nào — thêm mô hình trước.</small>'}</div>
     </div>
@@ -266,11 +269,14 @@ function editGroup(id) {
     if (row) { const v = row.dataset.gp, k = pick.indexOf(v); if (k >= 0) pick.splice(k, 1); else pick.push(v); sync(); }
   };
   $('#gf-cancel').onclick = closeSheet;
+  $('#gf-stallon').onclick = e => { const on = e.currentTarget.classList.toggle('on'); $('#gf-stallrow').style.display = on ? '' : 'none'; };
   $('#gf-save').onclick = () => {
     const name = $('#gf-name').value.trim() || 'Nhóm API';
     if (pick.length < 2) return toast('Chọn ít nhất 2 API cho nhóm');
     const coolSec = Math.min(3600, Math.max(5, Math.round(+$('#gf-cool').value || GROUP_COOL_SEC)));
-    const g = upsertGroup({ id: old ? old.id : undefined, name, mode, coolSec, coolMin: undefined, members: pick.slice() }, !old);
+    const stallOff = !$('#gf-stallon').classList.contains('on');
+    const stallSec = Math.min(3600, Math.max(30, Math.round(+$('#gf-stall').value || STREAM_IDLE_SEC)));
+    const g = upsertGroup({ id: old ? old.id : undefined, name, mode, coolSec, coolMin: undefined, stallOff, stallSec, members: pick.slice() }, !old);
     if (old) g.disabled = Object.fromEntries(Object.entries(off).filter(([k]) => pick.includes(k)));
     saveSettings(); closeSheet(); if ($('#settings').classList.contains('on')) renderSettings(); toast('Đã lưu nhóm ' + g.name);
   };
@@ -2102,8 +2108,6 @@ function renderSettings() {
     <div class="row"><div class="rl">Cho agent sửa mã nguồn app (nâng cao)<small>Khi BẬT, agent có công cụ tự đọc/sửa/thêm/xoá mã nguồn của chính app (app.js, agent.js, native.js, css, html) rồi nạp lại để áp dụng — thêm tính năng, sửa prompt, mô tả tool, thêm nút… theo lời bạn. Rủi ro: sửa sai có thể hỏng giao diện (app tự khôi phục bản gốc nếu không khởi động được; hoặc dùng "Khôi phục mã nguồn gốc")</small></div><div class="sw ${settings.selfEdit ? 'on' : ''}" id="s-selfedit"></div></div>
     <div class="row" id="row-srcreset" style="${settings.selfEdit ? '' : 'display:none'}"><div class="rl">Khôi phục mã nguồn gốc<small>Bỏ mọi chỉnh sửa, về bản đi kèm APK</small></div><button class="btn" id="s-srcreset" style="color:var(--err)">Khôi phục</button></div>
     <div class="row"><div class="rl">max_tokens</div><input type="number" id="s-maxtok" value="${settings.maxTokens}"></div>
-    <div class="row"><div class="rl">Tự huỷ khi API không phản hồi<small>API im lặng quá lâu thì coi là treo: huỷ và thử lại, trong nhóm API thì chuyển ngay sang API kế. Tắt: chờ đến khi API trả lời hoặc bạn bấm ■</small></div><div class="sw ${settings.stallOff ? '' : 'on'}" id="s-stallon"></div></div>
-    <div class="row" id="row-stall" style="${settings.stallOff ? 'display:none' : ''}"><div class="rl">Thời gian chờ API (giây)<small>Mặc định 180 giây (3 phút), từ 30 đến 3600</small></div><input type="number" id="s-stall" min="30" max="3600" value="${+settings.stallSec || 180}"></div>
     <div class="row"><div class="rl">Không giới hạn thời gian<small>Lệnh chạy bao lâu cũng được — chỉ dừng khi bạn bấm ■ (vẫn có trần 24 giờ để không kẹt mãi)</small></div><div class="sw ${settings.noTimeLimit ? 'on' : ''}" id="s-notime"></div></div>
     <div class="row" id="row-cmdto" style="${settings.noTimeLimit ? 'display:none' : ''}"><div class="rl">Thời gian chờ lệnh (giây)<small>Mặc định cho bash/android khi agent không tự đặt; quá hạn sẽ tự huỷ để tránh treo (5–3600)</small></div><input type="number" id="s-cmdto" min="5" max="3600" value="${settings.cmdTimeout || 120}"></div>
     <div class="row"><div class="rl">Luôn hỏi lại trước khi dừng<small>Khi tưởng đã xong, agent tự kiểm tra lại "nhiệm vụ thực sự hoàn thành chưa" — chưa thì làm tiếp. Tắt để dừng ngay khi model nghĩ là xong</small></div><div class="sw ${settings.verifyAlways !== false ? 'on' : ''}" id="s-verify"></div></div>
@@ -2126,7 +2130,6 @@ function renderSettings() {
     settings.maxSteps = +$('#s-steps').value || 60; settings.maxTokens = +$('#s-maxtok').value || 8192;
     if ($('#s-substeps')) settings.subAgentSteps = Math.max(1, Math.min(+$('#s-substeps').value || 50, 200));
     if ($('#s-cmdto')) settings.cmdTimeout = Math.max(5, Math.min(+$('#s-cmdto').value || 120, 3600));
-    if ($('#s-stall')) settings.stallSec = Math.max(30, Math.min(+$('#s-stall').value || 180, 3600));
     if ($('#s-vrounds')) settings.verifyRounds = Math.max(1, Math.min(+$('#s-vrounds').value || 1, 5));
     if ($('#s-promptlimit')) settings.promptLimit = Math.max(0, Math.min(+$('#s-promptlimit').value || 0, 2000000));
     if ($('#s-cchunk')) settings.compactChunk = Math.max(2, Math.min(+$('#s-cchunk').value || 10, 100));
@@ -2142,11 +2145,6 @@ function renderSettings() {
     if (!await uiConfirm(`Xoá công cụ tự tạo “${n}”?`, {ok:'Xoá', danger:true})) return;
     settings.customTools = (settings.customTools || []).filter(t => t.name !== n);
     saveSettings(); renderSettings(); toast('Đã xoá công cụ ' + n);
-  };
-  if ($('#s-stallon')) $('#s-stallon').onclick = e => {
-    const on = e.currentTarget.classList.toggle('on');
-    settings.stallOff = !on; saveSettings();
-    const r = $('#row-stall'); if (r) r.style.display = on ? '' : 'none';
   };
   if ($('#s-notime')) $('#s-notime').onclick = e => {
     const on = e.currentTarget.classList.toggle('on');
@@ -2340,7 +2338,7 @@ function renderSettings() {
   $('#s-voice').onclick = e => { e.currentTarget.classList.toggle('on'); settings.voice = e.currentTarget.classList.contains('on'); saveSettings(); };
   $$('#s-theme button').forEach(b => b.onclick = () => { settings.theme = b.dataset.v; saveSettings(); applyTheme(); renderSettings(); });
   { const sl = $('#s-lang'); if (sl) sl.onchange = () => { settings.uiLang = sl.value || 'auto'; saveSettings(); try { if (window.I18N) I18N.apply(settings.uiLang); } catch (e) {} renderSettings(); toast('Đã đổi ngôn ngữ giao diện'); }; }
-  ['#s-name', '#s-instr', '#s-steps', '#s-substeps', '#s-maxtok', '#s-stall', '#s-cmdto', '#s-vrounds', '#s-promptlimit', '#s-cchunk', '#s-ckeep', '#s-sumto', '#s-cpct'].forEach(s => { const el = $(s); if (el) el.addEventListener('change', persistForm); });
+  ['#s-name', '#s-instr', '#s-steps', '#s-substeps', '#s-maxtok', '#s-cmdto', '#s-vrounds', '#s-promptlimit', '#s-cchunk', '#s-ckeep', '#s-sumto', '#s-cpct'].forEach(s => { const el = $(s); if (el) el.addEventListener('change', persistForm); });
   $('#s-wipe').onclick = async () => { if (!await uiConfirm('Xoá toàn bộ đoạn chat?', {ok:'Xoá hết', danger:true})) return; for (const x of index) Host.del(`chats/${x.id}.json`); index = []; Host.write('chats.json', '[]'); chat = newChat(); toast('Đã xoá'); };
   setupSecToggle();
 }
