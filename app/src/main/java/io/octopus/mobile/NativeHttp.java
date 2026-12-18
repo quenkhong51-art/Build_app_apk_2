@@ -41,7 +41,7 @@ class NativeHttp {
                 c = (HttpURLConnection) new URL(url).openConnection();
                 live.put(id, c);
                 c.setConnectTimeout(20000);
-                c.setReadTimeout(stream ? 320000 : 60000);   // dự phòng: JS tự huỷ khi treo (mặc định 90s, tối đa 300s)
+                int readTo = stream ? 210000 : 60000;   // dự phòng: JS tự huỷ khi treo; JS báo giới hạn thật qua header nội bộ
                 c.setRequestMethod(method);
                 c.setInstanceFollowRedirects(true);
                 c.setUseCaches(false);
@@ -50,9 +50,14 @@ class NativeHttp {
                     Iterator<String> it = h.keys();
                     while (it.hasNext()) {
                         String k = it.next();
+                        if ("X-Octo-Read-Timeout".equalsIgnoreCase(k)) {   // header nội bộ, KHÔNG gửi lên máy chủ
+                            try { readTo = Math.max(0, Integer.parseInt(h.getString(k).trim())); } catch (Exception ignored) { }
+                            continue;
+                        }
                         c.setRequestProperty(k, h.getString(k));
                     }
                 }
+                c.setReadTimeout(readTo);   // 0 = không giới hạn (người dùng tắt tự huỷ)
                 if (body != null && !body.isEmpty()) {
                     byte[] b = body.getBytes(StandardCharsets.UTF_8);
                     c.setDoOutput(true);

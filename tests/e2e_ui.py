@@ -551,6 +551,15 @@ with sync_playwright() as p:
     th = pg.evaluate("""(() => { runs[chat.id] = {live: null, toolsRunning: new Set(), approval: null, callT0: Date.now() - 65000}; render();
       const el = document.querySelector('#thread .thinking .tk-t'); const t = el ? el.textContent : ''; delete runs[chat.id]; render(); return t; })()""")
     check(th == "1:05", "'Đang suy nghĩ' hiện thời gian đã chờ: " + repr(th))
+    cfgst = pg.evaluate("""(() => { SETTINGS = settings; const a = streamIdleMs(); settings.stallOff = true; const b = streamIdleMs(); const h = readTimeoutHeader()['X-Octo-Read-Timeout'];
+      settings.stallOff = false; settings.stallSec = 600; const c = streamIdleMs(); delete settings.stallSec; delete settings.stallOff; return [a, b, h, c]; })()""")
+    check(cfgst == [180000, 0, "0", 600000], "thời gian chờ API: mặc định 3 phút, tắt được (0 = chờ mãi), đổi được: " + str(cfgst))
+    ps = pg.evaluate("""(() => {
+      const c = newChat(); c.plan = {title: 'T', steps: [{text: 'a', done: true}, {text: 'b', done: false}, {text: 'c', done: false}]};
+      const lab = TOOLS.find(x => x.name === 'plan_step').label;
+      return {lab0: lab({done: true}), lab1: lab({step: '3', done: true}), alias: planStepIndex({step_index: '2'}), none: planStepIndex({done: true})};
+    })()""")
+    check(ps == {"lab0": "bước ? ✓", "lab1": "bước 3 ✓", "alias": 2, "none": 0}, "plan_step: nhận step/step_index/chuỗi số, nhãn không còn 'undefined': " + str(ps))
     pg.evaluate("deleteGroup('gS'); deleteProfile('gpH')")
     pg.evaluate("chat=newChat(); render(); updateComposer()")
     check(pg.locator("#model-name").inner_text().startswith("⇄"), "ô chọn mô hình hiện tên nhóm")
@@ -626,6 +635,31 @@ with sync_playwright() as p:
     ukreq = json.dumps([b for (pp, b, h) in REQS[n0:] if pp.endswith('/v1/messages')], ensure_ascii=False)
     check('Không có công cụ \\"plan_stepbash\\".' in ukreq or 'Không có công cụ \"plan_stepbash\".' in ukreq, "lỗi gửi cho model giữ nguyên như cũ (chỉ đổi giao diện)")
     pg.screenshot(path=os.path.join(SHOTS, "unknown_tool.png"))
+    # nút Chạy tiếp: hỏi Có / Không, Có → làm tiếp mà không cần gõ gì
+    check(pg.locator(".acts [data-act=continue]").count() == 1, "có nút Chạy tiếp cạnh Sao chép và Chạy lại")
+    ANTH[0:0] = [a_msg([a_text(0, "Đã làm tiếp CT")], "end_turn")]
+    n1 = len(REQS)
+    pg.click(".acts [data-act=continue]"); pg.wait_for_selector(".cfm-mask", timeout=3000)
+    ctext = pg.locator(".cfm-msg").inner_text()
+    pg.click("#cfm-cancel"); pg.wait_for_timeout(250)
+    check("không cần tin nhắn" in ctext and len(REQS) == n1, "bấm Chạy tiếp hiện hộp hỏi; chọn Không thì không làm gì")
+    pg.click(".acts [data-act=continue]"); pg.wait_for_selector(".cfm-mask", timeout=3000)
+    check(pg.locator("#cfm-ok").inner_text().strip() == "Có" and pg.locator("#cfm-cancel").inner_text().strip() == "Không", "hộp hỏi có nút Có và Không")
+    pg.click("#cfm-ok")
+    pg.wait_for_function("document.querySelector('#thread').innerText.includes('Đã làm tiếp CT')", timeout=15000)
+    wait_idle(pg)
+    creq = json.dumps([b for (pp, b, h) in REQS[n1:] if pp.endswith('/v1/messages')], ensure_ascii=False)
+    check("Tiếp tục làm việc đang dở" in creq, "Có → gửi model lời nhắc làm tiếp, người dùng không phải gõ gì")
+    check(pg.locator("#thread .u .b").filter(has_text="Tiếp tục làm việc đang dở").count() == 0 and "Chạy tiếp" in pg.locator("#thread").inner_text(), "lời nhắc làm tiếp hiện thành dòng gọn, không phải bong bóng")
+    rp = pg.evaluate("""(async () => { var out = {};
+        var mk = () => { var c = newChat(); c.plan = {title:'KH', steps:[{text:'b1',done:true},{text:'b2',done:false},{text:'b3',done:false}]}; var run = new AgentRun(c, settings, {}); run.instant = (call, f) => f(); return [c, run]; };
+        var [c1, r1] = mk(); var x1 = await r1.runTool({id:'a', name:'plan_step', input:{done:true}}); out.noIndex = c1.plan.steps.map(s => s.done);
+        var [c2, r2] = mk(); await r2.runTool({id:'b', name:'plan_step', input:{step:'3', done:true}}); out.alias = c2.plan.steps.map(s => s.done);
+        var [c3, r3] = mk(); var x3 = await r3.runTool({id:'c', name:'plan_step', input:{index:9, done:true}}); out.bad = JSON.stringify(x3);
+        return out; })()""")
+    check(rp["noIndex"] == [True, True, False], "plan_step thiếu số bước → đánh dấu bước chưa xong đầu tiên: " + str(rp["noIndex"]))
+    check(rp["alias"] == [True, True, True], "plan_step dùng 'step' dạng chữ vẫn nhận: " + str(rp["alias"]))
+    check("đếm từ 1" in rp["bad"] and "2. [ ] b2" in rp["bad"], "plan_step sai số bước → báo rõ cho model kèm danh sách bước")
     pg.evaluate("openInspect()"); pg.wait_for_timeout(200)
     nh = pg.locator("#inspect-body .insp-h.sec-t").count()
     k0 = pg.evaluate("document.querySelector('#inspect-body .insp-h.sec-t').dataset.isec")

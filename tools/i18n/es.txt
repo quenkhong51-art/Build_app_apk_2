@@ -903,3 +903,12 @@
 902|sin respuesta (bloqueada)
 903|Espera máxima de respuesta de la API (segundos)
 904|Si la API no envía nada durante este tiempo, se considera bloqueada: se cancela y se reintenta, y en un grupo de API pasa directamente a la siguiente (30–300, predeterminado 90)
+905|¿Continuar sin mensaje? Octopus seguirá con el trabajo pendiente.
+906|Sí
+773|No
+907|Continuar
+908|pulsaste Continuar
+909|Cancelar si la API no responde
+910|Si la API calla demasiado se considera bloqueada: se cancela y se reintenta, y en un grupo de API pasa directamente a la siguiente. Desactivado: espera hasta que la API responda o pulses ■
+911|Tiempo de espera de la API (segundos)
+912|Predeterminado 180 segundos (3 minutos), de 30 a 3600

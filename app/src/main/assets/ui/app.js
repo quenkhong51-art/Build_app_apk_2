@@ -24,6 +24,7 @@ const IC = {
   stop: '<svg width="14" height="14" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>',
   copy: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>',
   retry: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg>',
+  cont: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5.5v13l10-6.5z"/></svg>',
   back: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
   gear: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   dots: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>',
@@ -430,6 +431,9 @@ function autoNoteHTML(mm, out) {
     } else if (/^⚠ (Có vẻ bạn đang LẶP LẠI|It looks like you are REPEATING)/.test(t)) {
       warn = true; icon = '🧭'; verb = 'Chống kẹt'; lab = 'nhắc model đổi hướng' + (hm ? ' · ' + hm : '');
       body = `<div class="autotext" data-noi18n>${esc(t)}</div>`;
+    } else if (mm.cont) {
+      ok = true; icon = '▶'; verb = 'Chạy tiếp'; lab = 'bạn bấm Chạy tiếp' + (hm ? ' · ' + hm : '');
+      body = `<div class="autotext" data-noi18n>${esc(t)}</div>`;
     } else if (mm.auto) {
       ok = true; icon = 'ℹ️'; verb = 'Tin tự động'; lab = t.split('\n')[0].replace(/\s+/g, ' ').slice(0, 80) + (hm ? ' · ' + hm : '');
       body = `<div class="autotext" data-noi18n>${esc(t)}</div>`;
@@ -566,7 +570,7 @@ function turnHTML(items, isLast, live) {
   }
   flushG();
   if (isLast && !live && !R()) {
-    html += `<div class="acts"><button data-act="copy" aria-label="Sao chép">${IC.copy}</button><button data-act="retry" aria-label="Thử lại">${IC.retry}</button></div>`;
+    html += `<div class="acts"><button data-act="copy" aria-label="Sao chép">${IC.copy}</button><button data-act="retry" aria-label="Thử lại">${IC.retry}</button><button data-act="continue" aria-label="Chạy tiếp">${IC.cont}</button></div>`;
   }
   return html;
 }
@@ -878,11 +882,21 @@ function resume() {
   const c = chat; if (!c || R()) return;
   c._error = null; render(); runAgent(c);
 }
+// Nút "Chạy tiếp": làm tiếp việc đang dở mà người dùng không phải gõ gì
+const CONTINUE_TEXT = 'Tiếp tục làm việc đang dở. Nếu có kế hoạch, làm tiếp bước chưa xong đầu tiên. Nếu mọi việc đã xong thì báo kết quả.';
+function continueRun() {
+  const c = chat; if (!c || R()) return;
+  if (viewTail) { viewTail = 0; oldShown = 0; }
+  const last = c.messages[c.messages.length - 1];
+  // tin cuối là câu trả lời của Octopus → thêm một tin tự động ngắn (hiện thành dòng gọn) để model biết cần làm tiếp
+  if (!last || last.role === 'assistant') c.messages.push({ role: 'user', auto: true, cont: true, content: [{ type: 'text', text: CONTINUE_TEXT }], ts: Date.now() });
+  c._error = null; saveChat(c); render(); scrollBottom(); runAgent(c);
+}
 // Nút "tạo lại" trên tin nhắn cuối: bỏ câu trả lời cuối rồi sinh lại từ yêu cầu gần nhất (chỉ dùng khi lượt đã xong, không lỗi).
 function retry() {
   const c = chat; if (!c || R()) return;
   let i = c.messages.length - 1;
-  while (i >= 0 && !(c.messages[i].role === 'user' && !c.messages[i].direct && !c.messages[i].hidden && c.messages[i].content.some(b => b.type === 'text'))) i--;
+  while (i >= 0 && !(c.messages[i].role === 'user' && !c.messages[i].direct && !c.messages[i].hidden && !c.messages[i].cont && c.messages[i].content.some(b => b.type === 'text'))) i--;
   if (i < 0) return;
   c.messages.length = i + 1; c._error = null; render(); runAgent(c);
 }
@@ -1065,6 +1079,7 @@ $('#thread').addEventListener('click', e => {
   const act = t.closest('[data-act]');
   if (act) {
     const a = act.dataset.act;
+    if (a === 'continue') { uiConfirm('Chạy tiếp mà không cần tin nhắn? Octopus sẽ làm tiếp việc đang dở.', { ok: 'Có', cancel: 'Không' }).then(ok => { if (ok) continueRun(); }); }
     if (a === 'retry') { uiConfirm('Tạo lại câu trả lời? Việc này sẽ bỏ câu trả lời hiện tại và sinh lại từ yêu cầu gần nhất.', { ok: 'Tạo lại', cancel: 'Huỷ', danger: true }).then(ok => { if (ok) retry(); }); }
     if (a === 'more-old') {   // giữ nguyên vị trí đang đọc khi chèn tin cũ lên trên
       const h0 = sc.scrollHeight, t0 = sc.scrollTop;
@@ -2087,7 +2102,8 @@ function renderSettings() {
     <div class="row"><div class="rl">Cho agent sửa mã nguồn app (nâng cao)<small>Khi BẬT, agent có công cụ tự đọc/sửa/thêm/xoá mã nguồn của chính app (app.js, agent.js, native.js, css, html) rồi nạp lại để áp dụng — thêm tính năng, sửa prompt, mô tả tool, thêm nút… theo lời bạn. Rủi ro: sửa sai có thể hỏng giao diện (app tự khôi phục bản gốc nếu không khởi động được; hoặc dùng "Khôi phục mã nguồn gốc")</small></div><div class="sw ${settings.selfEdit ? 'on' : ''}" id="s-selfedit"></div></div>
     <div class="row" id="row-srcreset" style="${settings.selfEdit ? '' : 'display:none'}"><div class="rl">Khôi phục mã nguồn gốc<small>Bỏ mọi chỉnh sửa, về bản đi kèm APK</small></div><button class="btn" id="s-srcreset" style="color:var(--err)">Khôi phục</button></div>
     <div class="row"><div class="rl">max_tokens</div><input type="number" id="s-maxtok" value="${settings.maxTokens}"></div>
-    <div class="row"><div class="rl">Chờ API phản hồi tối đa (giây)<small>Quá thời gian này mà API không gửi gì thì coi là treo: huỷ và thử lại, trong nhóm API thì chuyển ngay sang API kế (30–300, mặc định 90)</small></div><input type="number" id="s-stall" min="30" max="300" value="${+settings.stallSec || 90}"></div>
+    <div class="row"><div class="rl">Tự huỷ khi API không phản hồi<small>API im lặng quá lâu thì coi là treo: huỷ và thử lại, trong nhóm API thì chuyển ngay sang API kế. Tắt: chờ đến khi API trả lời hoặc bạn bấm ■</small></div><div class="sw ${settings.stallOff ? '' : 'on'}" id="s-stallon"></div></div>
+    <div class="row" id="row-stall" style="${settings.stallOff ? 'display:none' : ''}"><div class="rl">Thời gian chờ API (giây)<small>Mặc định 180 giây (3 phút), từ 30 đến 3600</small></div><input type="number" id="s-stall" min="30" max="3600" value="${+settings.stallSec || 180}"></div>
     <div class="row"><div class="rl">Không giới hạn thời gian<small>Lệnh chạy bao lâu cũng được — chỉ dừng khi bạn bấm ■ (vẫn có trần 24 giờ để không kẹt mãi)</small></div><div class="sw ${settings.noTimeLimit ? 'on' : ''}" id="s-notime"></div></div>
     <div class="row" id="row-cmdto" style="${settings.noTimeLimit ? 'display:none' : ''}"><div class="rl">Thời gian chờ lệnh (giây)<small>Mặc định cho bash/android khi agent không tự đặt; quá hạn sẽ tự huỷ để tránh treo (5–3600)</small></div><input type="number" id="s-cmdto" min="5" max="3600" value="${settings.cmdTimeout || 120}"></div>
     <div class="row"><div class="rl">Luôn hỏi lại trước khi dừng<small>Khi tưởng đã xong, agent tự kiểm tra lại "nhiệm vụ thực sự hoàn thành chưa" — chưa thì làm tiếp. Tắt để dừng ngay khi model nghĩ là xong</small></div><div class="sw ${settings.verifyAlways !== false ? 'on' : ''}" id="s-verify"></div></div>
@@ -2110,7 +2126,7 @@ function renderSettings() {
     settings.maxSteps = +$('#s-steps').value || 60; settings.maxTokens = +$('#s-maxtok').value || 8192;
     if ($('#s-substeps')) settings.subAgentSteps = Math.max(1, Math.min(+$('#s-substeps').value || 50, 200));
     if ($('#s-cmdto')) settings.cmdTimeout = Math.max(5, Math.min(+$('#s-cmdto').value || 120, 3600));
-    if ($('#s-stall')) settings.stallSec = Math.max(30, Math.min(+$('#s-stall').value || 90, 300));
+    if ($('#s-stall')) settings.stallSec = Math.max(30, Math.min(+$('#s-stall').value || 180, 3600));
     if ($('#s-vrounds')) settings.verifyRounds = Math.max(1, Math.min(+$('#s-vrounds').value || 1, 5));
     if ($('#s-promptlimit')) settings.promptLimit = Math.max(0, Math.min(+$('#s-promptlimit').value || 0, 2000000));
     if ($('#s-cchunk')) settings.compactChunk = Math.max(2, Math.min(+$('#s-cchunk').value || 10, 100));
@@ -2126,6 +2142,11 @@ function renderSettings() {
     if (!await uiConfirm(`Xoá công cụ tự tạo “${n}”?`, {ok:'Xoá', danger:true})) return;
     settings.customTools = (settings.customTools || []).filter(t => t.name !== n);
     saveSettings(); renderSettings(); toast('Đã xoá công cụ ' + n);
+  };
+  if ($('#s-stallon')) $('#s-stallon').onclick = e => {
+    const on = e.currentTarget.classList.toggle('on');
+    settings.stallOff = !on; saveSettings();
+    const r = $('#row-stall'); if (r) r.style.display = on ? '' : 'none';
   };
   if ($('#s-notime')) $('#s-notime').onclick = e => {
     const on = e.currentTarget.classList.toggle('on');

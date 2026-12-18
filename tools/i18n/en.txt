@@ -903,3 +903,12 @@
 902|not responding (stuck)
 903|Max wait for an API response (seconds)
 904|If the API sends nothing for this long, it counts as stuck: the call is cancelled and retried, and in an API group it moves straight to the next API (30–300, default 90)
+905|Continue without a message? Octopus will carry on with the unfinished work.
+906|Yes
+773|No
+907|Continue
+908|you pressed Continue
+909|Cancel when the API stops responding
+910|If the API stays silent too long it counts as stuck: the call is cancelled and retried, and in an API group it moves straight to the next API. Off: wait until the API answers or you press ■
+911|API wait time (seconds)
+912|Default 180 seconds (3 minutes), from 30 to 3600

@@ -466,7 +466,7 @@ const TOOLS = [
     name: 'plan_step', icon: '🗂',
     description: 'Cập nhật kế hoạch đang có, không cần lập lại: đánh dấu bước xong NGAY khi làm xong (index từ 1, done=true, note: kết quả ngắn); sửa lời một bước (index + text); thêm bước mới vào cuối (add: "nội dung bước"). Dùng add/text khi phát hiện việc mới hay đổi hướng giữa chừng.',
     input_schema: S({ index: { type: 'number' }, done: { type: 'boolean' }, note: { type: 'string' }, text: { type: 'string' }, add: { type: 'string' } }),
-    label: i => i.add ? `thêm bước: ${clip(i.add, 40)}` : i.text ? `sửa bước ${i.index}` : `bước ${i.index}${i.done === false ? ' (chưa)' : ' ✓'}`, verb: 'Cập nhật bước', run: () => ({ text: '' }),
+    label: i => { const n = planStepIndex(i); return i.add ? `thêm bước: ${clip(i.add, 40)}` : i.text ? `sửa bước ${n || '?'}` : `bước ${n || '?'}${i.done === false ? ' (chưa)' : ' ✓'}`; }, verb: 'Cập nhật bước', run: () => ({ text: '' }),
   },
   {
     name: 'define_tool', icon: '🧩',
@@ -1425,20 +1425,38 @@ function htmlToText(html, base) {
 }
 
 /* ───────────── mô hình (stream) ───────────── */
-const STREAM_IDLE_SEC = 90;   // mặc định: không nhận byte nào trong 90 giây → coi như API treo (đổi được trong Cài đặt)
-function streamIdleMs() { if ((SETTINGS || {})._stallMs) return +SETTINGS._stallMs; const v = +((SETTINGS || {}).stallSec); return Math.max(30, Math.min(v || STREAM_IDLE_SEC, 300)) * 1000; }
+const STREAM_IDLE_SEC = 180;   // mặc định: không nhận byte nào trong 3 phút → coi như API treo (đổi được / tắt được trong Cài đặt)
+/** Giới hạn chờ (ms); 0 = TẮT (chờ mãi, chỉ dừng khi bấm ■). */
+function streamIdleMs() {
+  const st = SETTINGS || {};
+  if (st._stallMs) return +st._stallMs;
+  if (st.stallOff) return 0;
+  return Math.max(30, Math.min(+st.stallSec || STREAM_IDLE_SEC, 3600)) * 1000;
+}
+/** Header nội bộ báo phần Android đọc stream được im lặng bao lâu (0 = không giới hạn). Phần Android gỡ header này trước khi gửi. */
+function readTimeoutHeader() { const ms = streamIdleMs(); return { 'X-Octo-Read-Timeout': String(ms ? ms + 30000 : 0) }; }
 /** Theo dõi "im lặng" của stream: gọi onIdle nếu quá lâu không có dữ liệu.
  *  wait(p): chờ p nhưng KHÔNG chờ mãi — khi treo hoặc khi bấm Dừng mà lời gọi gốc không chịu kết thúc, sau vài giây tự trả về. */
 function idleGuard(onIdle) {
   let last = Date.now(), hit = false, kicked = false, wake = null;
   const limit = streamIdleMs();
   const fire = () => { if (wake) { const w = wake; wake = null; setTimeout(() => w({ status: -2, text: '' }), 3000); } };
-  const timer = setInterval(() => { if (!hit && Date.now() - last > limit) { hit = true; try { onIdle(); } catch (e) {} fire(); } }, 2000);
+  const timer = setInterval(() => { if (limit && !hit && Date.now() - last > limit) { hit = true; try { onIdle(); } catch (e) {} fire(); } }, 2000);
   return {
     bump: () => { last = Date.now(); }, stop: () => clearInterval(timer), get hit() { return hit; }, limit,
     kick: () => { kicked = true; fire(); },
     wait: p => Promise.race([p, new Promise(res => { wake = res; if (kicked || hit) fire(); })]),
   };
+}
+/** Số bước (từ 1) trong plan_step; model nhỏ hay đặt tên khác (step, id, number…) hoặc gửi dạng chữ "2". 0 = không có. */
+function planStepIndex(i) {
+  if (!i) return 0;
+  for (const k of ['index', 'step', 'step_index', 'stepIndex', 'step_number', 'stepNumber', 'id', 'number', 'idx', 'n', 'i']) {
+    const v = i[k]; if (v == null || v === '') continue;
+    const n = Math.floor(+String(v).replace(/[^0-9.-]/g, ''));
+    if (Number.isFinite(n)) return Math.max(1, n);
+  }
+  return 0;
 }
 /** Lỗi "API không phản hồi" (treo) — lỗi tạm, đánh dấu stall để nhóm API chuyển ngay sang API kế. */
 function stallError(guard) {
@@ -1732,7 +1750,7 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
   const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} });
   const loop = loopGuard(() => { try { p && p.cancel(); } catch (e) {} });
   p = Host.stream('POST', cfg.base + '/v1/messages',
-    { 'content-type': 'application/json', 'x-api-key': cfg.key, 'anthropic-version': '2023-06-01' },
+    Object.assign({ 'content-type': 'application/json', 'x-api-key': cfg.key, 'anthropic-version': '2023-06-01' }, readTimeoutHeader()),
     JSON.stringify(body), sseLoop(data => {
       guard.bump();
       let e; try { e = JSON.parse(data); } catch (x) { return; }
@@ -1904,7 +1922,7 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
   const finalCalls = () => { const out = []; for (const c of calls) { if (!c) continue; if (c._json !== undefined) { try { c.input = c._json ? JSON.parse(c._json) : {}; } catch (x) { c.input = { _raw: c._json }; } delete c._json; } c.name = String(c.name || '').trim(); if (c.name) out.push(c); } return out; };   // bỏ lệnh gọi công cụ TÊN RỖNG (gây lỗi HTTP 400 khi gửi lại)
   const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} });
   const loop = loopGuard(() => { try { p && p.cancel(); } catch (e) {} });
-  p = Host.stream('POST', cfg.base + '/chat/completions', headers, JSON.stringify(body), sseLoop(data => {
+  p = Host.stream('POST', cfg.base + '/chat/completions', Object.assign({}, headers, readTimeoutHeader()), JSON.stringify(body), sseLoop(data => {
     guard.bump();
     if (data.trim() === '[DONE]') return;
     let e; try { e = JSON.parse(data); } catch (x) { return; }
@@ -3551,8 +3569,12 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
           p.steps.push({ text: String(input.add).slice(0, 300), done: false }); if (this.h.onChange) this.h.onChange();
           return { text: `Đã thêm bước ${p.steps.length}. Kế hoạch giờ có ${p.steps.length} bước.` };
         }
-        let i = Math.floor(+input.index) - 1; if (i < 0) i = 0;   // index đánh số từ 1 (0 cũng coi là bước 1)
-        if (!p || !p.steps[i]) return { text: 'Không có bước đó. plan_write trước.', isError: true };
+        if (!p || !p.steps || !p.steps.length) return { text: 'Chưa có kế hoạch. Gọi plan_write trước.', isError: true };
+        let n = planStepIndex(input);
+        // thiếu số bước mà đang đánh dấu xong → đánh dấu bước CHƯA XONG đầu tiên (model nhỏ hay quên index)
+        if (!n && input.done !== false && !(input.text != null && String(input.text).trim())) { const k = p.steps.findIndex(x => !x.done); n = k >= 0 ? k + 1 : 0; }
+        const i = n - 1;
+        if (!p.steps[i]) return { text: `Không có bước ${n || '(thiếu số bước)'}. Gọi plan_step với index là số thứ tự bước, đếm từ 1. Kế hoạch hiện có ${p.steps.length} bước:\n` + p.steps.map((x, k) => `${k + 1}. ${x.done ? '[x]' : '[ ]'} ${clip(x.text, 80)}`).join('\n'), isError: true };
         if (input.text != null && String(input.text).trim() && input.done == null) { p.steps[i].text = String(input.text).slice(0, 300); if (this.h.onChange) this.h.onChange(); return { text: `Đã sửa bước ${i + 1}.` }; }
         if (input.text != null && String(input.text).trim()) p.steps[i].text = String(input.text).slice(0, 300);
         const done = input.done !== false;

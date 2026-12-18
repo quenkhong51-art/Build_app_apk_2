@@ -903,5 +903,13 @@
 "Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế.",
 "không phản hồi (treo)",
 "Chờ API phản hồi tối đa (giây)",
-"Quá thời gian này mà API không gửi gì thì coi là treo: huỷ và thử lại, trong nhóm API thì chuyển ngay sang API kế (30–300, mặc định 90)"
+"Quá thời gian này mà API không gửi gì thì coi là treo: huỷ và thử lại, trong nhóm API thì chuyển ngay sang API kế (30–300, mặc định 90)",
+"Chạy tiếp mà không cần tin nhắn? Octopus sẽ làm tiếp việc đang dở.",
+"Có",
+"Chạy tiếp",
+"bạn bấm Chạy tiếp",
+"Tự huỷ khi API không phản hồi",
+"API im lặng quá lâu thì coi là treo: huỷ và thử lại, trong nhóm API thì chuyển ngay sang API kế. Tắt: chờ đến khi API trả lời hoặc bạn bấm ■",
+"Thời gian chờ API (giây)",
+"Mặc định 180 giây (3 phút), từ 30 đến 3600"
 ]
