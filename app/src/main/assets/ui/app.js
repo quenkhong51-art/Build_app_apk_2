@@ -2009,7 +2009,7 @@ function syncSettingDeps() {
   show('row-stuckevery', as);
   show('row-stuckmodel', as);
 }
-const SEC_IC = { 'sec-groups': '⇄', 'sec-models': '✦', 'sec-linux': '⌨', 'sec-root': '#', 'sec-perm': '🔒', 'sec-me': '☺', 'sec-ui': '◐', 'sec-tools': '🧩', 'sec-skills': '📘', 'sec-patches': '🛠', 'sec-audit': '📋', 'sec-compact': '🗜', 'sec-sched': '⏰', 'sec-phone': '📱', 'sec-adv': '⚙' };
+const SEC_IC = { 'sec-groups': '🔀', 'sec-models': '🤖', 'sec-linux': '💻', 'sec-root': '🔑', 'sec-perm': '🔒', 'sec-me': '👤', 'sec-ui': '🎨', 'sec-tools': '🧩', 'sec-skills': '📘', 'sec-patches': '🛠️', 'sec-audit': '📋', 'sec-compact': '📦', 'sec-sched': '⏰', 'sec-phone': '📱', 'sec-adv': '⚙️' };
 function polishSettings() {
   // giao diện Cài đặt: biểu tượng nhóm, ô chọn xuống dòng riêng, mô tả gọn 2 dòng (chạm để xem đủ)
   const body = document.getElementById('set-body'); if (!body) return;
