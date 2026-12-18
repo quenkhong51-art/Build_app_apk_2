@@ -545,7 +545,7 @@ with sync_playwright() as p:
     check(stall["by"] == "A" and stall["ms"] < 12000, f"API treo → huỷ sau giới hạn chờ và chuyển sang API kế ({stall['ms']} ms)")
     check(stall["cool"] == ["gpH"] and stall["short"] == "không phản hồi (treo)", "API treo được cho tạm nghỉ, lý do ngắn 'không phản hồi (treo)': " + str(stall["short"]))
     check(nh == 2, f"API treo KHÔNG thử lại cùng API trong nhóm (1 lần ở nhóm + 1 lần ở bài thử Dừng): {nh}")
-    check("đang thử API 2" in stall["msg"], "khung chat báo đang chuyển sang API 2: " + stall["msg"][:80])
+    check("đang thử API" not in stall["msg"], "khung chat KHÔNG hiện chữ 'đang thử API 2', vẫn chỉ 'Đang suy nghĩ…': " + stall["msg"][:80])
     check(stall["stopAborted"] and stall["stopMs"] < 5000, f"bấm Dừng khi API treo vẫn dừng ngay ({stall['stopMs']} ms)")
     check(stall["logged"], "trang Kiểm tra ghi lý do API treo")
     th = pg.evaluate("""(() => { runs[chat.id] = {live: null, toolsRunning: new Set(), approval: null, callT0: Date.now() - 65000}; render();

@@ -1676,8 +1676,6 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
           hook('api', `⏸ ${name} tạm nghỉ ${Math.round(coolMs / 1000)} giây vì lỗi tạm — chuyển sang API kế (nhóm «${g.name}»)`, whyLog);
         }
         if (API_HOOK.save) try { API_HOOK.save(); } catch (x) {}
-        const nx = ms[i + 1];
-        if (nx) try { ctl && ctl.onWait && ctl.onWait(`API ${i + 1} «${name}» ${e && e.stall ? 'không phản hồi' : apiShortWhy(e)} — đang thử API ${i + 2} «${(nx.name || '').trim() || nx.model || ''}»…`); } catch (x) {}
         break;
       }
     }
