@@ -1418,10 +1418,12 @@ function bingUrl(href) {   // https://www.bing.com/ck/a?…&u=a1aHR0cHM6Ly9… �
 function parseBing(html) {
   const doc = _sDoc(html);
   return [...doc.querySelectorAll('li.b_algo')].slice(0, 10).map(el => {
-    const a = el.querySelector('h2 a'); if (!a) return null;
-    const sn = el.querySelector('.b_caption p, p.b_lineclamp2, p.b_lineclamp3, p.b_lineclamp4, p');
-    return { title: _sClean(a.textContent), url: bingUrl(a.getAttribute('href') || ''), snippet: sn ? _sClean(sn.textContent) : '' };
-  }).filter(x => x && /^https?:\/\//.test(x.url));
+    // Bing đổi cấu trúc theo máy: <h2><a>tiêu đề</a></h2> (bản cũ) hoặc <div class="b_algoheader"><a><h2>tiêu đề</h2></a></div> (bản điện thoại hiện nay)
+    const h2 = el.querySelector('h2');
+    const a = (h2 && (h2.querySelector('a[href]') || h2.closest('a[href]'))) || el.querySelector('.b_algoheader a[href]') || el.querySelector('a.tilk[href]'); if (!a) return null;
+    const sn = el.querySelector('.b_caption p, p.b_lineclamp2, p.b_lineclamp3, p.b_lineclamp4, .b_snippet, p');
+    return { title: _sClean((h2 || a).textContent), url: bingUrl(a.getAttribute('href') || ''), snippet: sn ? _sClean(sn.textContent) : '' };
+  }).filter(x => x && x.title && /^https?:\/\//.test(x.url));
 }
 function parseMojeek(html) {
   const doc = _sDoc(html);
@@ -1431,7 +1433,9 @@ function parseMojeek(html) {
     return { title: _sClean(a.textContent), url: a.getAttribute('href') || '', snippet: sn ? _sClean(sn.textContent) : '' };
   }).filter(x => x && /^https?:\/\//.test(x.url));
 }
-const _sBlocked = t => /anomaly-modal|g-recaptcha|challenge-form|captcha/i.test(String(t || '').slice(0, 200000));
+const _sBlocked = t => /anomaly-modal|g-recaptcha|challenge-form|captcha|bots use DuckDuckGo too|confirm this search was made by a human|sending automated queries/i.test(String(t || '').slice(0, 200000));
+/** Trang ghi rõ là KHÔNG có kết quả (khác với trang không đọc được). */
+const _sNoResults = t => /class="no-results|No results found for|Không tìm thấy kết quả|class="b_no"|There are no results for/i.test(String(t || ''));
 /** Trả { items, ok, tried }: ok = có nguồn trả lời bình thường (kể cả 0 kết quả); tried = các nguồn đã thử và kết quả. */
 async function webSearch(q) {
   const enc = encodeURIComponent(q), H = { 'User-Agent': UA, 'Accept-Language': 'vi,en;q=0.8', 'Accept': 'text/html,application/xhtml+xml' };
@@ -1450,7 +1454,8 @@ async function webSearch(q) {
     if (_sBlocked(r.text)) { tried.push(`${s.name}: trang chống bot`); continue; }
     let items = []; try { items = s.parse(r.text); } catch (e) {}
     if (items.length) return { items, ok: true, tried: tried.concat(`${s.name}: ${items.length} kết quả`) };
-    ok = true; tried.push(`${s.name}: 0 kết quả`);
+    if (_sNoResults(r.text)) { ok = true; tried.push(`${s.name}: không có kết quả`); continue; }   // trang ghi rõ không có kết quả
+    tried.push(`${s.name}: trang không đọc được kết quả`);   // trả 200 nhưng không đúng dạng (đổi giao diện, trang chặn lạ) → thử nguồn sau, không coi là "không có kết quả"
   }
   return { items: [], ok, tried };
 }

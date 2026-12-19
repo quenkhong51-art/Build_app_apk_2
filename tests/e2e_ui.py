@@ -2519,6 +2519,32 @@ with sync_playwright() as p:
     check(sa["stopped"] == "stopped", f"bấm dừng agent chính thì việc phụ nền cũng dừng: {sa['stopped']}")
     check(sa["pill"] not in ("", "0"), f"ô đếm chạy nền trên khung nhắn tin tính cả việc phụ: {sa['pill']}")
 
+    print("== Tìm kiếm web: đọc đúng trang thật của Bing, nhận ra trang chống bot")
+    ws2 = pg.evaluate(r"""(async () => { const orig = Host.http, T = TOOLS.find(t => t.name === 'web_search');
+      // trang Bing thật trên điện thoại (12/2026): tiêu đề <h2> nằm TRONG link ở .b_algoheader
+      const li = (u, t, sn, site) => '<li class="b_algo" data-id iid=SERP.5270><div class="b_tpcn"><a class="tilk" aria-label="' + site + '" RedirectUrl="" tabindex="-1" href="' + u + '" h="ID=SERP,5097.1"><div class="tptxt"><div class="tptt">' + site + '</div><div class="tpmeta"><div class="b_attribution" tabindex="-1"><cite>https://<strong>' + site + '</strong></cite></div></div></div></a></div><div class="b_algoheader"><a href="' + u + '" h="ID=SERP,5097.2"><h2>' + t + '</h2></a></div><div class="b_caption"><p class="b_lineclamp3" data-rslinkclamp-iid=""><span class="news_dt">1 ngày trước</span>&nbsp;&#0183;&#32;' + sn + '</p></div></li>';
+      const bing = '<html><head><title>tin công nghệ - Tìm kiếm</title></head><body><ol id="b_context"></ol><ol id="b_results">' +
+        li('https://vietnamnet.vn/cong-nghe', '<strong>C&#244;ng nghệ</strong> - Cập nhật <strong>tin C&#244;ng nghệ mới nhất</strong> 24/7', 'Tin tức C&#244;ng nghệ - Đọc tin về c&#244;ng nghệ', 'vietnamnet.vn') +
+        li('https://www.24h.com.vn/cong-nghe-thong-tin-c55.html', '<strong>C&#244;ng nghệ</strong> - <strong>Tin tức</strong>, thủ thuật', 'Khám phá thế giới khoa học công nghệ', '24h.com.vn') + '</ol></body></html>';
+      const duck = '<!DOCTYPE html><html><head><title>DuckDuckGo</title></head><body><div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div><div class="anomaly-modal__description">Please complete the following challenge to confirm this search was made by a human.</div></body></html>';
+      const out = {};
+      try {
+        Host.http = (m, u) => Promise.resolve(/duckduckgo/.test(u) ? { status: /^GET/.test(m) ? 200 : 202, text: duck } : /bing\.com/.test(u) ? { status: 200, text: bing } : { status: 403, text: 'Sorry your network appears to be sending automated queries' });
+        const r = await T.run(null, { query: 'tin công nghệ mới nhất hôm nay' });
+        out.err = !!r.isError; out.items = (r.view && r.view.items || []).map(x => [x.title, x.url, x.snippet]);
+        // mọi nguồn trả 200 nhưng trang lạ → báo lỗi rõ, KHÔNG báo "Không có kết quả"
+        Host.http = () => Promise.resolve({ status: 200, text: '<html><body><div id="app"></div></body></html>' });
+        const u = await T.run(null, { query: 'abc' }); out.unk = u.text; out.unkErr = !!u.isError;
+        // DuckDuckGo ghi rõ không có kết quả → mới báo "Không có kết quả."
+        Host.http = (m, u2) => Promise.resolve(/duckduckgo\.com\/html/.test(u2) ? { status: 200, text: '<div class="no-results">No results.</div>' } : { status: 403, text: '' });
+        const n = await T.run(null, { query: 'zzqxqzzqx' }); out.none = n.text; out.noneErr = !!n.isError;
+      } finally { Host.http = orig; }
+      return out; })()""")
+    check(not ws2["err"] and len(ws2["items"]) == 2 and ws2["items"][0][1] == "https://vietnamnet.vn/cong-nghe" and ws2["items"][0][0] == "Công nghệ - Cập nhật tin Công nghệ mới nhất 24/7", f"đọc đúng kết quả Bing theo trang thật (tiêu đề nằm trong link): {ws2['items']}")
+    check(ws2["items"] and "Tin tức Công nghệ" in ws2["items"][0][2], f"lấy được đoạn trích của Bing: {ws2['items'][:1]}")
+    check(ws2["unkErr"] and "Không có kết quả" not in ws2["unk"] and "không đọc được" in ws2["unk"], f"trang lạ không đọc được → báo lỗi rõ thay vì 'Không có kết quả': {ws2['unk']}")
+    check(ws2["none"] == "Không có kết quả." and not ws2["noneErr"], f"chỉ báo 'Không có kết quả' khi trang ghi rõ không có: {ws2['none']}")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});
