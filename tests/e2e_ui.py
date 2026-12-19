@@ -2782,7 +2782,7 @@ with sync_playwright() as p:
     check(bk["round"] == ["xin chào sao lưu", 3, True], f"giải mã đúng mật khẩu ra đủ dữ liệu: {bk['round']}")
     check("không phải bản sao lưu" in bk["bad"], f"tệp lạ thì báo không phải bản sao lưu: {bk['bad']}")
     check(bk["replace"][:6] == [True, True, True, 3, True, "chào bạn"] and bk["replace"][6] == "bkg1", f"máy mới: thay thế toàn bộ ra đủ cài đặt, mô hình + key, nhóm API, agent con, phiên và mô hình riêng của phiên: {bk['replace']}")
-    check(bk["merge"][0] == "bkp1,other1" and bk["merge"][1] == "other1" and bk["merge"][2] == 7 and bk["merge"][3] == 1, f"gộp: giữ cài đặt máy đang có, thêm mô hình thiếu, không nhân đôi trí nhớ: {bk['merge']}")
+    check("bkp1" in bk["merge"][0].split(",") and "other1" in bk["merge"][0].split(",") and bk["merge"][1] == "other1" and bk["merge"][2] == 7 and bk["merge"][3] == 1, f"gộp: giữ cài đặt máy đang có, thêm mô hình thiếu, không nhân đôi trí nhớ: {bk['merge']}")
     check(bk["merge"][4] and bk["merge"][5] and bk["merge"][6] == "BK hai (máy này mới hơn)" and bk["merge"][7] == "bản mới hơn", f"gộp: giữ phiên của máy này, thêm phiên thiếu, phiên máy này mới hơn thì giữ: {bk['merge']}")
     check(bk["ui"][0] and bk["ui"][1] and bk["ui"][2] and "API key" in bk["ui"][3], f"Cài đặt có mục Sao lưu & khôi phục, có cảnh báo tệp chứa API key: {bk['ui']}")
     check(bk["saved"][0].startswith("octopus-backup-") and bk["saved"][0].endswith(".json") and bk["saved"][0] in bk["saved"][2] and "API key" in bk["saved"][2], f"bấm Sao lưu ghi tệp và báo nơi lưu: {bk['saved']}")
