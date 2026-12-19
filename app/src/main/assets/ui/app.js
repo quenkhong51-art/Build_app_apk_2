@@ -67,7 +67,7 @@ $('#btn-plus').innerHTML = IC.plus; $('#btn-mic').innerHTML = IC.mic; $('#set-ba
 $('.logo-sm').innerHTML = IC.octo; $('.ic-new').outerHTML = IC.newc; $('.ic-gear').outerHTML = IC.gear;
 
 /* ───── trạng thái ───── */
-const DEFAULTS = { uiLang: 'auto', profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 100, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
+const DEFAULTS = { uiLang: 'auto', profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 100, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, subUnlimited: false, selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
 const loadJSON = (n, d) => { try { const v = Host.read(n); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
 let settings = Object.assign({}, DEFAULTS, loadJSON('settings.json', {}));
 let index = loadJSON('chats.json', []);          // [{id,title,updated}]
@@ -2514,7 +2514,8 @@ function renderSettings() {
   <div class="grp">
     <div class="row"><div class="rl">Không giới hạn số bước<small>Agent chạy tới khi tự xong việc — bấm ■ để dừng bất cứ lúc nào</small></div><div class="sw ${settings.unlimitedSteps ? 'on' : ''}" id="s-unlim"></div></div>
     <div class="row sub" id="row-steps" style="${settings.unlimitedSteps ? 'display:none' : ''}"><div class="rl">Số bước tối đa mỗi lượt</div><input type="number" id="s-steps" min="1" value="${settings.maxSteps}"></div>
-    <div class="row"><div class="rl">Số bước tối đa của agent con<small>Giới hạn bước cho mỗi việc phụ giao qua spawn_agent (mặc định 50). Agent có thể đặt riêng thấp hơn khi gọi</small></div><input type="number" id="s-substeps" min="1" max="200" value="${+settings.subAgentSteps || 50}"></div>
+    <div class="row"><div class="rl">Không giới hạn số bước của agent con<small>Agent con chạy tới khi tự xong việc — bấm ■ hoặc Dừng để dừng bất cứ lúc nào</small></div><div class="sw ${settings.subUnlimited ? 'on' : ''}" id="s-subunlim"></div></div>
+    <div class="row sub" id="row-substeps" style="${settings.subUnlimited ? 'display:none' : ''}"><div class="rl">Số bước tối đa của agent con<small>Giới hạn bước cho mỗi việc phụ giao qua spawn_agent (mặc định 50). Agent có thể đặt riêng thấp hơn khi gọi</small></div><input type="number" id="s-substeps" min="1" max="200" value="${+settings.subAgentSteps || 50}"></div>
     <div class="row"><div class="rl">Cho agent sửa mã nguồn app (nâng cao)<small>Khi BẬT, agent có công cụ tự đọc/sửa/thêm/xoá mã nguồn của chính app (app.js, agent.js, native.js, css, html) rồi nạp lại để áp dụng — thêm tính năng, sửa prompt, mô tả tool, thêm nút… theo lời bạn. Rủi ro: sửa sai có thể hỏng giao diện (app tự khôi phục bản gốc nếu không khởi động được; hoặc dùng "Khôi phục mã nguồn gốc")</small></div><div class="sw ${settings.selfEdit ? 'on' : ''}" id="s-selfedit"></div></div>
     <div class="row sub" id="row-srcreset" style="${settings.selfEdit ? '' : 'display:none'}"><div class="rl">Khôi phục mã nguồn gốc<small>Bỏ mọi chỉnh sửa, về bản đi kèm APK</small></div><button class="btn" id="s-srcreset" style="color:var(--err)">Khôi phục</button></div>
     <div class="row"><div class="rl">max_tokens</div><input type="number" id="s-maxtok" value="${settings.maxTokens}"></div>
@@ -2716,6 +2717,12 @@ function renderSettings() {
     settings.unlimitedSteps = on; saveSettings();
     $('#row-steps').style.display = on ? 'none' : '';
     toast(on ? 'Không giới hạn số bước — bấm ■ để dừng' : 'Tối đa ' + settings.maxSteps + ' bước mỗi lượt');
+  };
+  if ($('#s-subunlim')) $('#s-subunlim').onclick = e => {
+    const on = e.currentTarget.classList.toggle('on');
+    settings.subUnlimited = on; saveSettings();
+    $('#row-substeps').style.display = on ? 'none' : '';
+    toast(on ? 'Agent con không giới hạn số bước — bấm ■ để dừng' : 'Agent con tối đa ' + (+settings.subAgentSteps || 50) + ' bước');
   };
   $('#s-screen').onclick = e => { e.currentTarget.classList.toggle('on'); settings.keepScreen = e.currentTarget.classList.contains('on'); saveSettings(); Host.call('keepScreen', settings.keepScreen); };
   if ($('#s-overlay-st')) { const on = !!Host.call('canOverlay'); const st = $('#s-overlay-st'); st.textContent = on ? 'Đã bật' : 'Cấp quyền'; st.classList.toggle('ok', on); }

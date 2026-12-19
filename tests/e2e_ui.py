@@ -2545,6 +2545,32 @@ with sync_playwright() as p:
     check(ws2["unkErr"] and "Không có kết quả" not in ws2["unk"] and "không đọc được" in ws2["unk"], f"trang lạ không đọc được → báo lỗi rõ thay vì 'Không có kết quả': {ws2['unk']}")
     check(ws2["none"] == "Không có kết quả." and not ws2["noneErr"], f"chỉ báo 'Không có kết quả' khi trang ghi rõ không có: {ws2['none']}")
 
+    print("== Công tắc không giới hạn số bước của agent con")
+    pg.evaluate("closeAll(); settings.subUnlimited=false; settings.subAgentSteps=50; saveSettings(); openSettings('adv')"); pg.wait_for_timeout(300)
+    su = pg.evaluate(r"""(async () => {
+      const out = {};
+      const sw = document.getElementById('s-subunlim'), row = document.getElementById('row-substeps');
+      out.has = !!sw && !!row; out.vis0 = row && row.style.display !== 'none';
+      sw.click(); out.on = settings.subUnlimited === true && /"subUnlimited":true/.test(Host.read('settings.json') || ''); out.hid = row.style.display === 'none';
+      const origStart = AgentRun.prototype.start, seen = [];
+      AgentRun.prototype.start = async function () { seen.push(this._maxSteps); this.chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'xong' }] }); };
+      try {
+        const c = newChat(); c.title = 'SU thử'; saveChat(c);
+        const hooks = { onToolStart() {}, onToolEnd() {}, onRetry() {}, onChange() {}, onStream() {}, onPrompt() {}, onDebug() {} };
+        const r = new AgentRun(c, chatSettings(c), hooks);
+        await r.runTool({ id: 'u1', name: 'spawn_agent', input: { task: 'việc A' } });
+        await r.runTool({ id: 'u2', name: 'spawn_agent', input: { task: 'việc B', max_steps: 5 } });
+        sw.click(); out.off = settings.subUnlimited === false && row.style.display !== 'none';
+        await r.runTool({ id: 'u3', name: 'spawn_agent', input: { task: 'việc C' } });
+        deleteChats([c.id]);
+      } finally { AgentRun.prototype.start = origStart; }
+      out.seen = seen.map(x => x === Infinity ? 'inf' : x);
+      closeAll(); return out; })()""")
+    check(su["has"] and su["vis0"], f"Cài đặt › Nâng cao có công tắc không giới hạn số bước của agent con: {su}")
+    check(su["on"] and su["hid"], f"bật công tắc: lưu cài đặt và ẩn ô số bước tối đa: {su}")
+    check(su["seen"][:2] == ["inf", "inf"], f"khi bật, agent con chạy không giới hạn bước (kể cả khi agent tự đặt số bước): {su['seen']}")
+    check(su["off"] and su["seen"][2:] == [50], f"tắt công tắc: hiện lại ô số bước, agent con quay về giới hạn 50: {su}")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});

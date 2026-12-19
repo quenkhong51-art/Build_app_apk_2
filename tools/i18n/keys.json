@@ -974,5 +974,9 @@
 "Đã tạo nhóm chat {}",
 "Đã lưu nhóm chat {}",
 "Đã nhân bản nhóm ({} đoạn chat)",
-"Tuỳ chọn"
+"Tuỳ chọn",
+"Không giới hạn số bước của agent con",
+"Agent con chạy tới khi tự xong việc — bấm ■ hoặc Dừng để dừng bất cứ lúc nào",
+"Agent con không giới hạn số bước — bấm ■ để dừng",
+"Agent con tối đa {} bước"
 ]

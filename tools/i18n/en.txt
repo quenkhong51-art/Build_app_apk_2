@@ -975,3 +975,7 @@
 973|Saved chat group {}
 974|Group duplicated ({} chats)
 975|Options
+976|No step limit for sub-agents
+977|Sub-agents run until they finish — tap ■ or Stop to stop them any time
+978|Sub-agents have no step limit — tap ■ to stop
+979|Sub-agents: at most {} steps

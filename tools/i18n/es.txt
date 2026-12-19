@@ -975,3 +975,7 @@
 973|Grupo {} guardado
 974|Grupo duplicado ({} chats)
 975|Opciones
+976|Sin límite de pasos para subagentes
+977|Los subagentes siguen hasta terminar — toca ■ o Detener para pararlos cuando quieras
+978|Subagentes sin límite de pasos — toca ■ para parar
+979|Subagentes: como máximo {} pasos

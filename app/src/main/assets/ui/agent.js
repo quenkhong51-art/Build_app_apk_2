@@ -2492,7 +2492,7 @@ class AgentRun {
       const childHooks = Object.assign({}, this.h, { onStream: () => {}, onChange: () => {}, onPrompt: () => {}, onDebug: () => {}, onRetry: () => {}, onCallStart: () => {} });   // không stream/ghi vào UI & Kiểm tra của agent cha
       const child = new AgentRun(sub, this.settings, childHooks);   // dùng chung mô hình của phiên
       child._depth = (this._depth || 0) + 1;
-      child._maxSteps = Math.min(Math.max(3, +maxSteps || +this.settings.subAgentSteps || 50), 200);
+      child._maxSteps = this.settings.subUnlimited ? Infinity : Math.min(Math.max(3, +maxSteps || +this.settings.subAgentSteps || 50), 200);   // công tắc “Không giới hạn số bước của agent con”: chạy tới khi xong (vẫn dừng được)
       this._children = this._children || []; this._children.push(child);
       if (job) { job.child = child; if (job.stopReq) child.stop(); }
       try { await child.start(); } finally { SETTINGS = this.settings; }
