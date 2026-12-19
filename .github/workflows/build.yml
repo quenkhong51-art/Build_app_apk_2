@@ -23,6 +23,9 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
       - name: Kiểm tra cú pháp JS
         run: for f in app/src/main/assets/ui/*.js app/src/main/assets/browser/*.js; do node --check "$f"; done
+      - name: Thăm dò nguồn tìm kiếm web (chỉ in thông tin)
+        continue-on-error: true
+        run: python3 tools/probe_search.py
       - name: Kiểm thử proxy Kaggle (chống tràn ngữ cảnh)
         run: |
           pip install -q aiohttp
