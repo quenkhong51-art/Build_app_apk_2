@@ -28,6 +28,7 @@ const IC = {
   back: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
   gear: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   dots: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>',
+  vdots: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>',
   chev: '<svg class="chev-s" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>',
   octo: '<svg viewBox="0 0 48 48" width="100%" height="100%" fill="currentColor"><path d="M24 5c-8.6 0-14.2 6-14.2 13.7 0 4.6 1.8 7.9 4.4 10.1h19.6c2.6-2.2 4.4-5.5 4.4-10.1C38.2 11 32.6 5 24 5z"/><path d="M14.5 27.6c-1.8 4.3-4.6 6.8-7.8 7.5-1.1.3-.9 1.9.3 1.8 4.6-.3 8.2-3.3 10.3-8.1zM18.4 28.7c-.4 5.3-2.4 9.2-5.3 11.3-.9.7-.2 2 .9 1.5 4-1.9 6.6-6.4 7.1-12.5zM22.6 29c.1 5.2-.4 9.6-1.7 12.5-.4 1 .9 1.7 1.6.8 2-2.9 3-7.5 3-13.3zM26 29c.5 6.1 3.2 10.6 7.1 12.5 1.1.5 1.8-.8.9-1.5-2.9-2.1-4.9-6-5.3-11.3zM30.1 28.8c2.1 4.8 5.7 7.8 10.3 8.1 1.2.1 1.4-1.5.3-1.8-3.2-.7-6-3.2-7.8-7.5z"/><circle cx="19" cy="18" r="2.6" fill="var(--bg)"/><circle cx="29" cy="18" r="2.6" fill="var(--bg)"/></svg>',
   spark: '<svg class="spark" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l1.6 6.4L20 7l-4.7 4.6L20 17l-6.4-1.4L12 22l-1.6-6.4L4 17l4.7-5.4L4 7l6.4 1.4z"/></svg>',
@@ -1363,7 +1364,7 @@ function renderDrawer() {
   }
   const pinMark = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" style="vertical-align:-1px;margin-right:4px"><path d="M9 4h6l-1 7 3 3v1H7v-1l3-3z"/><path d="M12 15v5"/></svg>';
   const sel = drSel, ck = id => `<i class="dr-ck${sel && sel.has(id) ? ' on' : ''}"></i>`;
-  const row = (x, sub) => `<div class="dr-i${chat && chat.id === x.id ? ' on' : ''}${sel && sel.has(x.id) ? ' sel' : ''}" data-open="${x.id}">${sel ? ck(x.id) : ''}${runs[x.id] ? '<i class="run"></i>' : ''}<span>${x.pin ? pinMark : ''}${esc(x.title)}${sub ? `<small class="dr-sub">${esc(sub)}</small>` : ''}</span>${sel ? '' : `<button class="dots" data-menu="${x.id}">${IC.dots}</button>`}</div>`;
+  const row = (x, sub) => `<div class="dr-i${chat && chat.id === x.id ? ' on' : ''}${sel && sel.has(x.id) ? ' sel' : ''}" data-open="${x.id}">${sel ? ck(x.id) : ''}${runs[x.id] ? '<i class="run"></i>' : ''}<span>${x.pin ? pinMark : ''}${esc(x.title)}${sub ? `<small class="dr-sub">${esc(sub)}</small>` : ''}</span>${sel ? '' : `<button class="dots" data-menu="${x.id}" aria-label="Tuỳ chọn">${IC.vdots}</button>`}</div>`;
   const chevD = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
   const chevU = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>';
   // >N thì có nút: chưa bung → "Xem tất cả" + số còn lại; đã bung → "Thu gọn".
@@ -1537,7 +1538,7 @@ function projEditor(p) {
 }
 function openProjects() {
   const cur = curProj();
-  sheet(`<h3>Nhóm chat</h3>` + projSorted().map(p => `<div class="pj-row${p.id === cur.id ? ' on' : ''}"><button class="pj-go" data-s="go:${p.id}"><span class="oi">${MI.folder}</span><span class="ot"><b>${p.pin ? '📌 ' : ''}${esc(p.name)}</b><small>${projCount(p.id)} đoạn chat${p.instructions ? ' · có hướng dẫn riêng' : ''}</small></span>${p.id === cur.id ? '<i class="pj-ok">✓</i>' : ''}</button><button class="pj-dots" data-keep="pm:${p.id}" aria-label="Tuỳ chọn">${IC.dots}</button></div>`).join('') +
+  sheet(`<h3>Nhóm chat</h3>` + projSorted().map(p => `<div class="pj-row${p.id === cur.id ? ' on' : ''}"><button class="pj-go" data-s="go:${p.id}"><span class="oi">${MI.folder}</span><span class="ot"><b>${p.pin ? '📌 ' : ''}${esc(p.name)}</b><small>${projCount(p.id)} đoạn chat${p.instructions ? ' · có hướng dẫn riêng' : ''}</small></span>${p.id === cur.id ? '<i class="pj-ok">✓</i>' : ''}</button><button class="pj-dots" data-keep="pm:${p.id}" aria-label="Tuỳ chọn">${IC.vdots}</button></div>`).join('') +
     `<button class="opt" data-s="new"><span class="oi">+</span><span class="ot"><b>Nhóm mới…</b></span></button>`, async s => {
     if (s === 'new') { const p = await createProject(); if (p) { switchProject(p.id); toast('Đã tạo nhóm chat ' + p.name); } return; }
     if (s.startsWith('go:')) switchProject(s.slice(3));
@@ -1882,7 +1883,7 @@ async function filesList() {
   fsSortRows(rows);
   fsSortBtn();
   const up = files.cwd !== '/' ? `<div class="f-i" data-fsup="1"><span class="fi-ic">↩</span><span class="fi-n">..</span></div>` : '';
-  const body = rows.map(e => `<div class="f-i" data-fsname="${esc(e.name)}" data-fstype="${e.type}"><span class="fi-ic">${e.type === 'd' ? MI.folder : fsIcon(e.name)}</span><span class="fi-n">${esc(e.name)}</span><span class="fi-s">${fsSizeLabel(e)}</span><button class="fi-m" data-fsmenu="${esc(e.name)}" data-fstype="${e.type}">${IC.dots}</button></div>`).join('');
+  const body = rows.map(e => `<div class="f-i" data-fsname="${esc(e.name)}" data-fstype="${e.type}"><span class="fi-ic">${e.type === 'd' ? MI.folder : fsIcon(e.name)}</span><span class="fi-n">${esc(e.name)}</span><span class="fi-s">${fsSizeLabel(e)}</span><button class="fi-m" data-fsmenu="${esc(e.name)}" data-fstype="${e.type}">${IC.vdots}</button></div>`).join('');
   lst.innerHTML = up + (body || (up ? '' : '<div class="f-load">Thư mục trống</div>'));
   if (r.exitCode && (r.stderr || '').trim()) lst.innerHTML += `<div class="f-load err">${esc(r.stderr.slice(0, 300))}</div>`;
   fsTidyBtn();

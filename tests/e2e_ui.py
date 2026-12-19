@@ -2394,6 +2394,13 @@ with sync_playwright() as p:
     check(pr["a"] not in mv["shown"] and pr["d"] in mv["shown"], "ngăn kéo chỉ hiện phiên của nhóm đang mở")
     subs = pg.evaluate("(() => [...document.querySelectorAll('#dr-list .dr-i .dr-sub')].length)()")
     check(subs == 0, f"dòng phiên không có chữ phụ thừa khi không tìm kiếm ({subs})")
+    fd = pg.evaluate("""(() => { const c = newChat(); c.title = 'PJ Mở trang thời tiết Hà Nội trong tuần này và tóm tắt nhiệt độ từng ngày'; c.messages.push({role:'user', content:[{type:'text', text:'x'}]}); saveChat(c); renderDrawer();
+      const r = document.querySelector(`#dr-list [data-open="${c.id}"]`), sp = r.querySelector('span'), cs = getComputedStyle(sp);
+      const cx = [...r.querySelectorAll('.dots circle')].map(x => x.getAttribute('cx'));
+      return { to: cs.textOverflow, mask: (cs.webkitMaskImage || cs.maskImage || ''), cx, long: sp.scrollWidth > sp.clientWidth }; })()""")
+    check(fd["to"] == "clip" and "gradient" in fd["mask"] and fd["long"], f"tên phiên dài mờ dần ở cuối, không có dấu …: {fd}")
+    check(fd["cx"] == ["12", "12", "12"], f"nút menu của phiên là 3 chấm dọc: {fd['cx']}")
+    pg.screenshot(path=f"{SHOTS}/set_9_groups_fade.png")
     pg.click("#dr-proj")
     pg.wait_for_timeout(250)
     pg.screenshot(path=f"{SHOTS}/set_9_groups_sheet.png")
