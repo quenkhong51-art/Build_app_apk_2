@@ -350,21 +350,26 @@ public class BrowserPane extends LinearLayout {
     }
 
     /** Thông tin thẻ cho agent (thẻ khoá: ẩn url/tiêu đề). */
+    /** Danh sách thẻ. PHẢI gọi trên luồng giao diện (getTitle/getUrl của WebView chỉ chạy trên luồng UI —
+     *  bản cũ gọi từ luồng nền nên lỗi ngay thẻ đầu và trả danh sách rỗng/thiếu). */
     String tabsJson() {
         JSONArray arr = new JSONArray();
-        try {
-            for (WebView w : tabs) {
+        for (WebView w : new java.util.ArrayList<>(tabs)) {
+            try {
                 JSONObject o = new JSONObject();
                 boolean lk = locked.contains(w);
                 o.put("label", tabNo.get(w));
                 o.put("locked", lk);
                 o.put("main", w == mainTab);
                 o.put("active", w == agentTab);
-                o.put("title", lk ? "(thẻ khoá)" : (w.getTitle() == null ? "" : w.getTitle()));
-                o.put("url", lk ? "" : (w.getUrl() == null ? "" : w.getUrl()));
+                o.put("shown", w == web);
+                String t = "", u = "";
+                try { t = w.getTitle() == null ? "" : w.getTitle(); u = w.getUrl() == null ? "" : w.getUrl(); } catch (Exception ignored) {}
+                o.put("title", lk ? "(thẻ khoá)" : t);
+                o.put("url", lk ? "" : u);
                 arr.put(o);
-            }
-        } catch (Exception ignored) {}
+            } catch (Exception ignored) {}
+        }
         return arr.toString();
     }
 

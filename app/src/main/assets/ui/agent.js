@@ -1198,7 +1198,7 @@ esac`;
   },
   {
     name: 'browser_tab', icon: '🗂',
-    description: 'Quản lý THẺ trình duyệt (tối đa 10 thẻ). action: "list" xem các thẻ (nhãn #N, tiêu đề, khoá?), "new" mở thẻ mới cho bạn (có thể kèm url), "switch" chuyển sang thẻ #N để làm việc, "close" đóng thẻ #N. BẠN KHÔNG đọc/đóng/chuyển được thẻ KHOÁ (🔒) của người dùng — đó là thẻ riêng tư. Thẻ #1 là thẻ chính của bạn (không đóng được). Khi cần nhiều việc web song song thì mở thêm thẻ.',
+    description: 'Quản lý THẺ trình duyệt (tối đa 10 thẻ). action: "list" xem các thẻ (nhãn #N, tiêu đề, khoá?), "new" mở thẻ mới cho bạn (có thể kèm url), "switch" chuyển sang thẻ #N để làm việc, "close" đóng thẻ #N. BẠN KHÔNG đọc/đóng/chuyển được thẻ KHOÁ (🔒) của người dùng — đó là thẻ riêng tư. Thẻ #1 là thẻ chính của bạn (không đóng được). Khi cần nhiều việc web song song thì mở thêm thẻ. Người dùng hỏi về các thẻ đang mở thì gọi list trước rồi trả lời theo kết quả.',
     input_schema: S({ action: { type: 'string', enum: ['list', 'new', 'switch', 'close'] }, label: { type: 'integer' }, url: { type: 'string' } }, ['action']),
     label: i => (i.action || '') + (i.label != null ? ' #' + i.label : ''), verb: 'Thẻ',
     run: (chat, i) => browserTool('tab_' + (i.action || 'list'), { label: i.label, url: i.url }, chat),
@@ -1332,7 +1332,7 @@ const TOOL_DESC_EN = {
   web_search: 'Quick web search (DuckDuckGo), returns titles, links, snippets.',
   web_fetch: 'Fetch a URL (no JavaScript) and return the content as text. Use for static pages, documents, JSON APIs.',
   browser_navigate: 'Open a URL (or a search keyword) in the built-in browser the user can see. Then use browser_read.',
-  browser_tab: 'Manage browser TABS (up to 10). action: "list" to see tabs (label #N, title, locked?), "new" to open your own new tab (optional url), "switch" to tab #N, "close" tab #N. You CANNOT read/close/switch to a LOCKED (🔒) tab — those are the user\'s private tabs. Tab #1 is your main tab (cannot be closed). Open more tabs when you need parallel web work.',
+  browser_tab: 'Manage browser TABS (up to 10). action: "list" to see tabs (label #N, title, locked?), "new" to open your own new tab (optional url), "switch" to tab #N, "close" tab #N. You CANNOT read/close/switch to a LOCKED (🔒) tab — those are the user\'s private tabs. Tab #1 is your main tab (cannot be closed). Open more tabs when you need parallel web work. When the user asks about open tabs, call list first and answer from its result.',
   browser_read: 'Read the open page: text + a list of interactive elements with index [i] to click/type.',
   browser_click: 'Click an element by its index from browser_read (or a CSS selector).',
   browser_type: 'Type text into a field by index (or selector). submit=true to press Enter/submit the form.',
@@ -1534,8 +1534,8 @@ async function browserTool(cmd, args, chat) {
   }
   if (cmd === 'download' && res) return { text: `Đã tải xuống ${res.name} (${res.size} byte)\nĐường dẫn trong Linux: ${res.linux_path || '(ngoài Linux)'}\nĐường dẫn Android: ${res.path}` };
   if (cmd.startsWith('tab_') && res && res.tabs) {
-    const lines = res.tabs.map(t => `#${t.label}${t.main ? ' (chính)' : ''}${t.active ? ' ◀ đang làm việc' : ''}${t.locked ? ' 🔒 KHOÁ (riêng tư của người dùng)' : ''} — ${t.locked ? '(ẩn)' : (t.title || t.url || 'thẻ mới')}`);
-    return { text: `Các thẻ trình duyệt (${res.tabs.length}/10):\n` + lines.join('\n') };
+    const lines = res.tabs.map(t => `#${t.label}${t.main ? ' (chính)' : ''}${t.active ? ' ◀ bạn đang làm việc ở thẻ này' : ''}${t.shown ? ' 👁 đang hiện trên màn hình' : ''}${t.locked ? ' 🔒 KHOÁ (riêng tư của người dùng)' : ''} — ${t.locked ? '(ẩn)' : `${t.title || 'thẻ mới'}${t.url && t.url !== t.title ? ' · ' + clip(t.url, 160) : ''}`}`);
+    return { text: `Đang mở ${res.tabs.length} thẻ trình duyệt (tối đa 10):\n` + lines.join('\n') };
   }
   if (res && typeof res === 'object' && res.url) return { text: JSON.stringify(res), view: { kind: 'page', url: res.url, title: res.title } };
   return { text: typeof res === 'string' ? res : JSON.stringify(res) };

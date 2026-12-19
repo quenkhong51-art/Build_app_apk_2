@@ -50,27 +50,27 @@ class BrowserController {
     private Object handle(String cmd, JSONObject a) throws Exception {
         BrowserPane p = act.browser;
         // ── Quản lý THẺ (agent tự mở/đóng/chuyển, trừ thẻ khoá) ──
-        if (cmd.equals("tab_list")) return new JSONObject().put("tabs", new org.json.JSONArray(p.tabsJson()));
+        if (cmd.equals("tab_list")) return new JSONObject().put("tabs", tabsNow(p));
         if (cmd.equals("tab_new")) {
             final String u = a.optString("url", "about:blank");
             final boolean[] full = {false};
             ui(() -> { if (p.newAgentTab(u) == null) full[0] = true; });
             if (full[0]) throw new Exception("Đã đạt tối đa " + BrowserPane.MAX_TABS + " thẻ — đóng bớt thẻ trước.");
-            return new JSONObject().put("tabs", new org.json.JSONArray(p.tabsJson()));
+            return new JSONObject().put("tabs", tabsNow(p));
         }
         if (cmd.equals("tab_switch")) {
             final int n = a.optInt("label", -1);
             final boolean[] ok = {false};
             ui(() -> ok[0] = p.agentSwitch(n));
             if (!ok[0]) throw new Exception("Không chuyển được sang thẻ #" + n + " (không tồn tại hoặc là thẻ khoá).");
-            return new JSONObject().put("tabs", new org.json.JSONArray(p.tabsJson()));
+            return new JSONObject().put("tabs", tabsNow(p));
         }
         if (cmd.equals("tab_close")) {
             final int n = a.optInt("label", -1);
             final boolean[] ok = {false};
             ui(() -> ok[0] = p.agentClose(n));
             if (!ok[0]) throw new Exception("Không đóng được thẻ #" + n + " (thẻ chính, thẻ khoá, hoặc không tồn tại).");
-            return new JSONObject().put("tabs", new org.json.JSONArray(p.tabsJson()));
+            return new JSONObject().put("tabs", tabsNow(p));
         }
         // Mọi lệnh thao tác trang: bảo đảm agent đang ở thẻ KHÔNG khoá (nếu thẻ hiện tại khoá/đóng → tự về thẻ dùng được)
         ui(() -> p.ensureAgentTab());
@@ -283,6 +283,13 @@ class BrowserController {
             }
         });
         return o;
+    }
+
+    /** Danh sách thẻ lấy trên luồng giao diện. */
+    private org.json.JSONArray tabsNow(BrowserPane p) throws Exception {
+        final String[] s = {"[]"};
+        ui(() -> s[0] = p.tabsJson());
+        return new org.json.JSONArray(s[0]);
     }
 
     private void ui(Runnable r) throws InterruptedException {

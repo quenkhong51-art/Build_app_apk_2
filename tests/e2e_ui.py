@@ -2816,6 +2816,18 @@ with sync_playwright() as p:
     check([x[0] for x in fr] == ["API 2", "API 2", "API 2", "API 3", "API 1", "API 1"], f"dự phòng: vượt hạn mức thì dùng tiếp API kế, không quay lại API số 1 khi chưa hết vòng: {fr}")
     check(fr[1][1] == "frp2" and fr[2][1] == "frp2" and fr[4][1].endswith("frp3>frp1") and fr[5][1] == "frp1", f"không gọi thử lại API đầu sau khi nó nghỉ xong; hết danh sách mới quay lại API 1: {fr}")
 
+    print("== Danh sách thẻ trình duyệt cho agent")
+    tb = pg.evaluate(r"""(async () => {
+      const orig = Host.browserCmd;
+      Host.browserCmd = async (cmd) => ({ ok: true, result: { tabs: [
+        { label: 1, main: true, active: true, shown: false, locked: false, title: 'Agent', url: 'about:blank' },
+        { label: 2, main: false, active: false, shown: false, locked: false, title: '', url: 'about:blank' },
+        { label: 3, main: false, active: false, shown: true, locked: false, title: 'Kaggle: The World', url: 'https://www.kaggle.com/' },
+        { label: 4, main: false, active: false, shown: false, locked: true, title: '(thẻ khoá)', url: '' } ] } });
+      try { const r = await TOOL.browser_tab.run(chat || newChat(), { action: 'list' }); return r.text || JSON.stringify(r); }
+      finally { Host.browserCmd = orig; } })()""")
+    check("Đang mở 4 thẻ" in tb and "#3" in tb and "Kaggle" in tb and "kaggle.com" in tb and "đang hiện trên màn hình" in tb.split("#3")[1].split("\n")[0] and "KHOÁ" in tb and "đang làm việc" in tb.split("#1")[1].split("\n")[0], f"agent thấy đủ mọi thẻ, thẻ nào đang hiện, thẻ nào đang làm việc, thẻ khoá: {tb}")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});

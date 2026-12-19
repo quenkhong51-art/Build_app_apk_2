@@ -184,6 +184,17 @@ class SelfTest {
         Log.i(TAG, "CASE upload-image-match " + upi + " title=" + ti);
         if (!"IMG:pic.png:8".equals(ti)) fails++;
 
+        // danh sách THẺ: đủ mọi thẻ kèm tiêu đề + url (bản cũ đọc WebView từ luồng nền → danh sách rỗng)
+        b.runSync("navigate", new org.json.JSONObject().put("url", dataUrl("<title>tab-main</title><h1>main</h1>")));
+        b.runSync("tab_new", new org.json.JSONObject().put("url", dataUrl("<title>tab-two</title><h1>two</h1>")));
+        Thread.sleep(1500);
+        org.json.JSONObject tl = (org.json.JSONObject) b.runSync("tab_list", new org.json.JSONObject());
+        org.json.JSONArray tabs = tl.optJSONArray("tabs");
+        String tabsStr = String.valueOf(tabs);
+        Log.i(TAG, "CASE tab-list " + tabsStr);
+        if (tabs == null || tabs.length() < 2 || !tabsStr.contains("tab-main") || !tabsStr.contains("tab-two") || !tabsStr.contains("\"shown\":true")) fails++;
+        try { int last = tabs.getJSONObject(tabs.length() - 1).optInt("label"); b.runSync("tab_close", new org.json.JSONObject().put("label", last)); } catch (Exception e) { Log.i(TAG, "CASE tab-close(log) " + e.getMessage()); }
+
         // gõ vào ô contenteditable (giống composer Facebook/Lexical: bỏ qua textContent, chỉ nghe beforeinput/input)
         String p3 = "<meta name=viewport content='width=device-width'><title>t3</title><body>"
                 + "<div id=ed contenteditable=true style='min-height:80px;border:1px solid #ccc' "
