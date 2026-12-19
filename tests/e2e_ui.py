@@ -2631,7 +2631,7 @@ with sync_playwright() as p:
         const origStart = AgentRun.prototype.start, seen = [];
         AgentRun.prototype.start = async function () { seen.push(this.settings.activeProfile); this.chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'x' }] }); };
         try {
-          const c = newChat(); saveChat(c); const r = new AgentRun(c, settings, {});
+          const c = newChat(); saveChat(c); const r = new AgentRun(c, settings, { onToolStart() {}, onToolEnd() {}, onRetry() {}, onChange() {}, onStream() {}, onPrompt() {}, onDebug() {} });
           await r.runTool({ id: 'z1', name: 'spawn_agent', input: { task: 'a' } });
           settings.subModel = ''; await r.runTool({ id: 'z2', name: 'spawn_agent', input: { task: 'b' } });
           deleteChats([c.id]);
@@ -2647,6 +2647,71 @@ with sync_playwright() as p:
     check("lbp1" not in lb["two"] and len(set(lb["two"])) == 2, f"agent con tránh API agent chính đang dùng, 2 agent con gọi cùng lúc mỗi agent một API: {lb['two']}")
     check(len(lb["third"]) == 1 and lb["reuse"][0], f"khi mọi API đều có agent dùng thì chọn API ít agent nhất; agent xong lượt thì API đó rảnh lại: {lb}")
     check(lb["seen"] == ["lbg", "lbp1"], f"việc phụ chạy bằng nhóm đã chọn; để 'Giống agent chính' thì dùng mô hình của agent chính: {lb['seen']}")
+
+    print("== Hoạt động của agent con hiện thu nhỏ trong thẻ Giao việc phụ")
+    sv = pg.evaluate(r"""(async () => { closeAll();
+      const sleep = ms => new Promise(r => setTimeout(r, ms)); const out = {};
+      const keepAuto = settings.bgAutoTurn; settings.bgAutoTurn = false;
+      const origStart = AgentRun.prototype.start; let gate; const wait = new Promise(r => gate = r);
+      AgentRun.prototype.start = async function () {
+        const c = this.chat;
+        c.plan = { title: 'Kế hoạch con', steps: [{ text: 'Liệt kê thư mục', done: true }, { text: 'Báo kết quả', done: false }] };
+        c.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'Mình sẽ liệt kê thư mục trước.' }, { type: 'tool_use', id: 'svt1', name: 'bash', input: { command: 'ls -la /root/thu-muc-con' } }] });
+        this.h.onChange(); this.h.onToolStart('svt1');
+        await wait;
+        c.views.svt1 = { isError: false, text: 'a.txt\nb.txt', view: { kind: 'term', cmd: 'ls -la /root/thu-muc-con', out: 'a.txt\nb.txt', cwd: '/root' } };
+        this.h.onToolEnd('svt1');
+        c.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'svt1', content: 'a.txt\nb.txt' }] });
+        c.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'Có 2 tệp: a.txt và b.txt.' }] });
+        this.h.onChange();
+      };
+      const c = newChat(); c.title = 'SV thử'; c.messages.push({ role: 'user', content: [{ type: 'text', text: 'giao việc' }] });
+      c.messages.push({ role: 'assistant', content: [{ type: 'tool_use', id: 'spv1', name: 'spawn_agent', input: { task: 'Liệt kê thư mục con', background: true } }] });
+      saveChat(c); chat = c;
+      try {
+        let rr = null;
+        const hooks = { onToolStart() {}, onToolEnd() {}, onRetry() {}, onChange() {}, onStream() {}, onPrompt() {}, onDebug() {}, onSub: () => render(), onSubLog: (a, b, l) => saveSubLog(a, b, l) };
+        const r = new AgentRun(c, chatSettings(c), hooks);
+        const res = await r.runTool({ id: 'spv1', name: 'spawn_agent', input: { task: 'Liệt kê thư mục con', background: true } });
+        c.views.spv1 = { isError: false, text: typeof res.content === 'string' ? res.content : '' };
+        c.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'spv1', content: c.views.spv1.text }] });
+        await sleep(500); render();
+        const box = () => document.querySelector('#thread .sv-box .sv-wrap');
+        out.runLine = box() ? box().querySelector('.trh').textContent.replace(/\s+/g, ' ').trim() : '';
+        out.spin = !!(box() && box().querySelector('.trh .spin'));
+        box().querySelector('.trh').click(); await sleep(100);
+        const b2 = box();
+        out.openRows = [...b2.querySelectorAll('.sv .tr .trh')].map(x => x.textContent.replace(/\s+/g, ' ').trim());
+        out.planTxt = (b2.querySelector('.sv-plan') || {}).textContent || '';
+        out.text1 = [...b2.querySelectorAll('.sv .sv-a')].map(x => x.textContent.trim());
+        out.rowSpin = !!b2.querySelector('.sv .tr .trh .spin');
+        out.small = parseFloat(getComputedStyle(b2.querySelector('.sv .trh')).fontSize) < parseFloat(getComputedStyle(document.querySelector('#thread .tr .trh')).fontSize);
+        gate(); for (let k = 0; k < 40 && SUBS.running(c.id).length; k++) await sleep(100);
+        await sleep(500); render();
+        const b3 = box();
+        out.doneLine = b3 ? b3.querySelector('.trh').textContent.replace(/\s+/g, ' ').trim() : '';
+        b3.querySelector('.sv .tr .trh').click(); await sleep(100);
+        out.termOut = (box().querySelector('.sv .term') || {}).textContent || '';
+        out.text2 = [...box().querySelectorAll('.sv .sv-a')].map(x => x.textContent.trim());
+        out.saved = !!(c.subLogs && c.subLogs.spv1 && c.subLogs.spv1.msgs.length === 2);
+        const back = loadChat(c.id); out.disk = !!(back && back.subLogs && back.subLogs.spv1 && back.subLogs.spv1.views.svt1);
+        // việc phụ chạy trực tiếp (không nền) cũng có phần thu nhỏ
+        c.messages.push({ role: 'assistant', content: [{ type: 'tool_use', id: 'spv2', name: 'spawn_agent', input: { task: 'Việc trực tiếp' } }] });
+        AgentRun.prototype.start = async function () { this.chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'xong trực tiếp' }] }); this.h.onChange(); };
+        await r.runTool({ id: 'spv2', name: 'spawn_agent', input: { task: 'Việc trực tiếp' } });
+        out.direct = !!(c.subLogs.spv2 && c.subLogs.spv2.status === 'done');
+        render(); out.boxes = document.querySelectorAll('#thread .sv-box').length;
+        deleteChats([c.id]);
+      } finally { AgentRun.prototype.start = origStart; settings.bgAutoTurn = keepAuto; open.clear(); }
+      return out; })()""")
+    check("Agent con" in sv["runLine"] and "đang chạy" in sv["runLine"] and "Chạy lệnh" in sv["runLine"] and sv["spin"], f"thẻ Giao việc phụ có dòng Agent con đang chạy, kèm công cụ đang dùng: {sv['runLine']}")
+    check(any("ls -la /root/thu-muc-con" in x for x in sv["openRows"]) and sv["rowSpin"], f"mở ra thấy từng công cụ agent con gọi, đang chạy có vòng quay: {sv['openRows']}")
+    check("Kế hoạch con" in sv["planTxt"] and sv["text1"] == ["Mình sẽ liệt kê thư mục trước."], f"hiện kế hoạch và lời agent con như agent chính: {sv['planTxt']} {sv['text1']}")
+    check(sv["small"], "phần của agent con thu nhỏ hơn dòng công cụ của agent chính")
+    check("xong" in sv["doneLine"] and "1 công cụ" in sv["doneLine"], f"xong: dòng Agent con báo xong, số công cụ: {sv['doneLine']}")
+    check("b.txt" in sv["termOut"] and "Có 2 tệp: a.txt và b.txt." in sv["text2"], f"mở công cụ của agent con thấy kết quả lệnh; có câu trả lời cuối: {sv}")
+    check(sv["saved"] and sv["disk"], f"hoạt động agent con được lưu vào đoạn chat, mở lại vẫn xem được: {sv}")
+    check(sv["direct"] and sv["boxes"] == 2, f"việc phụ chạy trực tiếp cũng có phần thu nhỏ: {sv}")
 
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;

@@ -984,5 +984,11 @@
 "Chọn một nhóm API để các agent con tự chia nhau: mỗi lần gọi, agent con dùng API chưa có agent nào (kể cả agent chính) đang dùng, không có thì dùng API ít agent dùng nhất",
 "Giống agent chính",
 "Số agent con chạy song song",
-"Số việc phụ chạy cùng lúc; việc thêm sẽ xếp hàng chờ (1–20, mặc định 5)"
+"Số việc phụ chạy cùng lúc; việc thêm sẽ xếp hàng chờ (1–20, mặc định 5)",
+"xếp hàng chờ",
+"{} công cụ",
+"Đang chờ tới lượt chạy",
+"Agent con đang suy nghĩ…",
+"{} giây",
+"{} phút {} giây"
 ]

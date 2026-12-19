@@ -718,3 +718,24 @@ code.mathraw{white-space:pre-wrap}
 .dr-i span,.pj-go .ot b,.f-i .fi-n{text-overflow:clip;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 30px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 30px),transparent)}
 .dr-i .dots,.pj-dots,.f-i .fi-m{color:var(--muted);opacity:.65}
 .dr-i .dots:active,.pj-dots:active,.f-i .fi-m:active{opacity:1;background:var(--bubble)}
+
+/* bản 232: hoạt động của agent con — thu nhỏ dưới thẻ Giao việc phụ */
+.sv-box{margin:4px 0 8px 22px;border-style:dashed}
+.sv-wrap>.trh{padding:7px 10px;font-size:13px}
+.sv-wrap .sv-st{font:12px var(--sans);color:var(--muted)}
+.sv-wrap .spin{width:12px;height:12px}
+.sv{font-size:.86em}
+.sv .tg{margin:6px 0;border-radius:10px}
+.sv .trh{padding:6px 9px;font-size:12.5px;gap:7px}
+.sv .trh .ti{width:18px;font-size:12px}
+.sv .trh .tl code{font-size:11.5px}
+.sv .tr:not(.open)>.trb{display:none!important}
+.sv .trb{padding:0 9px 9px}
+.sv .term,.sv .pv{font-size:11px;max-height:240px}
+.sv .a.sv-a{font-size:14px;line-height:1.55;margin:4px 2px}
+.sv-plan{margin:4px 2px 6px;font:12.5px var(--sans);color:var(--text2)}
+.sv-plan .pc{color:var(--muted);margin-left:4px}
+.sv-plan .pstep{display:flex;gap:6px;margin:2px 0}
+.sv-plan .pstep.done .pt{color:var(--muted);text-decoration:line-through}
+.sv-err{font:12px var(--sans);color:var(--err);margin:4px 2px}
+.sv-empty{font:12.5px var(--sans);color:var(--muted);padding:4px 2px}

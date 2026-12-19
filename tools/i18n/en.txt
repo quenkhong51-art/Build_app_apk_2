@@ -985,3 +985,9 @@
 983|Same as the main agent
 984|Sub-agents running in parallel
 985|How many subtasks run at once; extra ones wait in a queue (1–20, default 5)
+986|queued
+987|{} tools
+988|Waiting for its turn to run
+989|Sub-agent is thinking…
+990|{} s
+991|{} min {} s

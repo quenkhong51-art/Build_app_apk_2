@@ -582,6 +582,49 @@ function knownTool(n) {
   if (!knownTool._s || now - knownTool._t > 2000) { try { knownTool._s = new Set(allTools(settings).map(t => t.name)); } catch (e) { knownTool._s = new Set(Object.keys(TOOL)); } knownTool._t = now; }
   return knownTool._s.has(n);
 }
+/* Bản 232: hoạt động của AGENT CON — thu nhỏ ngay dưới thẻ "Giao việc phụ" (chạy trực tiếp hay chạy nền), giống phần của agent chính. */
+function saveSubLog(cid, tid, log) {
+  const cc = (runs[cid] && runs[cid].run && runs[cid].run.chat) || (chat && chat.id === cid ? chat : null) || BG.chatOf(cid);
+  if (!cc) return;
+  (cc.subLogs = cc.subLogs || {})[tid] = log;
+  if (cc === chat || runs[cc.id]) saveChatSoon(cc); else saveChat(cc);
+  if (chat === cc) renderSoon();
+}
+function subSrc(id, logs) { const sv = SUBVIEW.get(id); if (sv && sv.sub) return { live: true, sv, msgs: sv.sub.messages.filter(m => m.role === 'assistant'), views: sv.sub.views || {}, plan: sv.sub.plan, logs: sv.sub.subLogs || {}, status: sv.status, t0: sv.t0, t1: 0 }; if (sv) return { live: true, sv, msgs: [], views: {}, plan: null, logs: {}, status: sv.status, t0: sv.t0, t1: 0 }; const l = logs && logs[id]; return l ? { live: false, sv: null, msgs: l.msgs || [], views: l.views || {}, plan: l.plan, logs: l.subLogs || {}, status: l.status, t0: l.t0, t1: l.t1, err: l.err } : null; }
+function subRowHTML(b, src) {
+  const h = toolHead(b.name, b.input), v = src.views[b.id], id = 'sv:' + b.id, isOpen = open.has(id);
+  const running = src.live && (src.sv.running.has(b.id) || (!v && src.status === 'running'));
+  const status = running ? '<div class="spin"></div>' : !v ? '' : v.denied ? '<span class="errc">✕</span>' : v.isError ? '<span class="errc">!</span>' : '<span class="okc">✓</span>';
+  const inner = isOpen ? toolBody(b.name, b.input, v, null) + (b.name === 'spawn_agent' ? subPanelHTML(b.id, src.logs) : '') : '';
+  return `<div class="tr${isOpen ? ' open' : ''}${v && v.isError ? ' tr-err' : ''}" data-tid="${esc(id)}"><button class="trh"><span class="ti">${h.icon}</span><span class="tl"><b>${esc(h.verb)}</b> <code>${esc(String(h.lab).slice(0, 100))}</code></span><span class="ts">${status}</span>${IC.chev}</button><div class="trb">${inner}</div></div>`;
+}
+function subPanelHTML(id, logs) {
+  const src = subSrc(id, logs); if (!src) return '';
+  const blocks = []; src.msgs.forEach(m => (m.content || []).forEach(b => blocks.push(b)));
+  if (src.live && src.sv.live) src.sv.live.forEach(b => blocks.push(b));
+  const tools = blocks.filter(b => b.type === 'tool_use');
+  const last = [...tools].reverse()[0];
+  let st, ic;
+  if (src.status === 'queued') { ic = '<span class="sv-q">⏳</span>'; st = '<span>xếp hàng chờ</span>'; }
+  else if (src.status === 'running') { ic = '<div class="spin"></div>'; st = `<span>đang chạy</span>${src.sv && src.sv.retry ? ' · ' + esc(String(src.sv.retry).slice(0, 60)) : last ? ` · ${esc(toolHead(last.name, last.input).verb)}` : ''}`; }
+  else if (src.status === 'done') { ic = '<span class="okc">✓</span>'; st = `<span>xong</span> · ${esc(fmtDur((src.t1 || Date.now()) - src.t0))}`; }
+  else if (src.status === 'stopped') { ic = '<span class="errc">■</span>'; st = '<span>đã dừng</span>'; }
+  else { ic = '<span class="errc">!</span>'; st = '<span>bị lỗi</span>'; }
+  const pid = 'svp:' + id, isOpen = open.has(pid);
+  let inner = '';
+  if (isOpen) {
+    const parts = [];
+    if (src.plan && src.plan.steps && src.plan.steps.length) { const d = src.plan.steps.filter(x => x.done).length; parts.push(`<div class="sv-plan"><b>🗂 ${esc(src.plan.title || 'Kế hoạch')}</b> <span class="pc">${d}/${src.plan.steps.length}</span>${src.plan.steps.map(x => `<div class="pstep ${x.done ? 'done' : ''}"><span class="pb">${x.done ? '✓' : '○'}</span><span class="pt">${esc(x.text)}</span></div>`).join('')}</div>`); }
+    let grp = [];
+    const flush = () => { if (grp.length) { parts.push(`<div class="tg">${grp.join('')}</div>`); grp = []; } };
+    blocks.forEach(b => { if (b.type === 'text' && b.text) { flush(); parts.push(`<div class="a sv-a">${md(b.text)}</div>`); } else if (b.type === 'tool_use') grp.push(subRowHTML(b, src)); });
+    flush();
+    if (src.err) parts.push(`<div class="sv-err">${esc(src.err)}</div>`);
+    if (!blocks.length) parts.push(`<div class="sv-empty">${src.status === 'queued' ? 'Đang chờ tới lượt chạy' : 'Agent con đang suy nghĩ…'}</div>`);
+    inner = `<div class="sv">${parts.join('')}</div>`;
+  }
+  return `<div class="tr sv-wrap${isOpen ? ' open' : ''}" data-tid="${esc(pid)}"><button class="trh"><span class="ti">${ic}</span><span class="tl"><b>Agent con</b> <small class="sv-st">${st}${tools.length ? ` · <span>${tools.length} công cụ</span>` : ''}</small></span>${IC.chev}</button><div class="trb">${inner}</div></div>`;
+}
 function toolRow(b, st, mi, rep) {
   const h = toolHead(b.name, b.input), v = chat.views[b.id];
   const unk = !st.running && !st.partial && !st.waiting && (!v || v.isError) && !knownTool(b.name);   // model gọi tên công cụ không có (vd ghép nhầm "plan_stepbash") → hiện đỏ
@@ -596,8 +639,9 @@ function toolRow(b, st, mi, rep) {
   const reason = b.input && typeof b.input.reason === 'string' ? b.input.reason.trim() : '';
   const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
   const bgc = b.name === 'bg_run' && v && !v.isError ? bgChipHTML(bgJobOf(v.text)) : '';
+  const svp = b.name === 'spawn_agent' ? subPanelHTML(b.id, chat.subLogs) : '';
   return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}${unk ? ' tr-unk' : ''}${isErr ? ' tr-err' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${unk ? '<i class="tx-ic">!</i>' : h.icon}</span><span class="tl"><b>${unk ? 'Công cụ không có' : esc(h.verb)}</b> ${unk ? `<code>${esc(String(b.name || '').slice(0, 80))}</code>` : `<code>${esc(String(h.lab).slice(0, 120))}</code>`}</span>${rep > 1 ? `<span class="trep">×${rep}</span>` : ''}${bgc}<span class="ts">${unk ? '<span class="errc">!</span>' : status}</span>${IC.chev}</button>
-    <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div>${v && v.view && v.view.kind === 'chart' ? `<div class="chartbox">${renderChart(v.view)}<button class="ch-save" data-chsave title="Lưu ảnh">${MI_SAVE}<span>Lưu ảnh</span></button></div>` : ''}${v && !v.isError && v.view && v.view.kind === 'media' ? mediaHTML({ src: v.view.src, kind: v.view.media, caption: v.view.caption, save: v.view.src }) : ''}${v && !v.isError && b.name === 'view_image' && v.view && v.view.kind === 'image' && v.view.data ? mediaHTML({ src: (b.input || {}).path, data: 'data:image/jpeg;base64,' + v.view.data, kind: 'image', save: (b.input || {}).path }) : ''}</span>`;
+    <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div>${svp ? `<div class="tg sv-box">${svp}</div>` : ''}${v && v.view && v.view.kind === 'chart' ? `<div class="chartbox">${renderChart(v.view)}<button class="ch-save" data-chsave title="Lưu ảnh">${MI_SAVE}<span>Lưu ảnh</span></button></div>` : ''}${v && !v.isError && v.view && v.view.kind === 'media' ? mediaHTML({ src: v.view.src, kind: v.view.media, caption: v.view.caption, save: v.view.src }) : ''}${v && !v.isError && b.name === 'view_image' && v.view && v.view.kind === 'image' && v.view.data ? mediaHTML({ src: (b.input || {}).path, data: 'data:image/jpeg;base64,' + v.view.data, kind: 'image', save: (b.input || {}).path }) : ''}</span>`;
 }
 
 /* bản 232: THÔNG BÁO TỰ ĐỘNG (lệnh chạy nền xong/lỗi, việc hẹn giờ tới) hiện GỌN như dòng lệnh, bấm để mở 20 dòng cuối + đường dẫn log.
@@ -993,6 +1037,8 @@ async function runAgent(c) {
     ledger: (chatId, n) => { try { return readAudit(120000).filter(e => e.chat === chatId).slice(-(n || 15)); } catch (e) { return []; } },
     onToolStart: id => { st.toolsRunning.add(id); refresh(); },
     onToolEnd: id => { st.toolsRunning.delete(id); saveChatSoon(c); refresh(); },
+    onSub: () => refresh(),                                    // agent con vừa làm gì đó → vẽ lại phần thu nhỏ trong thẻ "Giao việc phụ"
+    onSubLog: (cid, tid, log) => saveSubLog(cid, tid, log),
     approve: (tool, input, id) => new Promise(res => { st.approval = { tool, input, id, res }; refresh(); if (chat === c) setTimeout(scrollBottom, 30); }),
     ask: (spec, id) => new Promise(res => { st.ask = { spec, id, res }; refresh(); if (chat === c) setTimeout(() => { scrollBottom(); const el = document.getElementById('ask-in'); if (el) el.focus(); }, 40); }),
     cancelApproval: () => {

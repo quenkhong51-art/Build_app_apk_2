@@ -985,3 +985,9 @@
 983|Igual que el agente principal
 984|Subagentes en paralelo
 985|Cuántas subtareas se ejecutan a la vez; las demás esperan en cola (1–20, por defecto 5)
+986|en cola
+987|{} herramientas
+988|Esperando su turno
+989|El subagente está pensando…
+990|{} s
+991|{} min {} s

@@ -78,6 +78,31 @@ const SUBS = {
   running(chatId) { return this.list(chatId).filter(j => j.status === 'running' || j.status === 'queued'); },
   stop(id) { const j = this.jobs.get(id); if (!j || (j.status !== 'running' && j.status !== 'queued')) return false; j.stopReq = true; try { j.child && j.child.stop(); } catch (e) {} return true; },
 };
+/* Bản 232: HOẠT ĐỘNG CỦA AGENT CON hiện thu nhỏ trong thẻ "Giao việc phụ".
+   SUBVIEW: id lần gọi spawn_agent → { sub (đoạn chat riêng của agent con), live (khối đang viết), running (công cụ đang chạy), status, t0, t1 }.
+   Xong thì nén gọn (subCompact) và lưu vào chat.subLogs[id] để xem lại sau. */
+const SUBVIEW = new Map();
+function subCompact(sv) {
+  const sub = sv.sub || {}, cl = (x, n) => typeof x === 'string' ? clip(x, n) : x;
+  const msgs = (sub.messages || []).filter(m => m.role === 'assistant').slice(-80).map(m => ({ role: 'assistant', content: (m.content || [])
+    .filter(b => (b.type === 'text' && b.text) || b.type === 'tool_use')
+    .map(b => b.type === 'text' ? { type: 'text', text: clip(b.text, 4000) } : { type: 'tool_use', id: b.id, name: b.name, input: Object.fromEntries(Object.entries(b.input || {}).map(([k, v]) => [k, cl(v, 1500)])) }) }))
+    .filter(m => m.content.length);
+  const views = {};
+  for (const [k, v] of Object.entries(sub.views || {})) {
+    if (!v) continue;
+    const o = { isError: !!v.isError, text: clip(String(v.text || ''), 2000) };
+    if (v.denied) o.denied = true;
+    if (v.view && v.view.kind !== 'image') {
+      const w = Object.assign({}, v.view); delete w.data;
+      ['out', 'err', 'body', 'old', 'new', 'cmd'].forEach(f => { if (typeof w[f] === 'string') w[f] = clip(w[f], 2000); });
+      if (JSON.stringify(w).length < 8000) o.view = w;
+    }
+    views[k] = o;
+  }
+  const plan = sub.plan && sub.plan.steps ? { title: sub.plan.title, steps: sub.plan.steps.map(s => ({ text: clip(String(s.text || ''), 200), done: !!s.done })) } : null;
+  return { msgs, views, plan, subLogs: sub.subLogs || null, status: sv.status, t0: sv.t0, t1: sv.t1 || Date.now() };
+}
 const BG = {
   jobs: new Map(), seq: 0,
   onDone: null, onChange: null,   // app.js gắn: báo agent/người dùng khi xong, vẽ lại giao diện
@@ -2499,7 +2524,11 @@ class AgentRun {
   constructor(chat, settings, hooks) { this.chat = chat; this.settings = settings; this.h = hooks; this.ctl = { agentKey: 'ag' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), onWait: m => { try { hooks && hooks.onRetry && hooks.onRetry(m); } catch (x) {} } }; this.stopped = false; SETTINGS = settings || {}; }
   stop() { this.stopped = true; this.ctl.stopped = true; if (this.ctl.cancel) this.ctl.cancel(); Linux.cancelOwner(this.chat.id); if (this.h.cancelApproval) this.h.cancelApproval(); (this._children || []).forEach(c => { try { c.stop(); } catch (e) {} }); if (!this._depth) SUBS.running(this.chat.id).forEach(j => SUBS.stop(j.id)); }
   /** Chạy một agent con (chờ chỗ trống nếu đã đủ số việc phụ chạy cùng lúc theo cài đặt). Trả về văn bản kết quả. */
-  async _runChild(task, context, maxSteps, job) {
+  async _runChild(task, context, maxSteps, job, callId) {
+    const sv = callId ? { sub: null, live: null, running: new Set(), status: 'queued', t0: Date.now(), retry: null } : null;
+    let pingT = 0;
+    const ping = () => { if (pingT) return; pingT = setTimeout(() => { pingT = 0; try { this.h.onSub && this.h.onSub(callId); } catch (e) {} }, 350); };
+    if (sv) { SUBVIEW.set(callId, sv); ping(); }
     await SUBS.slot();
     if (job) {
       if (job.stopReq) { SUBS.free(); return '(việc phụ đã bị dừng)'; }
@@ -2508,18 +2537,38 @@ class AgentRun {
     try {
       const sub = { id: 'sub-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), title: '(sub) ' + clip(task, 30), cwd: this.chat.cwd, allow: Object.assign({}, this.chat.allow), plan: null,
         messages: [{ role: 'user', ts: Date.now(), content: [{ type: 'text', text: task + (context ? '\n\n--- Ngữ cảnh ---\n' + String(context) : '') }] }] };
-      const childHooks = Object.assign({}, this.h, { onStream: () => {}, onChange: () => {}, onPrompt: () => {}, onDebug: () => {}, onRetry: () => {}, onCallStart: () => {} });   // không stream/ghi vào UI & Kiểm tra của agent cha
+      if (sv) { sv.sub = sub; sub.views = {}; sv.status = 'running'; sv.t0 = Date.now(); ping(); }
+      // không stream/ghi vào UI & Kiểm tra của agent cha — chỉ cập nhật phần thu nhỏ trong thẻ "Giao việc phụ"
+      const childHooks = Object.assign({}, this.h, {
+        onStream: b => { if (sv) sv.live = b ? b.map(x => Object.assign({}, x)) : null; ping(); },
+        onChange: () => { if (sv) sv.live = null; ping(); },
+        onRetry: m => { if (sv) sv.retry = m || null; ping(); },
+        onToolStart: id => { if (sv) sv.running.add(id); ping(); },
+        onToolEnd: id => { if (sv) sv.running.delete(id); ping(); },
+        onSub: ping, onSubLog: null,
+        onPrompt: () => {}, onDebug: () => {}, onCallStart: () => {} });
       const child = new AgentRun(sub, subSettings(this.settings), childHooks);   // mô hình/nhóm API riêng cho agent con (Cài đặt › Agent con), mặc định giống agent chính
       child._depth = (this._depth || 0) + 1;
       child._maxSteps = this.settings.subUnlimited ? Infinity : Math.min(Math.max(3, +maxSteps || +this.settings.subAgentSteps || 50), 200);   // công tắc “Không giới hạn số bước của agent con”: chạy tới khi xong (vẫn dừng được)
       this._children = this._children || []; this._children.push(child);
       if (job) { job.child = child; if (job.stopReq) child.stop(); }
-      try { await child.start(); } finally { SETTINGS = this.settings; }
+      try { await child.start(); if (sv) sv.status = child.stopped ? 'stopped' : 'done'; } finally { SETTINGS = this.settings; }
       const last = [...sub.messages].reverse().find(m => m.role === 'assistant' && (m.content || []).some(b => b.type === 'text'));
       return last ? last.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim() : '(agent con không trả về văn bản)';
     } catch (e) {
+      if (sv) { sv.status = e && e.aborted ? 'stopped' : 'failed'; sv.err = clip(String(e && e.message || e), 300); }
       return 'Agent con dừng: ' + (e && e.message || e);
-    } finally { SETTINGS = this.settings; SUBS.free(); }
+    } finally {
+      SETTINGS = this.settings; SUBS.free();
+      if (sv) {   // lưu gọn hoạt động của agent con vào đoạn chat để xem lại sau
+        if (sv.status === 'queued' || sv.status === 'running') sv.status = (job && job.stopReq) ? 'stopped' : 'done';
+        sv.t1 = Date.now(); sv.live = null; sv.running.clear();
+        const log = Object.assign(subCompact(sv), sv.err ? { err: sv.err } : {});
+        try { if (this.h.onSubLog) this.h.onSubLog(this.chat.id, callId, log); else (this.chat.subLogs = this.chat.subLogs || {})[callId] = log; } catch (e) {}
+        SUBVIEW.delete(callId);
+        clearTimeout(pingT); pingT = 0; try { this.h.onSub && this.h.onSub(callId); } catch (e) {}
+      }
+    }
   }
   /** Thông báo cho agent chính khi một việc phụ nền xong (giống thông báo lệnh chạy nền). */
   _subNote(j) {
@@ -3673,7 +3722,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
         const job = { id, chatId: chat.id, task, status: 'queued', queued: Date.now(), start: 0, end: 0, result: '' };
         SUBS.jobs.set(id, job);
         const busy = SUBS.active >= SUBS.max();
-        job.promise = this._runChild(task, input.context, input.max_steps, job).then(out => {
+        job.promise = this._runChild(task, input.context, input.max_steps, job, call.id).then(out => {
           job.result = out; job.end = Date.now(); job.status = job.stopReq ? 'stopped' : /^Agent con dừng:/.test(out) ? 'failed' : 'done';
           job.note = this._subNote(job); job.child = null;
           try { if (SUBS.onChange) SUBS.onChange(job); } catch (e) {}
@@ -3685,7 +3734,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       this.h.onToolStart(call.id);
       if (this.h.onRetry) this.h.onRetry('🤖 Agent con đang làm việc phụ…');
       let out = '';
-      try { out = await this._runChild(task, input.context, input.max_steps, null); }
+      try { out = await this._runChild(task, input.context, input.max_steps, null, call.id); }
       finally { if (this.h.onRetry) this.h.onRetry(null); }
       this.chat.views = this.chat.views || {}; this.chat.views[call.id] = { isError: false, text: clip(out, 400) };
       this.h.onToolEnd(call.id, {});
