@@ -991,3 +991,24 @@
 989|Sub-agent is thinking…
 990|{} s
 991|{} min {} s
+992|Backup & restore
+993|Back up everything
+994|Saves all settings, models and API keys, API groups, sub-agents, skills, memory, schedules, custom tools, chat groups and every chat into one file in Download/Octopus. Built-in Linux is not included
+995|Back up
+996|Backing up…
+997|Password (optional)
+998|With a password the file is encrypted. If you forget it, the backup can't be restored
+999|Leave empty if not needed
+1000|Pick a backup file from this or another phone. You choose to replace everything or merge into the current data
+1001|⚠ The backup file contains your API keys. Keep it private; don't send it to others or post it online.
+1002|Merge into current data
+1003|Replace everything
+1004|Replace
+1005|This backup has a password. Enter it
+1006|Wrong password, try again
+1007|Delete all current data on this phone and replace it with the backup? This can't be undone.
+1008|The password needs at least 4 characters
+1009|An agent, subtask or background command is running — stop them all, then restore
+1010|Restored {} chats — reopening the app…
+1011|Backup error: {}
+1012|Restore error: {}

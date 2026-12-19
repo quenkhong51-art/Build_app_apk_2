@@ -78,7 +78,7 @@ const boxOpen = new Set();                         // nhánh (bước / mục n�
 const boxSeen = new Set();                         // nhánh đã gặp (để áp mặc định mở/đóng đúng 1 lần)
 let boxChat = null;                                // nhánh thuộc đoạn chat nào (đổi chat thì xoá)
 const inspAll = new Set();                         // mục Kiểm tra đang mở rộng (xem tất cả)
-const saveSettings = () => Host.write('settings.json', JSON.stringify(settings));
+const saveSettings = () => { if (window.__bakLock) return; Host.write('settings.json', JSON.stringify(settings)); };   // __bakLock: vừa khôi phục, chờ mở lại app — không ghi đè
 // Danh sách chọn ngôn ngữ giao diện: mỗi ngôn ngữ ghi bằng chính tiếng của nó; "Theo hệ thống" hiện ngôn ngữ đang được nhận ra từ Android.
 function uiLangOptions() {
   const I = window.I18N; if (!I) return '<option value="auto">Tiếng Việt</option>';
@@ -349,7 +349,7 @@ function saveChatSoon(c) {   // đoạn chat DÀI: lưu trễ ~1,5 giây, gộp 
   saveTimers[c.id] = setTimeout(() => { delete saveTimers[c.id]; try { saveChat(c); } catch (e) {} }, 1500);
 }
 function saveChat(c) {
-  if (!c.messages.length) return;
+  if (!c.messages.length || window.__bakLock) return;
   c.updated = Date.now();
   // Giữ dữ liệu Kiểm tra theo chat (cắt bớt text prompt cho đỡ nặng file)
   const insp = c._insp ? { events: c._insp.events, prompts: (c._insp.prompts || []).map(p => p.text && p.text.length > 30000 ? Object.assign({}, p, { text: p.text.slice(0, 30000) + '\n…[đã cắt bớt khi lưu]' }) : p) } : undefined;
@@ -1407,7 +1407,7 @@ function uiPrompt(message, def, opts) {
   return new Promise(resolve => {
     const prev = document.querySelector('.cfm-mask'); if (prev) { if (prev.__cancel) prev.__cancel(); else prev.remove(); }
     const mask = document.createElement('div'); mask.className = 'cfm-mask';
-    mask.innerHTML = `<div class="cfm" role="dialog" aria-modal="true"><div class="cfm-msg">${esc(message)}</div><input class="cfm-input" id="cfm-in" value="${esc(def == null ? '' : def)}" placeholder="${esc(opts.placeholder || '')}"><div class="cfm-btns"><button class="cfm-btn" id="cfm-cancel">${esc(opts.cancel || 'Huỷ')}</button><button class="cfm-btn pri" id="cfm-ok">${esc(opts.ok || 'OK')}</button></div></div>`;
+    mask.innerHTML = `<div class="cfm" role="dialog" aria-modal="true"><div class="cfm-msg">${esc(message)}</div><input class="cfm-input" id="cfm-in" type="${opts.type === 'password' ? 'password' : 'text'}" value="${esc(def == null ? '' : def)}" placeholder="${esc(opts.placeholder || '')}"><div class="cfm-btns"><button class="cfm-btn" id="cfm-cancel">${esc(opts.cancel || 'Huỷ')}</button><button class="cfm-btn pri" id="cfm-ok">${esc(opts.ok || 'OK')}</button></div></div>`;
     document.body.appendChild(mask);
     const inp = mask.querySelector('#cfm-in');
     const done = v => { mask.__cancel = null; mask.classList.remove('on'); setTimeout(() => mask.remove(), 160); resolve(v); };
@@ -1418,6 +1418,154 @@ function uiPrompt(message, def, opts) {
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); done(inp.value); } });
     requestAnimationFrame(() => { mask.classList.add('on'); try { inp.focus(); inp.select(); } catch (e) {} });
   });
+}
+
+// Hộp có NHIỀU lựa chọn: buttons = [{ v, label, pri, danger }]. Trả về v của nút đã bấm, hoặc null (Huỷ / chạm ra ngoài).
+function uiChoice(message, buttons, opts) {
+  opts = opts || {};
+  return new Promise(resolve => {
+    const prev = document.querySelector('.cfm-mask'); if (prev) { if (prev.__cancel) prev.__cancel(); else prev.remove(); }
+    const mask = document.createElement('div'); mask.className = 'cfm-mask';
+    mask.innerHTML = `<div class="cfm" role="dialog" aria-modal="true"><div class="cfm-msg">${esc(message)}</div><div class="cfm-btns col">${buttons.map((b, k) => `<button class="cfm-btn ${b.danger ? 'danger' : b.pri ? 'pri' : ''}" data-cfm="${k}">${esc(b.label)}</button>`).join('')}<button class="cfm-btn" id="cfm-cancel">${esc(opts.cancel || 'Huỷ')}</button></div></div>`;
+    document.body.appendChild(mask);
+    const done = v => { mask.__cancel = null; mask.classList.remove('on'); setTimeout(() => mask.remove(), 160); resolve(v); };
+    mask.__cancel = () => { mask.__cancel = null; mask.remove(); resolve(null); };
+    mask.querySelectorAll('[data-cfm]').forEach(el => { el.onclick = () => done(buttons[+el.dataset.cfm].v); });
+    mask.querySelector('#cfm-cancel').onclick = () => done(null);
+    mask.onclick = e => { if (e.target === mask) done(null); };
+    requestAnimationFrame(() => mask.classList.add('on'));
+  });
+}
+
+/* ───── SAO LƯU & KHÔI PHỤC (bản 232): chuyển TOÀN BỘ dữ liệu sang app ở máy khác ─────
+   Một tệp gồm: cài đặt (mô hình + API key, nhóm API, agent con, kỹ năng, trí nhớ, việc hẹn giờ, công cụ tự tạo, bản vá…),
+   nhóm chat, danh sách phiên và TỪNG phiên kèm tin nhắn + mô hình riêng của phiên. Không gồm Linux tích hợp (gói đã cài, tệp trong /root).
+   Tệp: { app:'octopus-backup', v:1, gz, enc, …, data: base64 } — data là JSON (nén gzip nếu máy hỗ trợ), mã hoá AES-GCM nếu đặt mật khẩu. */
+const BAK_APP = 'octopus-backup', BAK_ITER = 200000;
+function bytesB64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+function b64Bytes(b) { const s = atob(String(b || '')), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
+async function bakKey(pw, salt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: BAK_ITER, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function bakStream(u8, kind, gz) { const cs = gz ? new CompressionStream(kind) : new DecompressionStream(kind); return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(cs)).arrayBuffer()); }
+function bakBusy() { return Object.keys(runs).length > 0 || SUBS.running().length > 0 || BG.running() > 0; }
+function bakCollect() {
+  try { if (chat && chat.messages.length && !runs[chat.id]) saveChat(chat); } catch (e) {}
+  const chats = {};
+  for (const x of index) {
+    const live = runs[x.id] && runs[x.id].run && runs[x.id].run.chat;
+    let c = null;
+    if (live) { try { c = JSON.parse(JSON.stringify(Object.assign({}, live, { _insp: undefined, _ledger: undefined, _ledgerBuilt: undefined, _recall: undefined }))); } catch (e) {} }
+    if (!c) c = loadJSON(`chats/${x.id}.json`, null);
+    if (c) chats[x.id] = c;
+  }
+  let info = {}; try { info = Host.info() || {}; } catch (e) {}
+  return { app: BAK_APP, v: 1, created: Date.now(), device: info.device || '', appVersion: info.version || '', settings: JSON.parse(JSON.stringify(settings)), projects: JSON.parse(JSON.stringify(projects)), index: JSON.parse(JSON.stringify(index)), chats };
+}
+async function bakPack(obj, pw) {
+  let bytes = new TextEncoder().encode(JSON.stringify(obj));
+  const head = { app: BAK_APP, v: 1, created: obj.created, device: obj.device, chats: Object.keys(obj.chats || {}).length, models: (obj.settings.profiles || []).length, gz: false, enc: false };
+  if (typeof CompressionStream === 'function') { bytes = await bakStream(bytes, 'gzip', true); head.gz = true; }
+  if (pw) {
+    if (!(window.crypto && crypto.subtle)) throw new Error('Máy này không mã hoá được — để trống mật khẩu rồi thử lại');
+    const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+    bytes = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await bakKey(pw, salt), bytes));
+    Object.assign(head, { enc: true, kdf: 'PBKDF2-SHA256', iter: BAK_ITER, salt: bytesB64(salt), iv: bytesB64(iv) });
+  }
+  head.data = bytesB64(bytes);
+  return JSON.stringify(head);
+}
+/** askPw() → Promise<string|null>. Trả về dữ liệu đã giải; null nếu bạn huỷ nhập mật khẩu. */
+async function bakUnpack(text, askPw) {
+  let head = null; try { head = JSON.parse(text); } catch (e) {}
+  if (!head || head.app !== BAK_APP || !head.data) throw new Error('Tệp này không phải bản sao lưu Octopus');
+  let bytes = b64Bytes(head.data);
+  if (head.enc) {
+    if (!(window.crypto && crypto.subtle)) throw new Error('Máy này không giải mã được bản sao lưu có mật khẩu');
+    for (let tries = 0; ; tries++) {
+      const pw = await askPw(tries); if (pw == null) return null;
+      try { bytes = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64Bytes(head.iv) }, await (async () => { const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']); return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64Bytes(head.salt), iterations: +head.iter || BAK_ITER, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']); })(), bytes)); break; }
+      catch (e) { if (tries >= 4) throw new Error('Sai mật khẩu'); }
+    }
+  }
+  if (head.gz) { if (typeof DecompressionStream !== 'function') throw new Error('Máy này không giải nén được bản sao lưu'); bytes = await bakStream(bytes, 'gzip', false); }
+  const obj = JSON.parse(new TextDecoder().decode(bytes));
+  if (!obj || obj.app !== BAK_APP || !obj.settings || !Array.isArray(obj.index)) throw new Error('Bản sao lưu bị hỏng hoặc thiếu dữ liệu');
+  obj.chats = obj.chats || {}; obj.projects = obj.projects || [];
+  return obj;
+}
+/** Gộp hai danh sách theo khoá (id → name → nội dung): giữ mục đang có, thêm mục mới từ bản sao lưu. */
+function bakMergeList(cur, add) {
+  cur = Array.isArray(cur) ? cur.slice() : []; if (!Array.isArray(add)) return cur;
+  const key = x => x && typeof x === 'object' ? (x.id != null ? 'i:' + x.id : x.name != null ? 'n:' + x.name : 'j:' + JSON.stringify(x)) : 'v:' + JSON.stringify(x);
+  const seen = new Set(cur.map(key));
+  add.forEach(x => { const k = key(x); if (!seen.has(k)) { seen.add(k); cur.push(x); } });
+  return cur;
+}
+/** Ghi bản sao lưu vào bộ nhớ app. mode 'replace' = thay toàn bộ; 'merge' = gộp thêm vào dữ liệu đang có. Trả về số liệu. */
+function bakApply(obj, mode) {
+  if (bakBusy()) throw new Error('Đang có agent, việc phụ hoặc lệnh nền chạy — dừng hết rồi khôi phục');
+  let nChats = 0;
+  if (mode === 'replace') {
+    index.forEach(x => { try { Host.del(`chats/${x.id}.json`); } catch (e) {} });
+    for (const [id, c] of Object.entries(obj.chats)) { Host.write(`chats/${id}.json`, JSON.stringify(c)); nChats++; }
+    Host.write('settings.json', JSON.stringify(obj.settings));
+    Host.write('projects.json', JSON.stringify(obj.projects));
+    Host.write('chats.json', JSON.stringify(obj.index.filter(x => obj.chats[x.id])));
+  } else {
+    const cur = loadJSON('settings.json', {}) || {}, add = obj.settings, out = Object.assign({}, add, cur);   // giá trị đang có được giữ
+    for (const k of Object.keys(add)) if (Array.isArray(add[k]) && (Array.isArray(cur[k]) || cur[k] == null)) out[k] = bakMergeList(cur[k], add[k]);
+    if (!(cur.profiles || []).length && !(cur.groups || []).length) out.activeProfile = add.activeProfile;   // máy mới chưa có mô hình → dùng mô hình đang chọn trong bản sao lưu
+    Host.write('settings.json', JSON.stringify(out));
+    Host.write('projects.json', JSON.stringify(bakMergeList(loadJSON('projects.json', []), obj.projects)));
+    let idx = loadJSON('chats.json', []) || [];
+    for (const x of obj.index) {
+      const c = obj.chats[x.id]; if (!c) continue;
+      const have = idx.find(y => y.id === x.id);
+      if (have && (+have.updated || 0) >= (+x.updated || 0)) continue;   // máy này có bản mới hơn → giữ
+      Host.write(`chats/${x.id}.json`, JSON.stringify(c)); nChats++;
+      idx = [x, ...idx.filter(y => y.id !== x.id)];
+    }
+    idx.sort((a, b) => (+b.updated || 0) - (+a.updated || 0));
+    Host.write('chats.json', JSON.stringify(idx));
+  }
+  return { chats: nChats, models: (obj.settings.profiles || []).length, groups: (obj.settings.groups || []).length };
+}
+function bakStamp() { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; }
+async function doBackup() {
+  const pwEl = $('#bak-pw'), pw = pwEl ? pwEl.value : '';
+  if (pw && pw.length < 4) return toast('Mật khẩu cần ít nhất 4 ký tự');
+  const btn = $('#bak-save'); if (btn) { btn.disabled = true; btn.textContent = 'Đang sao lưu…'; }
+  try {
+    const obj = bakCollect(), text = await bakPack(obj, pw);
+    const name = `octopus-backup-${bakStamp()}.json`;
+    const where = Host.saveMedia(name, 'application/json', b64utf8(text));
+    if (!where || String(where).startsWith('err:')) throw new Error(String(where || '').replace(/^err:/, '') || 'không lưu được tệp');
+    if (pwEl) pwEl.value = '';
+    const n = Object.keys(obj.chats).length;
+    await uiConfirm(`Đã sao lưu ${n} đoạn chat và mọi cài đặt vào ${where}${pw ? ' (có mật khẩu)' : ''}.\n\nTệp có API key của bạn: giữ kín, đừng gửi cho người khác. Mang tệp sang máy kia rồi bấm Khôi phục.`, { ok: 'Xong', cancel: 'Đóng' });
+  } catch (e) { toast('Lỗi sao lưu: ' + String(e && e.message || e).slice(0, 120)); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = 'Sao lưu'; } }
+}
+async function doRestoreFile(file) {
+  if (!file) return;
+  if (bakBusy()) return toast('Đang có agent, việc phụ hoặc lệnh nền chạy — dừng hết rồi khôi phục');
+  try {
+    const text = await file.text();
+    const obj = await bakUnpack(text, tries => uiPrompt(tries ? 'Sai mật khẩu, nhập lại' : 'Bản sao lưu có mật khẩu. Nhập mật khẩu', '', { type: 'password', ok: 'Mở' }));
+    if (!obj) return;
+    const when = new Date(obj.created || Date.now()).toLocaleString('vi-VN', { hour12: false });
+    const n = Object.keys(obj.chats).length, m = (obj.settings.profiles || []).length, g = (obj.settings.groups || []).length;
+    const mode = await uiChoice(`Bản sao lưu lúc ${when}${obj.device ? ' từ ' + obj.device : ''}: ${n} đoạn chat, ${m} mô hình, ${g} nhóm API.\n\nThay thế toàn bộ sẽ xoá dữ liệu hiện có trên máy này. Gộp sẽ giữ dữ liệu hiện có và thêm những gì còn thiếu.`,
+      [{ v: 'merge', label: 'Gộp vào dữ liệu hiện có', pri: true }, { v: 'replace', label: 'Thay thế toàn bộ', danger: true }]);
+    if (!mode) return;
+    if (mode === 'replace' && !(await uiConfirm('Xoá toàn bộ dữ liệu hiện có trên máy này và thay bằng bản sao lưu? Không thể hoàn tác.', { ok: 'Thay thế', danger: true }))) return;
+    const r = bakApply(obj, mode);
+    window.__bakLock = true;   // tới lúc mở lại app, không để dữ liệu cũ trong bộ nhớ ghi đè lên bản vừa khôi phục
+    toast(`Đã khôi phục ${r.chats} đoạn chat — đang mở lại app…`);
+    setTimeout(() => (window.__bakReload || (() => location.reload()))(), 600);
+  } catch (e) { toast('Lỗi khôi phục: ' + String(e && e.message || e).slice(0, 120)); }
 }
 
 /* ───── ngăn kéo ───── */
@@ -2428,7 +2576,7 @@ function syncSettingDeps() {
   show('row-stuckevery', as);
   show('row-stuckmodel', as);
 }
-const SEC_IC = { 'sec-groups': '🔀', 'sec-models': '🤖', 'sec-linux': '💻', 'sec-root': '🔑', 'sec-perm': '🔒', 'sec-me': '👤', 'sec-ui': '🎨', 'sec-tools': '🧩', 'sec-skills': '📘', 'sec-patches': '🛠️', 'sec-audit': '📋', 'sec-compact': '📦', 'sec-sched': '⏰', 'sec-phone': '📱', 'sec-sub': '👥', 'sec-adv': '⚙️' };
+const SEC_IC = { 'sec-groups': '🔀', 'sec-models': '🤖', 'sec-linux': '💻', 'sec-root': '🔑', 'sec-perm': '🔒', 'sec-me': '👤', 'sec-ui': '🎨', 'sec-tools': '🧩', 'sec-skills': '📘', 'sec-patches': '🛠️', 'sec-audit': '📋', 'sec-compact': '📦', 'sec-sched': '⏰', 'sec-phone': '📱', 'sec-sub': '👥', 'sec-bak': '💾', 'sec-adv': '⚙️' };
 function polishSettings() {
   // giao diện Cài đặt: biểu tượng nhóm, ô chọn xuống dòng riêng, mô tả gọn 2 dòng (chạm để xem đủ)
   const body = document.getElementById('set-body'); if (!body) return;
@@ -2564,6 +2712,14 @@ function renderSettings() {
     <div class="row sub" id="row-screencap" style="${settings.a11yControl ? '' : 'display:none'}"><div class="rl">Chụp màn hình (phụ trợ)<small>TÍNH NĂNG PHỤ TRỢ cho Điều khiển bằng Trợ năng: cho agent chụp màn hình (MediaProjection) để model CÓ THỊ GIÁC “nhìn” giao diện. KHÔNG bắt buộc — Trợ năng một mình đã điều khiển được. Cấp quyền một lần ở hộp của hệ thống.</small></div><div class="sw ${settings.a11yControl && settings.screenCap ? 'on' : ''}" id="s-screencap"></div></div>
   </div>
 
+  <div class="sec" id="sec-bak">Sao lưu &amp; khôi phục</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Sao lưu toàn bộ<small>Ghi mọi cài đặt, mô hình và API key, nhóm API, agent con, kỹ năng, trí nhớ, việc hẹn giờ, công cụ tự tạo, nhóm chat và mọi đoạn chat ra một tệp trong Download/Octopus. Không gồm Linux tích hợp</small></div><button class="btn pri" id="bak-save">Sao lưu</button></div>
+    <div class="row sub"><div class="rl">Mật khẩu (tuỳ chọn)<small>Đặt mật khẩu thì tệp được mã hoá. Quên mật khẩu thì không khôi phục được</small></div><input type="password" id="bak-pw" autocomplete="new-password" placeholder="Để trống nếu không cần" style="max-width:150px"></div>
+    <div class="row"><div class="rl">Khôi phục<small>Chọn tệp sao lưu từ máy này hoặc máy khác. Bạn chọn thay thế toàn bộ hoặc gộp vào dữ liệu hiện có</small></div><button class="btn" id="bak-restore">Khôi phục</button><input type="file" id="bak-file" style="display:none"></div>
+    <p class="bak-warn">⚠ Tệp sao lưu có API key của bạn. Hãy giữ kín, đừng gửi cho người khác hay đăng lên mạng.</p>
+  </div>
+
   <div class="sec" id="sec-adv">Nâng cao</div>
   <div class="grp">
     <div class="row"><div class="rl">Không giới hạn số bước<small>Agent chạy tới khi tự xong việc — bấm ■ để dừng bất cứ lúc nào</small></div><div class="sw ${settings.unlimitedSteps ? 'on' : ''}" id="s-unlim"></div></div>
@@ -2629,6 +2785,9 @@ function renderSettings() {
   if ($('#s-ctxdrop')) $('#s-ctxdrop').onchange = e => { settings.ctxDropPct = Math.min(95, Math.max(20, +e.target.value || 60)); e.target.value = settings.ctxDropPct; saveSettings(); };
   if ($('#s-stuckmodel')) $('#s-stuckmodel').onchange = e => { settings.stuckProfile = e.target.value || ''; saveSettings(); };
   if ($('#s-submodel')) $('#s-submodel').onchange = e => { settings.subModel = e.target.value || ''; saveSettings(); };
+  if ($('#bak-save')) $('#bak-save').onclick = () => doBackup();
+  if ($('#bak-restore')) $('#bak-restore').onclick = () => { if (bakBusy()) return toast('Đang có agent, việc phụ hoặc lệnh nền chạy — dừng hết rồi khôi phục'); $('#bak-file').click(); };
+  if ($('#bak-file')) $('#bak-file').onchange = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; doRestoreFile(f); };
   if ($('#s-stuckevery')) $('#s-stuckevery').onchange = e => { settings.stuckCheckEvery = Math.min(200, Math.max(5, Math.round(+e.target.value || 20))); e.target.value = settings.stuckCheckEvery; saveSettings(); };
   syncSettingDeps();
   if ($('#s-cmode')) $('#s-cmode').onchange = e => {

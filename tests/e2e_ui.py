@@ -2715,6 +2715,80 @@ with sync_playwright() as p:
     check(sv["saved"] and sv["disk"], f"hoạt động agent con được lưu vào đoạn chat, mở lại vẫn xem được: {sv}")
     check(sv["direct"] and sv["boxes"] == 2, f"việc phụ chạy trực tiếp cũng có phần thu nhỏ: {sv}")
 
+    print("== Sao lưu và khôi phục toàn bộ dữ liệu sang máy khác")
+    bk = pg.evaluate(r"""(async () => { closeAll();
+      const sleep = ms => new Promise(r => setTimeout(r, ms)); const out = {};
+      const snap = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith('octo:')) snap[k] = localStorage.getItem(k); }
+      const keepS = JSON.parse(JSON.stringify(settings)), keepI = JSON.parse(JSON.stringify(index)), keepP = JSON.parse(JSON.stringify(projects));
+      window.__bakReload = () => { window.__reloaded = (window.__reloaded || 0) + 1; };
+      try {
+        settings.profiles = (settings.profiles || []).concat([{ id: 'bkp1', name: 'Khoá sao lưu', provider: 'custom', baseUrl: 'http://bk', model: 'm', key: 'sk-BAKTEST-123456' }]);
+        settings.groups = (settings.groups || []).concat([{ id: 'bkg1', name: 'Nhóm sao lưu', mode: 'failover', members: ['bkp1'] }]);
+        settings.subParallel = 3; settings.memory = (settings.memory || []).concat([{ id: 'bkm1', text: 'Thích trả lời ngắn' }]); saveSettings();
+        const c1 = newChat(); c1.title = 'BK một'; c1.model = 'bkg1'; c1.messages.push({ role: 'user', content: [{ type: 'text', text: 'xin chào sao lưu' }] }, { role: 'assistant', content: [{ type: 'text', text: 'chào bạn' }] }); saveChat(c1);
+        const c2 = newChat(); c2.title = 'BK hai'; c2.messages.push({ role: 'user', content: [{ type: 'text', text: 'phiên hai' }] }); saveChat(c2);
+        const obj = bakCollect();
+        out.collect = [!!obj.chats[c1.id], obj.chats[c1.id] && obj.chats[c1.id].messages.length, obj.settings.subParallel, (obj.settings.profiles || []).some(p => p.key === 'sk-BAKTEST-123456')];
+        const enc = await bakPack(obj, 'mk1234'), plain = await bakPack(obj, '');
+        const h = JSON.parse(enc); out.head = [h.app, h.enc, h.gz, h.chats >= 2];
+        out.hidden = !enc.includes('sk-BAKTEST');
+        let wrong = ''; try { await bakUnpack(enc, async t => t < 5 ? 'sai-mat-khau' : null); } catch (e) { wrong = e.message; } out.wrong = wrong;
+        out.cancel = (await bakUnpack(enc, async () => null)) === null;
+        const back = await bakUnpack(enc, async () => 'mk1234');
+        out.round = [back.chats[c1.id].messages[0].content[0].text, back.settings.subParallel, back.index.some(x => x.id === c2.id && x.title === 'BK hai')];
+        let bad = ''; try { await bakUnpack('{"x":1}', async () => null); } catch (e) { bad = e.message; } out.bad = bad;
+        // "máy khác": xoá sạch dữ liệu rồi thay thế toàn bộ
+        Object.keys(snap).forEach(k => localStorage.removeItem(k)); index = []; 
+        const r = bakApply(back, 'replace');
+        const ss = JSON.parse(Host.read('settings.json')), ix = JSON.parse(Host.read('chats.json')), cc = JSON.parse(Host.read(`chats/${c1.id}.json`));
+        out.replace = [r.chats >= 2, ss.profiles.some(p => p.key === 'sk-BAKTEST-123456'), ss.groups.some(g => g.id === 'bkg1'), ss.subParallel, ix.length === Object.keys(back.chats).length, cc.messages[1].content[0].text, (ix.find(x => x.id === c1.id) || {}).model];
+        // gộp: máy đang có mô hình + phiên riêng → giữ cái đang có, thêm cái thiếu, phiên mới hơn thì giữ
+        Host.write('settings.json', JSON.stringify({ profiles: [{ id: 'other1', name: 'Máy kia', provider: 'custom', key: 'k-other' }], activeProfile: 'other1', subParallel: 7, memory: [{ id: 'bkm1', text: 'Thích trả lời ngắn' }] }));
+        const own = { id: 'cown', title: 'Phiên máy này', updated: Date.now() + 100000 }; Host.write('chats/cown.json', JSON.stringify({ id: 'cown', messages: [] }));
+        const newer = { id: c2.id, title: 'BK hai (máy này mới hơn)', updated: Date.now() + 100000 };
+        Host.write('chats.json', JSON.stringify([own, newer])); Host.write(`chats/${c2.id}.json`, JSON.stringify({ id: c2.id, messages: [{ role: 'user', content: [{ type: 'text', text: 'bản mới hơn' }] }] }));
+        bakApply(back, 'merge');
+        const ms = JSON.parse(Host.read('settings.json')), mi = JSON.parse(Host.read('chats.json'));
+        out.merge = [ms.profiles.map(p => p.id).sort().join(','), ms.activeProfile, ms.subParallel, ms.memory.length, mi.some(x => x.id === 'cown'), mi.some(x => x.id === c1.id), (mi.find(x => x.id === c2.id) || {}).title, JSON.parse(Host.read(`chats/${c2.id}.json`)).messages[0].content[0].text];
+        // giao diện: mục Sao lưu & khôi phục, nút Sao lưu ghi tệp, nút Khôi phục đọc tệp và hỏi thay thế / gộp
+        Object.keys(snap).forEach(k => localStorage.setItem(k, snap[k]));
+        settings = JSON.parse(JSON.stringify(keepS)); index = JSON.parse(JSON.stringify(keepI)); projects = JSON.parse(JSON.stringify(keepP));
+        window.__bakLock = false;
+        openSettings('bak'); await sleep(300);
+        out.ui = [!!document.getElementById('sec-bak'), !!document.getElementById('bak-save'), !!document.getElementById('bak-restore'), (document.querySelector('.bak-warn') || {}).textContent || ''];
+        window.__saved = [];
+        document.getElementById('bak-pw').value = 'mk1234'; document.getElementById('bak-save').click();
+        for (let k = 0; k < 50 && !document.querySelector('.cfm-mask'); k++) await sleep(100);
+        const sv = window.__saved.slice(-1)[0] || {}; out.saved = [sv.name || '', sv.mime || '', (document.querySelector('.cfm-msg') || {}).textContent || ''];
+        document.querySelector('#cfm-ok') && document.querySelector('#cfm-ok').click(); await sleep(250);
+        const f = new File([plain], 'octopus-backup.json', { type: 'application/json' }), dt = new DataTransfer(); dt.items.add(f);
+        const inp = document.getElementById('bak-file'); inp.files = dt.files; inp.dispatchEvent(new Event('change'));
+        for (let k = 0; k < 50 && !document.querySelector('.cfm-btns.col'); k++) await sleep(100);
+        out.choice = [...document.querySelectorAll('.cfm-btns.col .cfm-btn')].map(b => b.textContent);
+        out.choiceMsg = (document.querySelector('.cfm-msg') || {}).textContent || '';
+        document.querySelector('[data-cfm="0"]').click();
+        for (let k = 0; k < 30 && !window.__reloaded; k++) await sleep(100);
+        out.reloaded = window.__reloaded || 0; out.lock = !!window.__bakLock;
+      } finally {
+        window.__bakLock = false; delete window.__bakReload;
+        for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k.startsWith('octo:')) localStorage.removeItem(k); }
+        Object.keys(snap).forEach(k => localStorage.setItem(k, snap[k]));
+        settings = keepS; index = keepI; projects = keepP; closeAll();
+      }
+      return out; })()""")
+    check(bk["collect"][0] and bk["collect"][1] == 2 and bk["collect"][2] == 3 and bk["collect"][3], f"sao lưu gom đủ cài đặt, API key, nhóm, agent con, mọi phiên kèm tin nhắn: {bk['collect']}")
+    check(bk["head"][0] == "octopus-backup" and bk["head"][1] is True and bk["head"][3] and bk["hidden"], f"tệp có mật khẩu được mã hoá: {bk['head']}")
+    check(bk["wrong"] == "Sai mật khẩu" and bk["cancel"], f"sai mật khẩu báo rõ; huỷ nhập thì không khôi phục: {bk['wrong']}")
+    check(bk["round"] == ["xin chào sao lưu", 3, True], f"giải mã đúng mật khẩu ra đủ dữ liệu: {bk['round']}")
+    check("không phải bản sao lưu" in bk["bad"], f"tệp lạ thì báo không phải bản sao lưu: {bk['bad']}")
+    check(bk["replace"][:6] == [True, True, True, 3, True, "chào bạn"] and bk["replace"][6] == "bkg1", f"máy mới: thay thế toàn bộ ra đủ cài đặt, mô hình + key, nhóm API, agent con, phiên và mô hình riêng của phiên: {bk['replace']}")
+    check(bk["merge"][0] == "bkp1,other1" and bk["merge"][1] == "other1" and bk["merge"][2] == 7 and bk["merge"][3] == 1, f"gộp: giữ cài đặt máy đang có, thêm mô hình thiếu, không nhân đôi trí nhớ: {bk['merge']}")
+    check(bk["merge"][4] and bk["merge"][5] and bk["merge"][6] == "BK hai (máy này mới hơn)" and bk["merge"][7] == "bản mới hơn", f"gộp: giữ phiên của máy này, thêm phiên thiếu, phiên máy này mới hơn thì giữ: {bk['merge']}")
+    check(bk["ui"][0] and bk["ui"][1] and bk["ui"][2] and "API key" in bk["ui"][3], f"Cài đặt có mục Sao lưu & khôi phục, có cảnh báo tệp chứa API key: {bk['ui']}")
+    check(bk["saved"][0].startswith("octopus-backup-") and bk["saved"][0].endswith(".json") and bk["saved"][0] in bk["saved"][2] and "API key" in bk["saved"][2], f"bấm Sao lưu ghi tệp và báo nơi lưu: {bk['saved']}")
+    check(bk["choice"][:2] == ["Gộp vào dữ liệu hiện có", "Thay thế toàn bộ"] and "đoạn chat" in bk["choiceMsg"], f"bấm Khôi phục đọc tệp, hỏi gộp hay thay thế: {bk['choice']} {bk['choiceMsg'][:80]}")
+    check(bk["reloaded"] == 1 and bk["lock"], f"khôi phục xong thì mở lại app, không để dữ liệu cũ ghi đè: {bk}")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});

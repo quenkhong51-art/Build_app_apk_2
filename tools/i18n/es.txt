@@ -991,3 +991,24 @@
 989|El subagente está pensando…
 990|{} s
 991|{} min {} s
+992|Copia de seguridad y restauración
+993|Copia completa
+994|Guarda todos los ajustes, modelos y claves API, grupos de API, subagentes, habilidades, memoria, tareas programadas, herramientas propias, grupos de chats y todos los chats en un archivo en Download/Octopus. No incluye el Linux integrado
+995|Copiar
+996|Copiando…
+997|Contraseña (opcional)
+998|Con contraseña el archivo se cifra. Si la olvidas no podrás restaurarlo
+999|Déjalo vacío si no hace falta
+1000|Elige un archivo de copia de este u otro teléfono. Decides reemplazar todo o combinarlo con los datos actuales
+1001|⚠ El archivo de copia contiene tus claves API. Mantenlo en privado; no lo envíes ni lo publiques.
+1002|Combinar con los datos actuales
+1003|Reemplazar todo
+1004|Reemplazar
+1005|Esta copia tiene contraseña. Escríbela
+1006|Contraseña incorrecta, inténtalo de nuevo
+1007|¿Borrar todos los datos de este teléfono y reemplazarlos con la copia? No se puede deshacer.
+1008|La contraseña necesita al menos 4 caracteres
+1009|Hay un agente, subtarea o comando en segundo plano en marcha: detén todo y luego restaura
+1010|{} chats restaurados — reabriendo la app…
+1011|Error de copia: {}
+1012|Error al restaurar: {}
