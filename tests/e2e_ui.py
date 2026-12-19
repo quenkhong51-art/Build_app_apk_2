@@ -2913,6 +2913,21 @@ with sync_playwright() as p:
     check(rz["sw"] == [True, True] and rz["swOff"] == [True, True] and rz["hidden"] == 0, f"Cài đặt chỉ có công tắc hiện/ẩn suy luận (không còn công tắc riêng cho Gemini); tắt thì không hiện: {rz}")
     check(rz.get("chip0") == "💭" and rz.get("menu") == ["Tự động", "Tắt", "Thấp", "Vừa", "Cao"] and rz.get("pick") == ["high", "💭Cao", True] and rz.get("inherit") == "high" and rz.get("sent") == "high", f"nút 💭 trong khung nhắn tin: chọn mức suy luận, nhớ theo phiên, phiên mới dùng mức gần nhất, lượt agent gửi đúng mức: {rz}")
 
+    # ảnh minh hoạ: dòng suy luận (một dòng đã mở, một dòng đang suy luận) + nút mức suy luận
+    pg.evaluate(r"""(() => { closeAll(); const c = newChat(); c.title = 'Suy luận'; c.reasoning = 'high';
+      c.messages.push({ role: 'user', content: [{ type: 'text', text: 'Tìm 5 tin công nghệ nổi bật hôm nay' }] });
+      c.messages.push({ role: 'assistant', reasoning: 'Người dùng muốn 5 tin công nghệ của hôm nay. Mình sẽ tìm bằng tiếng Việt trước, rồi tìm thêm bằng tiếng Anh để đủ nguồn. Sau đó chọn 5 tin nổi bật nhất và ghi nguồn cho từng tin.', reasoningMs: 6000, content: [{ type: 'tool_use', id: 'rzs1', name: 'web_search', input: { query: 'tin công nghệ nổi bật hôm nay' } }] });
+      c.views = { rzs1: { isError: false, text: 'ok' } };
+      c.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'rzs1', content: 'ok' }] });
+      c.messages.push({ role: 'assistant', reasoning: 'Đã có đủ kết quả. Giờ sắp xếp theo mức độ quan trọng.', reasoningMs: 3000, content: [{ type: 'text', text: 'Đây là 5 tin công nghệ nổi bật hôm nay, kèm nguồn.' }] });
+      saveChat(c); chat = c; settings.reasoningLevel = 'high'; render();
+      const mi = c.messages.length - 1; open.add('rz:1'); render(); return true; })()""")
+    pg.wait_for_timeout(300)
+    pg.screenshot(path=f"{SHOTS}/set_rz_1_chat.png")
+    pg.evaluate("document.getElementById('btn-rz').click()"); pg.wait_for_timeout(400)
+    pg.screenshot(path=f"{SHOTS}/set_rz_2_menu.png")
+    pg.evaluate("(() => { closeSheet(); open.delete('rz:1'); const c = chat; settings.reasoningLevel = 'auto'; deleteChats([c.id]); chat = null; render(); })()")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});
