@@ -1012,3 +1012,4 @@
 1010|Restored {} chats — reopening the app…
 1011|Backup error: {}
 1012|Restore error: {}
+1013|Uses API 1 until it fails, then keeps using the next API in order. Only after the end of the list does it go back to API 1. A failing API is retried once: temporary errors (overload, per-minute limits) pause it and it turns back on by itself; a used-up daily quota, wrong key or wrong model turns it off.

@@ -1641,7 +1641,7 @@ function activeProfile(settings) {
 }
 /* ───── NHÓM API (bản 232) ─────
    settings.groups = [{ id:'g…', name, mode:'failover'|'roundrobin', members:[profileId…], fails:{id:n}, disabled:{id:{reason,t}}, rr:n }]
-   failover  : mỗi lần gọi thử API đầu tiên còn bật; lỗi/hết lượt → sang API kế; lần gọi sau lại thử API cũ trước.
+   failover  : dùng tiếp API đang dùng (g.lastId); lỗi/hết lượt → sang API kế theo thứ tự và DÙNG TIẾP API đó; hết danh sách mới quay lại API đầu (đi hết một vòng).
                Lỗi 3 lần LIÊN TIẾP → ĐÓNG API đó trong nhóm (hiện đỏ kèm lý do, bật lại trong Cài đặt).
    roundrobin: mỗi lần gọi dùng API kế tiếp theo vòng; API lỗi → thử API sau (cũng tính lỗi như trên). */
 /* Bản 232: API nào đang bận — để agent con chọn API rảnh nhất trong nhóm.
@@ -1791,6 +1791,10 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
     if (!ms.length) ms = en;
   }
   if (g.mode === 'roundrobin' || cfg.balance) { const k = (+g.rr || 0) % ms.length; g.rr = (k + 1) % ms.length; ms = ms.slice(k).concat(ms.slice(0, k)); }
+  else if (g.lastId) {   // dự phòng: bắt đầu từ API đang dùng (hoặc API ngay sau nó nếu nó đang nghỉ/tắt) — không quay về API số 1 khi chưa hết vòng
+    const mem = g.members || [], at = mem.indexOf(g.lastId);
+    if (at >= 0) { const pos = p => (mem.indexOf(p.id) - at + mem.length) % mem.length; ms = ms.slice().sort((a, b) => pos(a) - pos(b)); }
+  }
   if (cfg.balance) { const self = ctl && ctl.agentKey, ld = new Map(ms.map(p => [p.id, API_USE.load(p.id, self)])); ms = ms.slice().sort((a, b) => ld.get(a.id) - ld.get(b.id)); }   // agent con: ưu tiên API không agent nào đang dùng, rồi API ít agent dùng nhất
   let last = null;
   for (let i = 0; i < ms.length; i++) {

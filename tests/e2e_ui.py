@@ -2789,6 +2789,33 @@ with sync_playwright() as p:
     check(bk["choice"][:2] == ["Gộp vào dữ liệu hiện có", "Thay thế toàn bộ"] and "đoạn chat" in bk["choiceMsg"], f"bấm Khôi phục đọc tệp, hỏi gộp hay thay thế: {bk['choice']} {bk['choiceMsg'][:80]}")
     check(bk["reloaded"] == 1 and bk["lock"], f"khôi phục xong thì mở lại app, không để dữ liệu cũ ghi đè: {bk}")
 
+    print("== Nhóm API dự phòng: vượt hạn mức thì dùng tiếp API kế, hết vòng mới quay lại API đầu")
+    fr = pg.evaluate(r"""(async () => {
+      const keep = { profiles: settings.profiles, groups: settings.groups, ap: settings.activeProfile };
+      const mk = i => ({ id: 'frp' + i, name: 'API ' + i, provider: 'custom', baseUrl: 'http://fr' + i, model: 'm', key: 'k' + i });
+      settings.profiles = (keep.profiles || []).concat([mk(1), mk(2), mk(3)]);
+      const g = { id: 'frg', name: 'Vòng', mode: 'failover', members: ['frp1', 'frp2', 'frp3'], fails: {}, disabled: {}, cool: {} };
+      settings.groups = (keep.groups || []).concat([g]); settings.activeProfile = 'frg'; SETTINGS = settings;
+      const oO = window.streamOpenAI, oA = window.streamAnthropic; let fail = new Set(), calls = [];
+      const fake = async cfg => { calls.push(cfg.id); if (fail.has(cfg.id)) throw Object.assign(new Error('Rate limit exceeded: requests per minute (HTTP 429)'), { status: 429 }); return { blocks: [{ type: 'text', text: 'ok' }], stop: 'stop' }; };
+      window.streamOpenAI = fake; window.streamAnthropic = fake;
+      const out = [];
+      const step = async (f, clear) => { fail = new Set(f); (clear || []).forEach(id => delete g.cool[id]); calls = []; const r = await callModel(apiCfg(settings), 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], () => {}, {}); out.push([r.servedBy, calls.join('>')]); };
+      try {
+        await step(['frp1']);                  // API 1 vượt hạn mức phút → API 2
+        await step([], ['frp1']);              // API 1 đã nghỉ xong nhưng vẫn dùng tiếp API 2
+        await step([]);
+        await step(['frp2'], []);              // API 2 vượt hạn mức → API 3
+        await step(['frp3'], ['frp1', 'frp2']);   // API 3 vượt hạn mức → hết danh sách, quay lại API 1
+        await step([], ['frp3']);              // dùng tiếp API 1
+      } finally {
+        window.streamOpenAI = oO; window.streamAnthropic = oA;
+        settings.profiles = keep.profiles; settings.groups = keep.groups; settings.activeProfile = keep.ap; saveSettings();
+      }
+      return out; })()""")
+    check([x[0] for x in fr] == ["API 2", "API 2", "API 2", "API 3", "API 1", "API 1"], f"dự phòng: vượt hạn mức thì dùng tiếp API kế, không quay lại API số 1 khi chưa hết vòng: {fr}")
+    check(fr[1][1] == "frp2" and fr[2][1] == "frp2" and fr[4][1].endswith("frp3>frp1") and fr[5][1] == "frp1", f"không gọi thử lại API đầu sau khi nó nghỉ xong; hết danh sách mới quay lại API 1: {fr}")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});

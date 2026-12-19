@@ -234,7 +234,7 @@ function editGroup(id) {
   const ps = profiles(), off = (old && old.disabled) || {};
   let pick = ((old && old.members) || []).filter(x => ps.some(p => p.id === x));
   let mode = (old && old.mode) || 'failover';
-  const hint = () => mode === 'roundrobin' ? 'Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn.' : 'Luôn dùng API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn. Trong lúc đó dùng API kế.';
+  const hint = () => mode === 'roundrobin' ? 'Mỗi lần gọi dùng API kế tiếp theo vòng. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn.' : 'Dùng API số 1 tới khi nó lỗi, rồi dùng tiếp API kế theo thứ tự. Hết danh sách mới quay lại API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn.';
   const rowHTML = p => {
     const k = pick.indexOf(p.id), on = k >= 0, dead = on && off[p.id];
     return `<div class="gfr${on ? ' on' : ''}${dead ? ' dead' : ''}" data-gp="${esc(p.id)}">

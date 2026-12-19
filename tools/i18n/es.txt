@@ -1012,3 +1012,4 @@
 1010|{} chats restaurados — reabriendo la app…
 1011|Error de copia: {}
 1012|Error al restaurar: {}
+1013|Usa la API 1 hasta que falle y luego sigue con la siguiente en orden. Solo vuelve a la API 1 al terminar la lista. Una API que falla se reintenta una vez: los errores temporales (sobrecarga, límite por minuto) la pausan y vuelve sola; la cuota diaria agotada, una clave o modelo incorrectos la desactivan.
