@@ -87,7 +87,8 @@ public class BrowserPane extends LinearLayout {
         tabScroll = new HorizontalScrollView(a);
         tabScroll.setHorizontalScrollBarEnabled(false);
         tabScroll.addView(tabStrip, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        addView(tabScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, a.dp(38)));
+        tabScroll.setPadding(0, a.dp(4), 0, a.dp(2));
+        addView(tabScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, a.dp(40)));
 
         bar = new LinearLayout(a);
         bar.setOrientation(HORIZONTAL);
@@ -117,7 +118,10 @@ public class BrowserPane extends LinearLayout {
             }
             return false;
         });
-        bar.addView(url, new LayoutParams(0, a.dp(36), 1f));
+        url.setOnFocusChangeListener((v, has) -> { if (has) { url.setText("about:blank".equals(curUrl) ? "" : curUrl); url.selectAll(); } else showUrl(curUrl); });
+        LayoutParams ulp = new LayoutParams(0, a.dp(36), 1f);
+        ulp.setMargins(a.dp(4), 0, a.dp(4), 0);
+        bar.addView(url, ulp);
         bar.addView(button("↻", v -> nav(0)));
         deskBtn = button("🖥", v -> toggleDesktop(web));   // bật/tắt "trang web cho máy tính"
         bar.addView(deskBtn);
@@ -201,7 +205,7 @@ public class BrowserPane extends LinearLayout {
             public void onPageStarted(WebView view, String u, Bitmap favicon) {
                 if (view != web) return;
                 loading = true; curUrl = u;
-                if (!url.hasFocus()) url.setText(u);
+                showUrl(u);
             }
             @Override
             public void onPageCommitVisible(WebView view, String u) { view.evaluateJavascript(BrowserFiles.PAGE_HOOK, null); if (desktop.contains(view)) view.evaluateJavascript(DESKTOP_VIEWPORT, null); }
@@ -209,7 +213,7 @@ public class BrowserPane extends LinearLayout {
             public void onPageFinished(WebView view, String u) {
                 view.evaluateJavascript(BrowserFiles.PAGE_HOOK, null);
                 if (desktop.contains(view)) view.evaluateJavascript(DESKTOP_VIEWPORT, null);
-                if (view == web) { loading = false; curUrl = u; curTitle = view.getTitle() == null ? "" : view.getTitle(); finished++; if (!url.hasFocus()) url.setText(u); }
+                if (view == web) { loading = false; curUrl = u; curTitle = view.getTitle() == null ? "" : view.getTitle(); finished++; showUrl(u); }
                 renderTabs();
             }
         });
@@ -255,7 +259,7 @@ public class BrowserPane extends LinearLayout {
         for (WebView t : tabs) t.setVisibility(t == w ? VISIBLE : GONE);
         curUrl = w.getUrl() == null ? "about:blank" : w.getUrl();
         curTitle = w.getTitle() == null ? "" : w.getTitle();
-        if (!url.hasFocus()) url.setText("about:blank".equals(curUrl) ? "" : curUrl);
+        showUrl(curUrl);
         updateDeskBtn();
         renderTabs();
     }
@@ -324,7 +328,9 @@ public class BrowserPane extends LinearLayout {
         if (web != agentTab) setActive(agentTab);
     }
 
-    WebView byLabel(int n) { for (WebView w : tabs) { Integer id = tabNo.get(w); if (id != null && id == n) return w; } return null; }
+    /** Số thẻ = vị trí trên thanh thẻ (1 = thẻ chính bên trái), giống hệt số hiện trên giao diện. */
+    WebView byLabel(int n) { return n >= 1 && n <= tabs.size() ? tabs.get(n - 1) : null; }
+    int labelOf(WebView w) { return tabs.indexOf(w) + 1; }
 
     /** Thẻ ĐANG HIỂN THỊ có bị khoá không (để che browserState / chặn nút 🐙 hỏi-về-trang). */
     boolean agentBlocked() { return web != null && locked.contains(web); }
@@ -358,7 +364,7 @@ public class BrowserPane extends LinearLayout {
             try {
                 JSONObject o = new JSONObject();
                 boolean lk = locked.contains(w);
-                o.put("label", tabNo.get(w));
+                o.put("label", labelOf(w));
                 o.put("locked", lk);
                 o.put("main", w == mainTab);
                 o.put("active", w == agentTab);
@@ -377,59 +383,80 @@ public class BrowserPane extends LinearLayout {
         act.main.post(() -> {
             tabStrip.removeAllViews();
             boolean dark = act.dark;
-            for (final WebView w : tabs) {
+            int accent = dark ? 0xFFD97757 : 0xFFC96442, text = dark ? 0xFFF5F4EF : 0xFF141413, text2 = dark ? 0xFFC2C0B6 : 0xFF3D3D3A,
+                muted = dark ? 0xFF9C9A92 : 0xFF73726C, line = dark ? 0xFF3E3D39 : 0xFFE6E3D8, surface = dark ? 0xFF30302E : 0xFFFFFFFF;
+            for (int i = 0; i < tabs.size(); i++) {
+                final WebView w = tabs.get(i);
                 boolean on = (w == web), lk = locked.contains(w), main = (w == mainTab);
-                Integer no = tabNo.get(w);
                 LinearLayout chip = new LinearLayout(act);
                 chip.setOrientation(HORIZONTAL);
                 chip.setGravity(Gravity.CENTER_VERTICAL);
-                chip.setPadding(act.dp(6), act.dp(3), act.dp(6), act.dp(3));
+                chip.setPadding(act.dp(5), 0, act.dp(main ? 12 : 6), 0);
                 GradientDrawable cbg = new GradientDrawable();
-                cbg.setCornerRadius(act.dp(9));
-                cbg.setColor(on ? (dark ? 0xFF46453F : 0xFFFFFFFF) : (dark ? 0xFF262624 : 0xFFE9E6DD));
-                cbg.setStroke(act.dp(1), lk ? 0xFFD97757 : (dark ? 0xFF4A4945 : 0xFFDDD9CE));
+                cbg.setCornerRadius(act.dp(15));
+                cbg.setColor(on ? surface : 0x00000000);
+                cbg.setStroke(act.dp(1), on ? (lk ? accent : line) : (lk ? (accent & 0x66FFFFFF) : 0x00000000));
                 chip.setBackground(cbg);
-                // GÓC TRÁI: nút khoá 🔒/🔓 (không có ở thẻ chính) — đặt xa nút đóng để tránh bấm nhầm
-                if (!main) {
-                    TextView lock = new TextView(act);
-                    lock.setText(lk ? "🔒" : "🔓");
-                    lock.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                    lock.setPadding(act.dp(2), 0, act.dp(6), 0);
-                    lock.setOnClickListener(v -> toggleLock(w));
-                    chip.addView(lock);
-                }
-                // GIỮA: nhãn #N + tiêu đề (chạm = chuyển thẻ)
+                chip.setOnClickListener(v -> setActive(w));
+                // SỐ THẺ trong ô tròn (agent dùng đúng số này)
+                TextView no = new TextView(act);
+                no.setText(String.valueOf(i + 1));
+                no.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                no.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                no.setGravity(Gravity.CENTER);
+                no.setTextColor(on ? 0xFFFFFFFF : muted);
+                GradientDrawable nbg = new GradientDrawable();
+                nbg.setShape(GradientDrawable.OVAL);
+                nbg.setColor(on ? accent : (dark ? 0xFF3A3935 : 0xFFE9E6DD));
+                no.setBackground(nbg);
+                chip.addView(no, new LinearLayout.LayoutParams(act.dp(20), act.dp(20)));
+                // tiêu đề (chạm = chuyển thẻ)
                 TextView t = new TextView(act);
-                String ti = main ? "Agent" : (lk ? I18n.t("Riêng tư") : (w.getTitle() == null || w.getTitle().isEmpty() ? I18n.t("Thẻ mới") : w.getTitle()));
-                if (ti.length() > 14) ti = ti.substring(0, 14) + "…";
-                t.setText("#" + (no == null ? "?" : no) + " " + ti);
-                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                t.setTextColor(dark ? 0xFFE7E5DC : 0xFF2A2927);
-                t.setPadding(0, 0, act.dp(6), 0);
+                String ti = main ? "Agent" : (lk ? I18n.t("Riêng tư") : (w.getTitle() == null || w.getTitle().isEmpty() || "about:blank".equals(w.getTitle()) ? I18n.t("Thẻ mới") : w.getTitle()));
+                if (ti.length() > 16) ti = ti.substring(0, 16) + "…";
+                t.setText(ti);
+                t.setSingleLine(true);
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                t.setTextColor(on ? text : text2);
+                if (on) t.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+                t.setPadding(act.dp(7), 0, act.dp(4), 0);
                 t.setOnClickListener(v -> setActive(w));
                 chip.addView(t);
-                // GÓC PHẢI: nút đóng ✕ (không có ở thẻ chính)
                 if (!main) {
+                    // khoá / mở khoá (thẻ riêng tư của bạn: agent không đọc được)
+                    TextView lock = new TextView(act);
+                    lock.setText(lk ? "🔒" : "🔓");
+                    lock.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    lock.setAlpha(lk ? 1f : 0.55f);
+                    lock.setPadding(act.dp(4), act.dp(6), act.dp(4), act.dp(6));
+                    lock.setOnClickListener(v -> toggleLock(w));
+                    chip.addView(lock);
                     TextView x = new TextView(act);
                     x.setText("✕");
                     x.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                    x.setTextColor(dark ? 0xFF9A988F : 0xFF7A7872);
-                    x.setPadding(act.dp(6), 0, act.dp(2), 0);
+                    x.setTextColor(muted);
+                    x.setPadding(act.dp(6), act.dp(6), act.dp(4), act.dp(6));
                     x.setOnClickListener(v -> closeTab(w, false));
                     chip.addView(x);
                 }
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                clp.setMargins(act.dp(3), 0, act.dp(1), 0);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, act.dp(30));
+                clp.setMargins(act.dp(i == 0 ? 8 : 3), 0, act.dp(3), 0);
                 tabStrip.addView(chip, clp);
             }
             if (tabs.size() < MAX_TABS) {
                 TextView add = new TextView(act);
-                add.setText("＋");
+                add.setText("+");
+                add.setGravity(Gravity.CENTER);
                 add.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-                add.setPadding(act.dp(10), act.dp(1), act.dp(10), act.dp(1));
-                add.setTextColor(dark ? 0xFFC2C0B6 : 0xFF5E5D59);
+                add.setTextColor(text2);
+                GradientDrawable abg = new GradientDrawable();
+                abg.setShape(GradientDrawable.OVAL);
+                abg.setColor(dark ? 0xFF30302E : 0xFFF3F1EA);
+                add.setBackground(abg);
                 add.setOnClickListener(v -> newTab("about:blank", true));   // người dùng tạo → KHOÁ sẵn
-                tabStrip.addView(add);
+                LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(act.dp(30), act.dp(30));
+                alp.setMargins(act.dp(4), 0, act.dp(10), 0);
+                tabStrip.addView(add, alp);
             }
         });
     }
@@ -443,28 +470,41 @@ public class BrowserPane extends LinearLayout {
     private TextView button(String label, OnClickListener l) {
         TextView b = new TextView(act);
         b.setText(label);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         buttons.add(b);
         b.setGravity(Gravity.CENTER);
         b.setOnClickListener(l);
         TypedValue tv = new TypedValue();
         act.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true);
         b.setBackgroundResource(tv.resourceId);
-        b.setLayoutParams(new LayoutParams(act.dp(38), act.dp(38)));
+        b.setLayoutParams(new LayoutParams(act.dp(34), act.dp(38)));
         return b;
     }
 
     void applyTheme(boolean dark) {
-        int bg = dark ? 0xFF30302E : 0xFFF0EEE6;
+        int bg = dark ? 0xFF262624 : 0xFFFAF9F5;   // cùng màu nền với app (--bg)
         setBackgroundColor(bg);
         bar.setBackgroundColor(bg);
         tabScroll.setBackgroundColor(bg);
-        urlBg.setColor(dark ? 0xFF262624 : 0xFFFFFFFF);
-        urlBg.setStroke(act.dp(1), dark ? 0xFF4A4945 : 0xFFDDD9CE);
+        urlBg.setColor(dark ? 0xFF1F1E1D : 0xFFF3F1EA);   // --bg2
+        urlBg.setStroke(act.dp(1), dark ? 0xFF3E3D39 : 0xFFE6E3D8);   // --line
         url.setTextColor(dark ? 0xFFF5F4EF : 0xFF141413);
-        url.setHintTextColor(dark ? 0xFF8E8C85 : 0xFF8E8C85);
-        for (TextView b : buttons) b.setTextColor(dark ? 0xFFC2C0B6 : 0xFF5E5D59);
+        url.setHintTextColor(dark ? 0xFF9C9A92 : 0xFF73726C);
+        for (TextView b : buttons) b.setTextColor(dark ? 0xFFC2C0B6 : 0xFF3D3D3A);
         renderTabs();
+    }
+
+    /** Ô địa chỉ khi không gõ: chỉ tên trang + đường dẫn ngắn (bỏ https://, www.), giống thanh địa chỉ của trình duyệt điện thoại. */
+    void showUrl(String u) {
+        if (url.hasFocus()) return;
+        url.setText(shortUrl(u));
+    }
+    static String shortUrl(String u) {
+        if (u == null || u.isEmpty() || "about:blank".equals(u)) return "";
+        if (u.startsWith("data:")) return "data:…";
+        String s = u.replaceFirst("^https?://", "").replaceFirst("^www\\.", "");
+        if (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s.length() > 60 ? s.substring(0, 60) + "…" : s;
     }
 
     void setModeIcon(String mode) { modeBtn.setText("full".equals(mode) ? "⤡" : "⤢"); }
@@ -479,12 +519,15 @@ public class BrowserPane extends LinearLayout {
 
     void load(String u) { ensureLaidOut(); web.loadUrl(u); }
 
-    void eval(String expression, ValueCallback<String> cb) {
-        ensureLaidOut();
-        web.evaluateJavascript(BrowserFiles.PAGE_HOOK + "\n" + agentJs + "\n;" + expression, cb);
+    void eval(String expression, ValueCallback<String> cb) { evalOn(web, expression, cb); }
+    /** Chạy JS của agent trên một thẻ cụ thể (vd đọc thẻ khác mà không chuyển thẻ đang hiện). */
+    void evalOn(WebView w, String expression, ValueCallback<String> cb) {
+        ensureLaidOut(w);
+        w.evaluateJavascript(BrowserFiles.PAGE_HOOK + "\n" + agentJs + "\n;" + expression, cb);
     }
 
-    void ensureLaidOut() {
+    void ensureLaidOut() { ensureLaidOut(web); }
+    void ensureLaidOut(WebView web) {
         if (web.getWidth() > 0 && web.getHeight() > 0) return;
         int tw = (act.rootView != null && act.rootView.getWidth() > 0) ? act.rootView.getWidth() : getWidth();
         int th = (act.rootView != null && act.rootView.getHeight() > 0) ? act.rootView.getHeight() : getHeight();

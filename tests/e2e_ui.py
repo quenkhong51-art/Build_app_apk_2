@@ -2826,7 +2826,7 @@ with sync_playwright() as p:
         { label: 4, main: false, active: false, shown: false, locked: true, title: '(thẻ khoá)', url: '' } ] } });
       try { const r = await TOOL.browser_tab.run(chat || newChat(), { action: 'list' }); return r.text || JSON.stringify(r); }
       finally { Host.browserCmd = orig; } })()""")
-    check("Đang mở 4 thẻ" in tb and "#3" in tb and "Kaggle" in tb and "kaggle.com" in tb and "đang hiện trên màn hình" in tb.split("#3")[1].split("\n")[0] and "KHOÁ" in tb and "đang làm việc" in tb.split("#1")[1].split("\n")[0], f"agent thấy đủ mọi thẻ, thẻ nào đang hiện, thẻ nào đang làm việc, thẻ khoá: {tb}")
+    check("Đang mở 4 thẻ" in tb and "#" not in tb and "Thẻ 3" in tb and "Kaggle" in tb and "kaggle.com" in tb and "đang hiện trên màn hình" in tb.split("Thẻ 3")[1].split("\n")[0] and "KHOÁ" in tb and "đang làm việc" in tb.split("Thẻ 1")[1].split("\n")[0], f"agent thấy đủ mọi thẻ, thẻ nào đang hiện, thẻ nào đang làm việc, thẻ khoá: {tb}")
 
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;

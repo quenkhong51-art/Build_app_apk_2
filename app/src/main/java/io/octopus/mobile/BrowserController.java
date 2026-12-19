@@ -1,5 +1,7 @@
 package io.octopus.mobile;
 
+import android.webkit.WebView;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -71,6 +73,16 @@ class BrowserController {
             ui(() -> ok[0] = p.agentClose(n));
             if (!ok[0]) throw new Exception("Không đóng được thẻ #" + n + " (thẻ chính, thẻ khoá, hoặc không tồn tại).");
             return new JSONObject().put("tabs", tabsNow(p));
+        }
+        // Đọc một thẻ cụ thể (label) mà KHÔNG chuyển thẻ đang hiện
+        if (cmd.equals("read") && a.has("label") && !a.isNull("label")) {
+            final int n = a.optInt("label", -1);
+            final WebView[] t = {null}; final String[] err = {null};
+            ui(() -> { WebView w = p.byLabel(n); if (w == null) err[0] = "Không có thẻ " + n + " (đang mở " + p.tabs.size() + " thẻ)."; else if (p.locked.contains(w)) err[0] = "Thẻ " + n + " là thẻ khoá riêng tư của người dùng — không đọc được."; else t[0] = w; });
+            if (err[0] != null) throw new Exception(err[0]);
+            JSONObject r = evalJsonOn(t[0], "JSON.stringify(__oc.read(" + Math.max(1000, Math.min(a.optInt("max_chars", 12000), 60000)) + "))");
+            r.put("tab", n);
+            return r;
         }
         // Mọi lệnh thao tác trang: bảo đảm agent đang ở thẻ KHÔNG khoá (nếu thẻ hiện tại khoá/đóng → tự về thẻ dùng được)
         ui(() -> p.ensureAgentTab());
@@ -304,10 +316,11 @@ class BrowserController {
         if (!l.await(10, TimeUnit.SECONDS)) throw new InterruptedException("UI không phản hồi");
     }
 
-    private JSONObject evalJson(String expr) throws Exception {
+    private JSONObject evalJson(String expr) throws Exception { return evalJsonOn(null, expr); }
+    private JSONObject evalJsonOn(WebView w, String expr) throws Exception {
         final String[] holder = new String[1];
         CountDownLatch l = new CountDownLatch(1);
-        act.main.post(() -> act.browser.eval(expr, v -> { holder[0] = v; l.countDown(); }));
+        act.main.post(() -> { if (w == null) act.browser.eval(expr, v -> { holder[0] = v; l.countDown(); }); else act.browser.evalOn(w, expr, v -> { holder[0] = v; l.countDown(); }); });
         if (!l.await(20, TimeUnit.SECONDS)) throw new Exception("Trang không phản hồi JavaScript");
         String v = holder[0];
         if (v == null || v.equals("null")) throw new Exception("Trang chưa sẵn sàng");

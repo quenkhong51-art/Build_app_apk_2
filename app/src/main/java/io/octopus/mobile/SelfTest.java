@@ -193,6 +193,12 @@ class SelfTest {
         String tabsStr = String.valueOf(tabs);
         Log.i(TAG, "CASE tab-list " + tabsStr);
         if (tabs == null || tabs.length() < 2 || !tabsStr.contains("tab-main") || !tabsStr.contains("tab-two") || !tabsStr.contains("\"shown\":true")) fails++;
+        // đọc thẻ 1 trong khi đang làm việc ở thẻ 2 — không chuyển thẻ, số thẻ = vị trí trên thanh thẻ
+        org.json.JSONObject rd1 = (org.json.JSONObject) b.runSync("read", new org.json.JSONObject().put("label", 1));
+        String shownAfter = String.valueOf(((org.json.JSONObject) b.runSync("tab_list", new org.json.JSONObject())).optJSONArray("tabs"));
+        Log.i(TAG, "CASE tab-read-other title=" + rd1.optString("title") + " tab=" + rd1.optInt("tab") + " after=" + shownAfter);
+        if (!"tab-main".equals(rd1.optString("title")) || !String.valueOf(rd1.optString("text")).contains("main")) fails++;
+        if (tabs != null && tabs.length() >= 2 && (tabs.getJSONObject(0).optInt("label") != 1 || tabs.getJSONObject(1).optInt("label") != 2)) fails++;
         try { int last = tabs.getJSONObject(tabs.length() - 1).optInt("label"); b.runSync("tab_close", new org.json.JSONObject().put("label", last)); } catch (Exception e) { Log.i(TAG, "CASE tab-close(log) " + e.getMessage()); }
 
         // gõ vào ô contenteditable (giống composer Facebook/Lexical: bỏ qua textContent, chỉ nghe beforeinput/input)

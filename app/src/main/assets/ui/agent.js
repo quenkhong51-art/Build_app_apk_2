@@ -1205,9 +1205,9 @@ esac`;
   },
   {
     name: 'browser_read', icon: '👁',
-    description: 'Đọc trang đang mở: văn bản + danh sách phần tử tương tác có chỉ số [i] để click/nhập.',
-    input_schema: S({ max_chars: { type: 'integer' } }),
-    label: () => 'trang hiện tại', verb: 'Đọc',
+    description: 'Đọc trang đang mở: văn bản + danh sách phần tử tương tác có chỉ số [i] để click/nhập. label=N: đọc thẻ số N (số trên thanh thẻ, xem bằng browser_tab list) mà không chuyển thẻ.',
+    input_schema: S({ max_chars: { type: 'integer' }, label: { type: 'integer' } }),
+    label: i => i && i.label ? 'thẻ ' + i.label : 'trang hiện tại', verb: 'Đọc',
     run: (chat, i) => browserTool('read', i, chat),
   },
   {
@@ -1333,7 +1333,7 @@ const TOOL_DESC_EN = {
   web_fetch: 'Fetch a URL (no JavaScript) and return the content as text. Use for static pages, documents, JSON APIs.',
   browser_navigate: 'Open a URL (or a search keyword) in the built-in browser the user can see. Then use browser_read.',
   browser_tab: 'Manage browser TABS (up to 10). action: "list" to see tabs (label #N, title, locked?), "new" to open your own new tab (optional url), "switch" to tab #N, "close" tab #N. You CANNOT read/close/switch to a LOCKED (🔒) tab — those are the user\'s private tabs. Tab #1 is your main tab (cannot be closed). Open more tabs when you need parallel web work. When the user asks about open tabs, call list first and answer from its result.',
-  browser_read: 'Read the open page: text + a list of interactive elements with index [i] to click/type.',
+  browser_read: 'Read the open page: text + a list of interactive elements with index [i] to click/type. label=N: read tab number N (the number on the tab bar, see browser_tab list) without switching tabs.',
   browser_click: 'Click an element by its index from browser_read (or a CSS selector).',
   browser_type: 'Type text into a field by index (or selector). submit=true to press Enter/submit the form.',
   browser_scroll: 'Scroll the page up/down.',
@@ -1534,7 +1534,7 @@ async function browserTool(cmd, args, chat) {
   }
   if (cmd === 'download' && res) return { text: `Đã tải xuống ${res.name} (${res.size} byte)\nĐường dẫn trong Linux: ${res.linux_path || '(ngoài Linux)'}\nĐường dẫn Android: ${res.path}` };
   if (cmd.startsWith('tab_') && res && res.tabs) {
-    const lines = res.tabs.map(t => `#${t.label}${t.main ? ' (chính)' : ''}${t.active ? ' ◀ bạn đang làm việc ở thẻ này' : ''}${t.shown ? ' 👁 đang hiện trên màn hình' : ''}${t.locked ? ' 🔒 KHOÁ (riêng tư của người dùng)' : ''} — ${t.locked ? '(ẩn)' : `${t.title || 'thẻ mới'}${t.url && t.url !== t.title ? ' · ' + clip(t.url, 160) : ''}`}`);
+    const lines = res.tabs.map(t => `Thẻ ${t.label}${t.main ? ' (chính)' : ''}${t.active ? ' ◀ bạn đang làm việc ở thẻ này' : ''}${t.shown ? ' 👁 đang hiện trên màn hình' : ''}${t.locked ? ' 🔒 KHOÁ (riêng tư của người dùng)' : ''} — ${t.locked ? '(ẩn)' : `${t.title || 'thẻ mới'}${t.url && t.url !== t.title ? ' · ' + clip(t.url, 160) : ''}`}`);
     return { text: `Đang mở ${res.tabs.length} thẻ trình duyệt (tối đa 10):\n` + lines.join('\n') };
   }
   if (res && typeof res === 'object' && res.url) return { text: JSON.stringify(res), view: { kind: 'page', url: res.url, title: res.title } };
