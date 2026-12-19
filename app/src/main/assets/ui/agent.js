@@ -1908,7 +1908,8 @@ function anthClean(messages) {
   return messages.map(m => !Array.isArray(m.content) || !m.content.some(b => b && FOREIGN_KEYS.some(k => k in b)) ? m
     : Object.assign({}, m, { content: m.content.map(b => { if (!b || !FOREIGN_KEYS.some(k => k in b)) return b; const o = Object.assign({}, b); FOREIGN_KEYS.forEach(k => delete o[k]); return o; }) }));
 }
-const REASON_MAX = 100000;   // phần suy luận giữ tối đa 100.000 ký tự mỗi lượt (để hiện cho người dùng)
+const REASON_MAX = 100000;
+const RZ_BUDGET = { low: 1024, medium: 8192, high: 24576 };   // Gemini: số token suy nghĩ theo mức   // phần suy luận giữ tối đa 100.000 ký tự mỗi lượt (để hiện cho người dùng)
 async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
   const body = { model: cfg.model, max_tokens: cfg.maxTokens, system, messages: anthClean(messages), stream: true };
   if (tools.length) body.tools = tools.map(t => ({ name: t.name, description: toolDesc(t), input_schema: t.input_schema }));
@@ -2047,7 +2048,7 @@ function toOpenAI(system, messages, stripImages, opts) {
 /* Tham số TUỲ CHỌN: vài máy chủ "OpenAI-compatible" (vd Gemini generativelanguage.googleapis.com/v1beta/openai)
    trả 400 "Unknown name \"frequency_penalty\"". Gemini: không gửi phạt lặp. Máy chủ khác: gặp 400 nêu đúng tên
    một tham số tuỳ chọn → bỏ tham số đó, thử lại, NHỚ theo base URL (các lần sau không gửi nữa) và ghi vào trang Kiểm tra. */
-const OPTIONAL_PARAMS = ['extra_body', 'frequency_penalty', 'presence_penalty', 'logit_bias', 'seed', 'top_k', 'top_p', 'min_p', 'repetition_penalty', 'parallel_tool_calls', 'stream_options', 'max_tokens'];
+const OPTIONAL_PARAMS = ['extra_body', 'reasoning', 'reasoning_effort', 'frequency_penalty', 'presence_penalty', 'logit_bias', 'seed', 'top_k', 'top_p', 'min_p', 'repetition_penalty', 'parallel_tool_calls', 'stream_options', 'max_tokens'];
 const OAI_DELTA_KEYS = new Set(['role', 'content', 'tool_calls', 'reasoning', 'reasoning_content', 'reasoning_details', 'refusal', 'function_call', 'audio', 'annotations']);
 const paramDrops = {};                 // base URL → Set tên tham số đã bỏ
 const API_HOOK = { onDrop: null };     // app.js gắn hàm ghi sự kiện
@@ -2055,7 +2056,7 @@ function noPenalty(cfg) { return cfg.provider === 'gemini' || /generativelanguag
 function unknownParam(status, raw) {
   if (status !== 400 && status !== 422) return '';
   const s = String(raw || '');
-  if (/include_thoughts|thinking_config|thinking[ _]?budget|extra_body|thinking is not (?:supported|enabled)/i.test(s)) return 'extra_body';   // Gemini không nhận yêu cầu gửi suy nghĩ → bỏ
+  if (/include_thoughts|thinking_config|thinking[ _]?budget|budget \d+ is invalid|only works in thinking mode|extra_body|thinking is not (?:supported|enabled)/i.test(s)) return 'extra_body';   // Gemini không nhận yêu cầu gửi suy nghĩ → bỏ
   const pats = [/Unknown name \\*"([A-Za-z_]+)\\*"/i, /Unrecognized request arguments? supplied:?\s*([A-Za-z_]+)/i,
     /unknown (?:field|parameter|argument)s?:?\s*[`'"\\]*([A-Za-z_]+)/i, /[`'"]([A-Za-z_]+)[`'"]\s*(?:is not supported|is not allowed|is not permitted|not supported)/i,
     /\b([a-z_]+) is not supported/i, /Extra inputs are not permitted[\s\S]{0,200}?[`'"]([A-Za-z_]+)[`'"]/i, /property [`'"]?([A-Za-z_]+)[`'"]? is unsupported/i];
@@ -2082,7 +2083,15 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
   // max_tokens (chặn sinh vô hạn) + phạt lặp lại để model nhỏ đỡ kẹt lặp (trừ Gemini: không nhận)
   const body = { model: cfg.model, max_tokens: cfg.maxTokens, messages: toOpenAI(system, messages, cfg.stripImages, { base: cfg.base || '', gemini: noPenalty(cfg) }), stream: true };
   if (!noPenalty(cfg)) { body.frequency_penalty = 0.3; body.presence_penalty = 0.3; }
-  else if ((SETTINGS || {}).geminiThoughts !== false && (SETTINGS || {}).showReasoning !== false) body.extra_body = { google: { thinking_config: { include_thoughts: true } } };   // Gemini: xin gửi kèm phần suy nghĩ (trả về trong thẻ <thought>)
+  // MỨC SUY LUẬN (chọn ở khung nhắn tin, theo từng phiên): auto | off | low | medium | high — chỉ áp cho lượt của agent (cfg.reasoning)
+  const lv = cfg.reasoning;
+  if (lv && noPenalty(cfg)) {   // Gemini: luôn xin gửi kèm phần suy nghĩ (trả về trong thẻ <thought>); mức → ngân sách suy nghĩ
+    body.extra_body = { google: { thinking_config: lv === 'off' ? { thinking_budget: 0 } : Object.assign({ include_thoughts: true }, RZ_BUDGET[lv] ? { thinking_budget: RZ_BUDGET[lv] } : {}) } };
+  } else if (lv && lv !== 'auto') {
+    if (cfg.provider === 'openrouter' || /openrouter\.ai/i.test(cfg.base || '')) body.reasoning = lv === 'off' ? { enabled: false } : { effort: lv };
+    else if (lv !== 'off') body.reasoning_effort = lv;
+    else if (cfg.provider === 'openai') body.reasoning_effort = 'minimal';
+  }
   if (omit) for (const f of omit) delete body[f];
   if (tools.length) body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: toolDesc(t), parameters: t.input_schema } }));
   const headers = { 'content-type': 'application/json' };
@@ -2556,7 +2565,7 @@ class AgentRun {
       job.status = 'running'; job.start = Date.now(); try { if (SUBS.onChange) SUBS.onChange(job); } catch (e) {}
     }
     try {
-      const sub = { id: 'sub-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), title: '(sub) ' + clip(task, 30), cwd: this.chat.cwd, allow: Object.assign({}, this.chat.allow), plan: null,
+      const sub = { id: 'sub-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), title: '(sub) ' + clip(task, 30), reasoning: this.chat.reasoning, cwd: this.chat.cwd, allow: Object.assign({}, this.chat.allow), plan: null,
         messages: [{ role: 'user', ts: Date.now(), content: [{ type: 'text', text: task + (context ? '\n\n--- Ngữ cảnh ---\n' + String(context) : '') }] }] };
       if (sv) { sv.sub = sub; sub.views = {}; sv.status = 'running'; sv.t0 = Date.now(); ping(); }
       // không stream/ghi vào UI & Kiểm tra của agent cha — chỉ cập nhật phần thu nhỏ trong thẻ "Giao việc phụ"
@@ -3325,6 +3334,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
   async start() { try { return await this._start(); } finally { API_USE.release(this.ctl); } }
   async _start() {
     const chat = this.chat, cfg = apiCfg(this.settings);
+    cfg.reasoning = chat.reasoning || this.settings.reasoningLevel || 'auto';   // mức suy luận của phiên
     cfg.stripImages = modelBlind(chat);   // model đã từng báo không nhận ảnh → bỏ ảnh ngay từ đầu (khỏi 500 & khỏi bịa)
     if (cfg.stripImages) {   // bản 232: OCR chạy TRONG lượt (sau khi tin của người dùng đã hiện lên khung chat) — không chặn bong bóng như bản cũ
       if (this.h.onRetry) this.h.onRetry('Model không xem được ảnh — đang OCR đọc chữ trong ảnh…');

@@ -1018,5 +1018,17 @@
 "Hiện phần suy luận",
 "Mô hình có gửi phần suy nghĩ thì hiện dòng “Đã suy luận” trong câu trả lời, chạm để xem. Phần này không gửi lại cho mô hình",
 "Xin Gemini gửi phần suy nghĩ",
-"Gemini mặc định không gửi phần suy nghĩ. Bật thì app xin gửi kèm; máy chủ không nhận thì app tự bỏ yêu cầu này"
+"Gemini mặc định không gửi phần suy nghĩ. Bật thì app xin gửi kèm; máy chủ không nhận thì app tự bỏ yêu cầu này",
+"Mức suy luận",
+"Để mô hình tự quyết (mặc định)",
+"Trả lời nhanh, không suy luận nếu mô hình cho tắt",
+"Thấp",
+"Nghĩ nhanh, ít token",
+"Vừa",
+"Cân bằng giữa tốc độ và độ kỹ",
+"Cao",
+"Nghĩ kỹ nhất, chậm và tốn token hơn",
+"Áp dụng cho đoạn chat này. Mô hình không hỗ trợ chỉnh mức suy luận thì bỏ qua lựa chọn này.",
+"Mức suy luận: {}",
+"Hiện dòng “Đã suy luận” trong câu trả lời khi mô hình có gửi phần suy nghĩ, chạm để xem. Chỉ ẩn/hiện, không đổi việc mô hình có suy luận hay không — mức suy luận chọn ở nút 💭 trong khung nhắn tin"
 ]

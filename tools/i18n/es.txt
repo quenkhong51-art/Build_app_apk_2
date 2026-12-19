@@ -1019,3 +1019,15 @@
 1017|Si el modelo envía su razonamiento, aparece una fila “Pensó” en la respuesta; tócala para leerlo. No se reenvía al modelo
 1018|Pedir a Gemini su razonamiento
 1019|Gemini no envía su razonamiento por defecto. Si está activo, la app lo pide; si el servidor no lo acepta, lo quita
+1020|Nivel de razonamiento
+1021|Que decida el modelo (predeterminado)
+1022|Respuesta rápida, sin razonar si el modelo lo permite
+1023|Bajo
+1024|Piensa rápido, menos tokens
+1025|Medio
+1026|Equilibrio entre velocidad y profundidad
+1027|Alto
+1028|Piensa más a fondo; más lento y con más tokens
+1029|Se aplica a este chat. Los modelos que no permiten ajustar el razonamiento lo ignoran.
+1030|Nivel de razonamiento: {}
+1031|Muestra una fila “Pensó” en las respuestas cuando el modelo envía su razonamiento; tócala para leerlo. Solo lo muestra u oculta; no cambia si el modelo razona. Elige el nivel con el botón 💭 del cuadro de mensaje

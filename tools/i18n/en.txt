@@ -1019,3 +1019,15 @@
 1017|When the model sends its thinking, a “Thought” row appears in the reply; tap to read it. It isn't sent back to the model
 1018|Ask Gemini to send its thinking
 1019|Gemini doesn't send its thinking by default. When on, the app asks for it; if the server refuses, the app drops the request
+1020|Reasoning level
+1021|Let the model decide (default)
+1022|Answer fast, no reasoning if the model allows it
+1023|Low
+1024|Quick thinking, fewer tokens
+1025|Medium
+1026|Balance between speed and depth
+1027|High
+1028|Thinks the hardest; slower and uses more tokens
+1029|Applies to this chat. Models that can't adjust reasoning ignore this choice.
+1030|Reasoning level: {}
+1031|Shows a “Thought” row in replies when the model sends its thinking; tap to read. This only shows or hides it; it doesn't change whether the model reasons. Pick the reasoning level with the 💭 button in the message box

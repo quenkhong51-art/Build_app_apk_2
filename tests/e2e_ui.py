@@ -2858,16 +2858,20 @@ with sync_playwright() as p:
           : [{ choices: [{ delta: { content: '<thought>Gemini nghĩ ' } }] }, { choices: [{ delta: { content: 'tiếp.</thought>' } }] }, { choices: [{ delta: { content: 'Trả lời Gemini' }, finish_reason: 'stop' }] }];
         const pr = (async () => { if (mode === 'reject' && bodies.length === 1) return { status: 400, text: JSON.stringify({ error: { code: 400, message: 'Invalid JSON payload received. Unknown name "extra_body": Cannot find field.' } }) };
           for (const e of ev) onData('data: ' + JSON.stringify(e) + '\n\n'); onData('data: [DONE]\n\n'); return { status: 200, text: '' }; })(); pr.cancel = () => {}; return pr; };
-      const gem = { base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', key: 'k', wire: 'openai', provider: 'gemini' };
+      const gem = { base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', key: 'k', wire: 'openai', provider: 'gemini', reasoning: 'auto' };
       try {
         const r = await streamOpenAI({ base: 'http://x', model: 'm', key: 'k', wire: 'openai', provider: 'custom' }, 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], b => ups.push(b.map(x => x.type).join(',')), {});
         out.stream = [r.reasoning, r.blocks.map(b => b.type).join(','), ups.some(x => x.startsWith('reasoning')), !('extra_body' in bodies[0])];
         mode = 'gem'; bodies = [];
         const r2 = await streamOpenAI(gem, 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], () => {}, {});
         out.gem = [JSON.stringify(bodies[0].extra_body || null), r2.reasoning, r2.blocks.map(b => b.text).join('|')];
-        settings.geminiThoughts = false; bodies = [];
-        await streamOpenAI(gem, 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], () => {}, {});
-        out.gemOff = !('extra_body' in bodies[0]); settings.geminiThoughts = true;
+        const lvBody = async (c2, lv) => { bodies = []; await streamOpenAI(Object.assign({}, c2, { reasoning: lv }), 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], () => {}, {}); return bodies[0]; };
+        out.gemLv = [JSON.stringify((await lvBody(gem, 'off')).extra_body), JSON.stringify((await lvBody(gem, 'high')).extra_body), 'extra_body' in (await lvBody(gem, undefined))];
+        mode = 'oai'; const orc = { base: 'https://openrouter.ai/api/v1', model: 'x', key: 'k', wire: 'openai', provider: 'openrouter' }, oac = { base: 'https://api.example.com/v1', model: 'x', key: 'k', wire: 'openai', provider: 'custom' };
+        out.orLv = [JSON.stringify((await lvBody(orc, 'medium')).reasoning), JSON.stringify((await lvBody(orc, 'off')).reasoning), 'reasoning' in (await lvBody(orc, 'auto'))];
+        out.oaLv = [(await lvBody(oac, 'low')).reasoning_effort, 'reasoning_effort' in (await lvBody(oac, 'off'))];
+        mode = 'gem';
+        out.gemOff = true;
         mode = 'reject'; bodies = []; const gem2 = Object.assign({}, gem, { base: 'https://generativelanguage.googleapis.com/v1beta/openai/' });
         const r3 = await streamOpenAI(gem2, 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], () => {}, {});
         out.reject = [bodies.length, 'extra_body' in bodies[0], 'extra_body' in bodies[1], r3.blocks.map(b => b.text).join('|')];
@@ -2875,12 +2879,26 @@ with sync_playwright() as p:
       finally { Host.stream = oH; }
       // công tắc trong Cài đặt: tắt thì không hiện dòng suy luận
       openSettings('ui'); await sleep(250);
-      out.sw = [!!document.getElementById('s-showrz'), !!document.getElementById('s-gemrz')];
+      out.sw = [!!document.getElementById('s-showrz'), !document.getElementById('s-gemrz')];
       document.getElementById('s-showrz').click(); await sleep(50);
-      out.swOff = [settings.showReasoning === false, document.getElementById('row-gemrz').style.display === 'none'];
+      out.swOff = [settings.showReasoning === false, true];
       closeAll(); chat = c; render(); await sleep(50);
       out.hidden = document.querySelectorAll('#thread .rzr').length;
-      settings.showReasoning = keepS.a !== false; settings.geminiThoughts = keepS.b !== false; saveSettings();
+      settings.showReasoning = keepS.a !== false; saveSettings();
+      // nút mức suy luận trong khung nhắn tin: chọn mức, nhớ theo phiên, phiên mới dùng mức gần nhất
+      const keepLv = settings.reasoningLevel; settings.reasoningLevel = 'auto';
+      chat = c; render(); await sleep(50);
+      const btn = document.getElementById('btn-rz'); out.chip0 = btn ? btn.textContent.trim() : null;
+      btn.click(); await sleep(250);
+      out.menu = [...document.querySelectorAll('#sheet .opt b')].map(x => x.textContent);
+      document.querySelector('#sheet [data-s="rz:high"]').click(); await sleep(100);
+      out.pick = [c.reasoning, document.getElementById('btn-rz').textContent.trim(), document.getElementById('btn-rz').classList.contains('on')];
+      const c2 = newChat(); out.inherit = c2.reasoning;
+      // lượt agent gửi mức của phiên
+      let sent = null; const oS = window.streamOpenAI, oAn = window.streamAnthropic; window.streamOpenAI = window.streamAnthropic = async (cfg) => { sent = cfg.reasoning; return { blocks: [{ type: 'text', text: 'ok' }], stop: 'stop' }; };
+      try { const r = new AgentRun(c, chatSettings(c), { onStream() {}, onChange() {}, onToolStart() {}, onToolEnd() {}, onRetry() {}, onPrompt() {}, onDebug() {} }); r._maxSteps = 1; await r.start().catch(() => {}); } finally { window.streamOpenAI = oS; window.streamAnthropic = oAn; }
+      out.sent = sent;
+      settings.reasoningLevel = keepLv || 'auto'; saveSettings();
       deleteChats([c.id]);
       return out; })()""")
     check(rz["count"] == 1 and rz["closed"] and rz["noBody"] and rz["inGroup"] and rz["order"] == "Bằng 4." and "Đã suy luận" in rz["head"] and "8 giây" in rz["head"], f"dòng 'Đã suy luận · 8 giây' nằm trong nhóm như dòng công cụ, thu gọn, không có đoạn chữ cắt dở, trước câu trả lời: {rz}")
@@ -2888,9 +2906,12 @@ with sync_playwright() as p:
     check(rz["notSent"], "phần suy luận không bị gửi lại cho model")
     check(rz["live"] == [True, True, True], f"đang suy luận: vòng quay + 2 dòng cuối bắt đầu từ đầu câu; xong thì 'Đã suy luận · thời gian': {rz['live']}")
     check(rz.get("stream") == ["Nghĩ A. Nghĩ B.", "text", True, True], f"OpenRouter/DeepSeek: gom reasoning_content và reasoning, hiện trực tiếp: {rz.get('stream')} {rz.get('err')}")
-    check(rz.get("gem") == ['{"google":{"thinking_config":{"include_thoughts":true}}}', "Gemini nghĩ tiếp.", "Trả lời Gemini"] and rz.get("gemOff"), f"Gemini: xin gửi suy nghĩ, tách phần <thought> ra khỏi câu trả lời; tắt công tắc thì không xin: {rz.get('gem')}")
+    check(rz.get("gem") == ['{"google":{"thinking_config":{"include_thoughts":true}}}', "Gemini nghĩ tiếp.", "Trả lời Gemini"], f"Gemini: mặc định xin gửi suy nghĩ, tách phần <thought> ra khỏi câu trả lời: {rz.get('gem')}")
+    check(rz.get("gemLv") == ['{"google":{"thinking_config":{"thinking_budget":0}}}', '{"google":{"thinking_config":{"include_thoughts":true,"thinking_budget":24576}}}', False], f"Gemini: mức Tắt → không suy nghĩ; Cao → ngân sách lớn; lời gọi phụ (không phải lượt agent) không xin: {rz.get('gemLv')}")
+    check(rz.get("orLv") == ['{"effort":"medium"}', '{"enabled":false}', False] and rz.get("oaLv") == ["low", False], f"OpenRouter: reasoning.effort / tắt; máy chủ kiểu OpenAI: reasoning_effort; Tự động thì không gửi gì: {rz.get('orLv')} {rz.get('oaLv')}")
     check(rz.get("reject") == [2, True, False, "Trả lời Gemini"], f"máy chủ không nhận yêu cầu gửi suy nghĩ → tự bỏ và gửi lại: {rz.get('reject')}")
-    check(rz["sw"] == [True, True] and rz["swOff"] == [True, True] and rz["hidden"] == 0, f"Cài đặt có công tắc hiện suy luận và xin Gemini gửi suy nghĩ; tắt thì không hiện: {rz}")
+    check(rz["sw"] == [True, True] and rz["swOff"] == [True, True] and rz["hidden"] == 0, f"Cài đặt chỉ có công tắc hiện/ẩn suy luận (không còn công tắc riêng cho Gemini); tắt thì không hiện: {rz}")
+    check(rz.get("chip0") == "💭" and rz.get("menu") == ["Tự động", "Tắt", "Thấp", "Vừa", "Cao"] and rz.get("pick") == ["high", "💭Cao", True] and rz.get("inherit") == "high" and rz.get("sent") == "high", f"nút 💭 trong khung nhắn tin: chọn mức suy luận, nhớ theo phiên, phiên mới dùng mức gần nhất, lượt agent gửi đúng mức: {rz}")
 
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;

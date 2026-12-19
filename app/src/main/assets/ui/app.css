@@ -752,3 +752,12 @@ code.mathraw{white-space:pre-wrap}
 .rzr .rz-t{white-space:pre-wrap;overflow-wrap:anywhere;font:13.5px/1.6 var(--sans);color:var(--text2);background:var(--bg2);border-radius:10px;padding:10px 12px;max-height:460px;overflow:auto}
 .sv .rzr .rz-live{margin:-2px 9px 8px 34px;font-size:12px}
 .sv .rzr .rz-t{font-size:12.5px}
+
+/* bản 232: nút mức suy luận trong khung nhắn tin */
+.rz-btn{gap:3px;padding:6px 8px;flex:none}
+.rz-btn .rz-i{font-size:14px;filter:grayscale(1);opacity:.75}
+.rz-btn .rz-l{font-size:12.5px;font-weight:500}
+.rz-btn.on{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent)}
+.rz-btn.on .rz-i{filter:none;opacity:1}
+.rz-btn.off .rz-l{text-decoration:line-through;opacity:.8}
+.sheet-note{margin:10px 4px 2px;font:12.5px/1.5 var(--sans);color:var(--muted)}

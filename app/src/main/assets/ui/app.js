@@ -67,7 +67,7 @@ $('#btn-plus').innerHTML = IC.plus; $('#btn-mic').innerHTML = IC.mic; $('#set-ba
 $('.logo-sm').innerHTML = IC.octo; $('.ic-new').outerHTML = IC.newc; $('.ic-gear').outerHTML = IC.gear;
 
 /* ───── trạng thái ───── */
-const DEFAULTS = { uiLang: 'auto', profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 100, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, subUnlimited: false, subParallel: 5, subModel: '', showReasoning: true, geminiThoughts: true, selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
+const DEFAULTS = { uiLang: 'auto', profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 100, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, subUnlimited: false, subParallel: 5, subModel: '', showReasoning: true, reasoningLevel: 'auto', selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
 const loadJSON = (n, d) => { try { const v = Host.read(n); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
 let settings = Object.assign({}, DEFAULTS, loadJSON('settings.json', {}));
 let index = loadJSON('chats.json', []);          // [{id,title,updated}]
@@ -341,7 +341,7 @@ function projectOf(c) { const id = (c && c.proj) || (c && projOfId(c.id)) || set
 const projCount = pid => index.filter(x => x.proj === pid).length;
 function projSorted() { return projects.slice().sort((a, b) => (b.pin ? 1 : 0) - (a.pin ? 1 : 0) || (b.used || 0) - (a.used || 0)); }
 
-function newChat() { return { id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: '', created: Date.now(), updated: Date.now(), messages: [], cwd: null, allow: {}, views: {}, proj: settings.curProject, model: settings.activeProfile || null }; }
+function newChat() { return { id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: '', created: Date.now(), updated: Date.now(), messages: [], cwd: null, allow: {}, views: {}, proj: settings.curProject, model: settings.activeProfile || null, reasoning: settings.reasoningLevel || 'auto' }; }
 const saveTimers = {};
 function saveChatSoon(c) {   // đoạn chat DÀI: lưu trễ ~1,5 giây, gộp nhiều thay đổi liên tiếp làm một lần ghi; đoạn ngắn lưu ngay như cũ
   if (c.messages.length < 300) return saveChat(c);
@@ -1172,7 +1172,34 @@ function retry() {
 const inp = $('#input');
 let pendingAtt = [];   // ảnh/tệp người dùng đính vào tin nhắn kế tiếp
 function autosize() { inp.style.height = 'auto'; inp.style.height = Math.min(inp.scrollHeight, 180) + 'px'; }
+/* Bản 232: MỨC SUY LUẬN — nút 💭 cạnh nút mô hình trong khung nhắn tin; nhớ theo từng phiên (phiên mới dùng mức chọn gần nhất). */
+const RZ_LEVELS = [
+  ['auto', 'Tự động', 'Để mô hình tự quyết (mặc định)'],
+  ['off', 'Tắt', 'Trả lời nhanh, không suy luận nếu mô hình cho tắt'],
+  ['low', 'Thấp', 'Nghĩ nhanh, ít token'],
+  ['medium', 'Vừa', 'Cân bằng giữa tốc độ và độ kỹ'],
+  ['high', 'Cao', 'Nghĩ kỹ nhất, chậm và tốn token hơn'],
+];
+const curRz = () => (chat && chat.reasoning) || settings.reasoningLevel || 'auto';
+function rzChipSync() {
+  const b = document.getElementById('btn-rz'); if (!b) return;
+  const lv = curRz(), L = RZ_LEVELS.find(x => x[0] === lv) || RZ_LEVELS[0];
+  b.classList.toggle('on', lv !== 'auto' && lv !== 'off'); b.classList.toggle('off', lv === 'off');
+  b.innerHTML = `<span class="rz-i">💭</span>${lv === 'auto' ? '' : `<span class="rz-l">${esc(L[1])}</span>`}`;
+  b.setAttribute('aria-label', 'Mức suy luận: ' + L[1]);
+}
+function openRzMenu() {
+  const lv = curRz();
+  sheet(`<h3>Mức suy luận</h3>${RZ_LEVELS.map(([k, n, d]) => `<button class="opt" data-s="rz:${k}"><span class="oi">${k === 'off' ? '⏻' : k === 'auto' ? '✦' : '💭'.repeat(k === 'low' ? 1 : k === 'medium' ? 2 : 3)}</span><span class="ot"><b>${esc(n)}</b><small>${esc(d)}</small></span>${k === lv ? '<span class="ck">✓</span>' : ''}</button>`).join('')}
+    <p class="sheet-note">Áp dụng cho đoạn chat này. Mô hình không hỗ trợ chỉnh mức suy luận thì bỏ qua lựa chọn này.</p>`, s => {
+    const v = String(s || '').replace(/^rz:/, ''); if (!RZ_LEVELS.some(x => x[0] === v)) return;
+    settings.reasoningLevel = v; saveSettings();
+    if (chat) { chat.reasoning = v; if (chat.messages.length) saveChatSoon(chat); }
+    rzChipSync(); toast('Mức suy luận: ' + RZ_LEVELS.find(x => x[0] === v)[1]);
+  });
+}
 function updateComposer() {
+  try { rzChipSync(); } catch (e) {}
   try { updateBgBar(); } catch (e) {}
   const busy = !!R(), b = $('#btn-send');
   b.classList.toggle('stop', busy);
@@ -2361,6 +2388,7 @@ $('#ins-return').onclick = () => $('#inspectpage').classList.remove('on');
 
 const pAvatar = p => `<span class="pav pv-${esc(p.provider)}">${esc((PROVIDERS[p.provider] || PROVIDERS.custom).label[0])}</span>`;
 const pSub = p => `${esc((PROVIDERS[p.provider] || PROVIDERS.custom).label.replace(/ \(.*\)$/, ''))} · ${esc(p.model || (PROVIDERS[p.provider] || {}).model || '?')}`;
+if ($('#btn-rz')) $('#btn-rz').onclick = () => openRzMenu();
 $('#btn-model').onclick = () => {
   const ps = profiles(), ag = activeGroup(settings), ap = ag ? null : getActive(), gs = groups();
   if (!ps.length) return editProfile(null);
@@ -2675,8 +2703,7 @@ function renderSettings() {
     <div class="row" id="s-overlay"><div class="rl">Cửa sổ nổi khi điều khiển máy<small>Khi Octopus mở/điều khiển app khác, tự hiện cửa sổ nổi: tiến trình + nút Mở/Dừng + vài tin nhắn mới. Kéo 🐙 để di chuyển, chạm 🐙 để thu nhỏ dần (đầy đủ → chỉ nút → chỉ tiến trình), kéo ⤢ để đổi cỡ (số tin hiện theo kích thước)</small></div><span class="rst" id="s-overlay-st"></span></div>
     <div class="row"><div class="rl">Luôn hiện bong bóng nổi<small>Giữ bong bóng Octopus trên màn hình kể cả khi KHÔNG chạy phiên (lúc bạn thoát ra ngoài). Chạm nút Mở trên bong bóng để quay lại app chat/chọn phiên. Khi chụp màn hình, bong bóng tự ẩn để không dính vào ảnh.</small></div><div class="sw ${settings.bubbleAlways ? 'on' : ''}" id="s-bubble"></div></div>
     <div class="row"><div class="rl">Chế độ giọng nói<small>Nói xong tự gửi, đọc to câu trả lời</small></div><div class="sw ${settings.voice ? 'on' : ''}" id="s-voice"></div></div>
-    <div class="row"><div class="rl">Hiện phần suy luận<small>Mô hình có gửi phần suy nghĩ thì hiện dòng “Đã suy luận” trong câu trả lời, chạm để xem. Phần này không gửi lại cho mô hình</small></div><div class="sw ${settings.showReasoning !== false ? 'on' : ''}" id="s-showrz"></div></div>
-    <div class="row sub" id="row-gemrz" style="${settings.showReasoning !== false ? '' : 'display:none'}"><div class="rl">Xin Gemini gửi phần suy nghĩ<small>Gemini mặc định không gửi phần suy nghĩ. Bật thì app xin gửi kèm; máy chủ không nhận thì app tự bỏ yêu cầu này</small></div><div class="sw ${settings.geminiThoughts !== false ? 'on' : ''}" id="s-gemrz"></div></div>
+    <div class="row"><div class="rl">Hiện phần suy luận<small>Hiện dòng “Đã suy luận” trong câu trả lời khi mô hình có gửi phần suy nghĩ, chạm để xem. Chỉ ẩn/hiện, không đổi việc mô hình có suy luận hay không — mức suy luận chọn ở nút 💭 trong khung nhắn tin</small></div><div class="sw ${settings.showReasoning !== false ? 'on' : ''}" id="s-showrz"></div></div>
   </div>
 
   <div class="sec" id="sec-tools">Công cụ tự tạo</div>
@@ -2985,8 +3012,7 @@ function renderSettings() {
     setTimeout(renderSettings, r.ok ? 1500 : 4000);
   };
   if ($('#rt-revoke')) $('#rt-revoke').onclick = () => { Host.call('rootRevoke'); toast('Đã thu hồi quyền root trong Octopus'); renderSettings(); };
-  if ($('#s-showrz')) $('#s-showrz').onclick = e => { const on = e.currentTarget.classList.toggle('on'); settings.showReasoning = on; saveSettings(); $('#row-gemrz').style.display = on ? '' : 'none'; };
-  if ($('#s-gemrz')) $('#s-gemrz').onclick = e => { settings.geminiThoughts = e.currentTarget.classList.toggle('on'); saveSettings(); };
+  if ($('#s-showrz')) $('#s-showrz').onclick = e => { settings.showReasoning = e.currentTarget.classList.toggle('on'); saveSettings(); };
   $('#s-voice').onclick = e => { e.currentTarget.classList.toggle('on'); settings.voice = e.currentTarget.classList.contains('on'); saveSettings(); };
   $$('#s-theme button').forEach(b => b.onclick = () => { settings.theme = b.dataset.v; saveSettings(); applyTheme(); renderSettings(); });
   { const sl = $('#s-lang'); if (sl) sl.onchange = () => { settings.uiLang = sl.value || 'auto'; saveSettings(); try { if (window.I18N) I18N.apply(settings.uiLang); } catch (e) {} renderSettings(); toast('Đã đổi ngôn ngữ giao diện'); }; }
