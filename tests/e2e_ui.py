@@ -2436,6 +2436,32 @@ with sync_playwright() as p:
     check(last == 1, "không xoá được nhóm cuối cùng (mọi phiên phải thuộc một nhóm)")
     pg.evaluate(f"""(() => {{ deleteChats(index.filter(x => /^PJ /.test(x.title)).map(x => x.id)); closeAll(); }})()""")
 
+    print("== Mỗi phiên nhớ mô hình riêng")
+    cm = pg.evaluate("""(() => { closeAll();
+      const keep = settings.activeProfile, ps = settings.profiles;
+      const added = [];
+      while (ps.length < 2) { const q = { id: 'tpm' + ps.length, provider: 'custom', model: 'thu-' + ps.length, name: 'Thử ' + ps.length, baseUrl: 'http://127.0.0.1:1' }; ps.push(q); added.push(q.id); }
+      const p1 = ps[0].id, p2 = ps[1].id;
+      const mk = t => { const c = newChat(); c.title = t; c.messages.push({role:'user', content:[{type:'text', text:t}]}); saveChat(c); return c; };
+      let A = mk('PM phiên A'); chat = A; render(); setActive(p1);
+      let B = mk('PM phiên B'); chat = B; render(); setActive(p2);
+      const bModel = modelOfId(B.id);
+      chat = loadChat(A.id); render();
+      const out = { p1, p2, aOpen: settings.activeProfile, aModel: modelOfId(A.id), bModel, bProxy: chatSettings(loadChat(B.id)).activeProfile };
+      out.newModel = newChat().model;
+      // nhóm chat có mô hình mặc định p2: phiên mới theo p2, phiên A cũ vẫn p1
+      const g = { id: 'pjm', name: 'PM nhóm', model: p2, created: Date.now(), used: Date.now() }; projects.push(g); saveProjects();
+      const back = settings.curProject; switchProject('pjm');
+      out.grpNew = chat.model; out.grpActive = settings.activeProfile; out.aAfter = modelOfId(A.id);
+      projects = projects.filter(x => x.id !== 'pjm'); saveProjects(); switchProject(back);
+      deleteChats(index.filter(x => /^PM /.test(x.title)).map(x => x.id));
+      settings.profiles = ps.filter(x => !added.includes(x.id)); settings.activeProfile = keep; saveSettings(); chat = newChat(); render();
+      return out; })()""")
+    check(cm["bModel"] == cm["p2"] and cm["aModel"] == cm["p1"], f"đổi mô hình ở phiên B không đổi phiên A: {cm}")
+    check(cm["aOpen"] == cm["p1"] and cm["bProxy"] == cm["p2"], f"mở lại phiên A dùng lại mô hình của A; phiên B (chạy nền) vẫn dùng mô hình của B: {cm}")
+    check(cm["newModel"] == cm["p1"], f"phiên mới dùng mô hình đang dùng: {cm}")
+    check(cm["grpNew"] == cm["p2"] and cm["grpActive"] == cm["p2"] and cm["aAfter"] == cm["p1"], f"mô hình mặc định của nhóm chat chỉ áp cho phiên mới, không đè phiên cũ: {cm}")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});

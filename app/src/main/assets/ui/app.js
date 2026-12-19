@@ -143,7 +143,7 @@ function upsertProfile(p, activate) {
   const i = p.id ? ps.findIndex(x => x.id === p.id) : -1;
   if (i >= 0) p = ps[i] = Object.assign(ps[i], p);
   else ps.push(p = Object.assign({ name: '', provider: 'anthropic', model: '', key: '', baseUrl: '', ctx: 0 }, p, { id: p.id || newPid() }));
-  if (activate || !settings.activeProfile || !(ps.some(x => x.id === settings.activeProfile) || (settings.groups || []).some(g => g.id === settings.activeProfile))) settings.activeProfile = p.id;
+  if (activate || !settings.activeProfile || !(ps.some(x => x.id === settings.activeProfile) || (settings.groups || []).some(g => g.id === settings.activeProfile))) { settings.activeProfile = p.id; if (activate && chat) chat.model = p.id; }
   saveSettings(); updateComposer();
   return p;
 }
@@ -153,7 +153,14 @@ function deleteProfile(id) {
   if (settings.activeProfile === id) settings.activeProfile = settings.profiles[0] ? settings.profiles[0].id : null;
   saveSettings(); updateComposer();
 }
-function setActive(id) { settings.activeProfile = id; saveSettings(); updateComposer(); }
+function setActive(id) {
+  settings.activeProfile = id; saveSettings();
+  if (typeof chat !== 'undefined' && chat) {   // lưu vào phiên đang mở (phiên khác giữ nguyên lựa chọn của nó)
+    chat.model = id; const x = index.find(i => i.id === chat.id);
+    if (x && x.model !== id) { x.model = id; Host.write('chats.json', JSON.stringify(index)); }
+  }
+  updateComposer();
+}
 /* ───── nhóm API ───── */
 const groups = () => {
   const gs = settings.groups || (settings.groups = []);
@@ -166,7 +173,7 @@ function upsertGroup(g, activate) {
   const gs = groups(); const i = g.id ? gs.findIndex(x => x.id === g.id) : -1;
   if (i >= 0) g = gs[i] = Object.assign(gs[i], g);
   else gs.push(g = Object.assign({ name: 'Nhóm API', mode: 'failover', members: [], fails: {}, disabled: {}, rr: 0 }, g, { id: g.id || 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5) }));
-  if (activate) settings.activeProfile = g.id;
+  if (activate) { settings.activeProfile = g.id; if (chat) chat.model = g.id; }
   saveSettings(); updateComposer(); return g;
 }
 function deleteGroup(id) {
@@ -314,13 +321,27 @@ function ensureProjects() {
 }
 ensureProjects();
 const curProj = () => projects.find(p => p.id === settings.curProject) || projects[0];
+/* ───── Mỗi phiên nhớ mô hình (hoặc nhóm API) riêng: index[].model là nơi lưu chính ───── */
+const modelOk = id => !!id && ((settings.profiles || []).some(x => x.id === id) || (settings.groups || []).some(g => g.id === id));
+(function migrateChatModels() {   // phiên có từ trước: gán mô hình đang dùng lúc cập nhật
+  let ch = false; for (const x of index) if (!x.model && settings.activeProfile) { x.model = settings.activeProfile; ch = true; }
+  if (ch) Host.write('chats.json', JSON.stringify(index));
+})();
+const modelOfId = id => (index.find(x => x.id === id) || {}).model;
+/** settings riêng cho một phiên: mọi thứ như settings chung, trừ activeProfile = mô hình của phiên (phiên chạy nền không bị đổi theo phiên khác). */
+function chatSettings(c) {
+  return new Proxy(settings, {
+    get: (t, k) => k === 'activeProfile' ? (modelOk(c.model) ? c.model : t.activeProfile) : t[k],
+    set: (t, k, v) => { if (k === 'activeProfile') c.model = v; else t[k] = v; return true; },
+  });
+}
 const projById = id => projects.find(p => p.id === id);
 const projOfId = id => (index.find(x => x.id === id) || {}).proj;
 function projectOf(c) { const id = (c && c.proj) || (c && projOfId(c.id)) || settings.curProject; return projById(id) || curProj(); }
 const projCount = pid => index.filter(x => x.proj === pid).length;
 function projSorted() { return projects.slice().sort((a, b) => (b.pin ? 1 : 0) - (a.pin ? 1 : 0) || (b.used || 0) - (a.used || 0)); }
 
-function newChat() { return { id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: '', created: Date.now(), updated: Date.now(), messages: [], cwd: null, allow: {}, views: {}, proj: settings.curProject }; }
+function newChat() { return { id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: '', created: Date.now(), updated: Date.now(), messages: [], cwd: null, allow: {}, views: {}, proj: settings.curProject, model: settings.activeProfile || null }; }
 const saveTimers = {};
 function saveChatSoon(c) {   // đoạn chat DÀI: lưu trễ ~1,5 giây, gộp nhiều thay đổi liên tiếp làm một lần ghi; đoạn ngắn lưu ngay như cũ
   if (c.messages.length < 300) return saveChat(c);
@@ -338,10 +359,11 @@ function saveChat(c) {
   const prev = index.find(x => x.id === c.id) || {}, prevPin = prev.pin;   // giữ trạng thái ghim khi chat được cập nhật
   if (!c.proj || !projById(c.proj)) c.proj = (prev.proj && projById(prev.proj)) ? prev.proj : curProj().id;   // phiên luôn thuộc một nhóm chat
   if (prev.proj && projById(prev.proj)) c.proj = prev.proj;   // đã chuyển nhóm ở ngăn kéo → theo danh sách
-  index = [{ id: c.id, title: c.title || 'Đoạn chat mới', updated: c.updated, pin: prevPin, proj: c.proj }, ...index.filter(x => x.id !== c.id)];
+  if (!c.model) c.model = prev.model || settings.activeProfile || null;
+  index = [{ id: c.id, title: c.title || 'Đoạn chat mới', updated: c.updated, pin: prevPin, proj: c.proj, model: c.model }, ...index.filter(x => x.id !== c.id)];
   Host.write('chats.json', JSON.stringify(index));
 }
-function loadChat(id) { const c = loadJSON(`chats/${id}.json`, null); if (c) { c.allow = c.allow || {}; c.views = c.views || {}; c.proj = projOfId(id) || c.proj || curProj().id; } return c; }
+function loadChat(id) { const c = loadJSON(`chats/${id}.json`, null); if (c) { c.allow = c.allow || {}; c.views = c.views || {}; c.proj = projOfId(id) || c.proj || curProj().id; c.model = modelOfId(id) || c.model || null; } return c; }
 const R = () => chat && runs[chat.id];
 
 /* ───── công thức toán (KaTeX đóng gói sẵn trong app, chạy cả khi không có mạng) ───── */
@@ -640,6 +662,7 @@ function render() {
   const th = $('#thread');
   if (typeof FIND !== 'undefined' && FIND && (!chat || FIND.chatId !== chat.id)) { FIND = null; try { findBarSync(); } catch (e) {} }
   try { if (typeof draftSwitch === 'function') draftSwitch(); } catch (e) {}
+  try { modelSwitch(); } catch (e) {}
   try {
   const r = R();
   $('#chat-title').textContent = chat && chat.title ? chat.title : 'Octopus';
@@ -949,7 +972,8 @@ async function runAgent(c) {
   startOverlayTimer();
   c._error = null;
   const refresh = () => { if (chat === c) renderSoon(); renderDrawer(); };
-  st.run = new AgentRun(c, settings, {
+  if (!modelOk(c.model)) c.model = settings.activeProfile || null;
+  st.run = new AgentRun(c, chatSettings(c), {
     onStream: b => { st.live = b ? b.map(x => Object.assign({}, x)) : null; if (chat === c) patchLiveSoon(); renderDrawer(); },   // stream: chỉ vá khối #live, không dựng lại cả thread
     onRetry: msg => { st.retryMsg = msg; refresh(); },
     onCallStart: t => { st.callT0 = t; },
@@ -1100,6 +1124,13 @@ inp.addEventListener('input', () => { autosize(); updateComposer(); draftSave();
 let draftChat = undefined, draftT = 0;
 const draftKey = id => 'octo-draft:' + (id || 'new');
 function draftSave() { if (draftChat === undefined) draftChat = chat ? chat.id : null; clearTimeout(draftT); const id = draftChat, v = inp.value; draftT = setTimeout(() => { try { v.trim() ? localStorage.setItem(draftKey(id), v) : localStorage.removeItem(draftKey(id)); } catch (e) {} }, 400); }
+let modelChat;
+function modelSwitch() {   // vừa mở phiên khác → mô hình đang dùng = mô hình của phiên đó
+  const id = chat ? chat.id : null; if (modelChat === id) return; modelChat = id;
+  if (!chat) return;
+  if (modelOk(chat.model)) { if (settings.activeProfile !== chat.model) { settings.activeProfile = chat.model; saveSettings(); updateComposer(); } }
+  else chat.model = settings.activeProfile || null;
+}
 function draftSwitch() {
   const id = chat ? chat.id : null;
   if (draftChat === id) return;
@@ -1506,8 +1537,11 @@ async function createProject() {
 function switchProject(pid) {
   const p = projById(pid); if (!p) return;
   settings.curProject = pid; p.used = Date.now(); saveProjects(); saveSettings();
-  if (p.model && (profiles().some(x => x.id === p.model) || (settings.groups || []).some(g => g.id === p.model)) && settings.activeProfile !== p.model) setActive(p.model);   // mô hình mặc định của dự án
-  if (chat && (chat.proj || projOfId(chat.id)) !== pid) { if (chat.messages.length) chat = newChat(); else chat.proj = pid; render(); }
+  if (chat && (chat.proj || projOfId(chat.id)) !== pid) {
+    if (chat.messages.length) chat = newChat(); else chat.proj = pid;
+    if (modelOk(p.model) && !chat.messages.length) setActive(p.model);   // mô hình mặc định của nhóm: chỉ cho phiên MỚI, phiên cũ giữ mô hình riêng
+    render();
+  }
   drSel = null; renderDrawer();
 }
 /** hộp tạo / sửa nhóm chat: tên, hướng dẫn riêng, mô hình mặc định */
