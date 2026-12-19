@@ -605,14 +605,18 @@ function toolRow(b, st, mi, rep) {
 function autoNoteHTML(mm, out) {
   const full = mm.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
   // mm.auto = tin do app tự chèn (không phải người dùng gõ) → luôn hiện thành dòng gọn, không bao giờ là bong bóng
-  const mi = chat.messages.indexOf(mm), parts = full.split(/\n\n(?=🔔 \[|⏰ Việc hẹn giờ)/), rows = [], rest = [];
+  const mi = chat.messages.indexOf(mm), parts = full.split(/\n\n(?=🔔 \[|⏰ Việc hẹn giờ|🤖 \[)/), rows = [], rest = [];
   const tm = mm.ts ? new Date(mm.ts) : null, hm = tm ? `${String(tm.getHours()).padStart(2, '0')}:${String(tm.getMinutes()).padStart(2, '0')}` : '';
   parts.forEach((t, k) => {
     const id = `auto-${mm.ts || mi}-${k}`, isOpen = open.has(id);
     let icon, verb, lab, ok, body, warn = false;
     const bg = t.match(/^🔔 \[(?:Thông báo tự động|Automatic notice)\] (?:Lệnh chạy nền|Background command) #(\S+) «([^»]*)» ([^\n]*?)\.?\n[^\n]*:\n([\s\S]*?)\n\((?:Log đầy đủ|Full log): ([^)]*)\)/);
     const sc = !bg && t.match(/^⏰ Việc hẹn giờ «([^»]*)» \(([^)]*)\):\n([\s\S]*)$/);
-    if (bg) {
+    const sa = !bg && !sc && t.match(/^🤖 \[(?:Thông báo tự động|Automatic notice)\] Việc phụ #(\S+) «([^»]*)» ([^\n]*?)\. Kết quả:\n([\s\S]*?)(?:\nHãy xử lý tiếp theo kết quả này\.)?$/);
+    if (sa) {
+      ok = /^xong/.test(sa[3]); icon = '🤖'; verb = 'Việc phụ'; lab = `#${sa[1]} ${sa[2]} · ${sa[3]}`;
+      body = `<div class="autotext" data-noi18n>${esc(sa[4])}</div>`;
+    } else if (bg) {
       ok = !/lỗi|failed|exit [1-9]|dừng|killed|stopped/i.test(bg[3]);
       icon = '🔔'; verb = 'Lệnh nền'; lab = `#${bg[1]} ${bg[2]} · ${bg[3]}`;
       body = `<pre class="term">${esc(bg[4] || '')}</pre><div class="autolog">Log đầy đủ: <code>${esc(bg[5])}</code></div>`;
@@ -2907,6 +2911,26 @@ BG.onDone = async j => {
   else if (chat !== c) toast(short);
   if (chat === c) renderSoon(); renderDrawer();
 };
+/* VIỆC PHỤ chạy nền (agent con): xong thì báo cho agent chính giống lệnh chạy nền */
+SUBS.onChange = j => {
+  if (j && (j.status === 'running' || j.status === 'queued')) Host.call('keepAwake', true);
+  else if (!BG.running() && !SUBS.running().length && !Object.keys(runs).length) Host.call('keepAwake', false);
+  updateBgBar(); if (j && chat && chat.id === j.chatId) renderSoon();
+};
+SUBS.onDone = j => {
+  const c = BG.chatOf(j.chatId); if (!c) return;
+  const short = `${j.status === 'done' ? '✓' : '⚠'} Việc phụ #${j.id} ${j.status === 'done' ? 'đã xong' : j.status === 'stopped' ? 'đã dừng' : 'bị lỗi'}`;
+  if (j.status === 'stopped') { toast(short); return; }   // bạn bấm dừng → không mở lượt mới
+  if (runs[c.id]) (c._inbox = c._inbox || []).push(j.note);   // agent đang chạy → chèn vào lượt hiện tại
+  else {
+    c.messages.push({ role: 'user', auto: true, ts: Date.now(), content: [{ type: 'text', text: j.note }] });
+    saveChat(c);
+    if (settings.bgAutoTurn !== false) runAgent(c);   // tự mở lượt mới để agent xử lý tiếp
+  }
+  if (document.hidden) { try { Host.call('notify', short, cut1(String(j.result || '').replace(/\s+/g, ' '), 120)); } catch (e) {} }
+  else if (chat !== c) toast(short);
+  if (chat === c) renderSoon(); renderDrawer();
+};
 /* bản 232 · LỆNH CHẠY NỀN hiện rõ trong chat: nhãn trạng thái trên dòng "Chạy nền" và ô đếm ngay trên khung nhắn tin. */
 function bgClock(ms) { const t = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, x = String(t % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`; }
 function bgJobOf(text) {
@@ -2921,22 +2945,23 @@ function bgChipHTML(j) {
   return `<span class="bgst ${cls}" data-bgj="${esc(j.id)}">${cls === 'run' ? '<i class="bgdot"></i>' : ''}<span>${esc(bgStText(j.status))}</span>${t}</span>`;
 }
 function bgRunning() { return chat ? BG.list(chat.id).filter(j => j.status === 'running') : []; }
+function subRunning() { return chat ? SUBS.running(chat.id) : []; }
 function updateBgBar() {
   const bar = $('#bgbar'); if (!bar) return;
-  const js = bgRunning();
-  if (!js.length) { bar.style.display = 'none'; bar.classList.toggle('open', false); $('#bg-pill').setAttribute('aria-expanded', 'false'); return; }
-  bar.style.display = ''; $('#bg-n').textContent = js.length;
+  const js = bgRunning(), ss = subRunning();
+  if (!js.length && !ss.length) { bar.style.display = 'none'; bar.classList.toggle('open', false); $('#bg-pill').setAttribute('aria-expanded', 'false'); return; }
+  bar.style.display = ''; $('#bg-n').textContent = js.length + ss.length;
   if (bar.classList.contains('open')) {
-    $('#bg-pop').innerHTML = js.map(j => `<div class="bgr" data-bgj="${esc(j.id)}"><i class="bgdot"></i><span class="bgr-t"><b>${esc(j.name)}</b><small><span>đang chạy</span> · <span class="bgt" data-st="${+j.start || 0}">${bgClock(Date.now() - j.start)}</span> · <code>#${esc(j.id)}</code></small></span><button class="btn sm bgx" data-bgx="${esc(j.id)}">Dừng</button></div>`).join('');
+    $('#bg-pop').innerHTML = js.map(j => `<div class="bgr" data-bgj="${esc(j.id)}"><i class="bgdot"></i><span class="bgr-t"><b>${esc(j.name)}</b><small><span>đang chạy</span> · <span class="bgt" data-st="${+j.start || 0}">${bgClock(Date.now() - j.start)}</span> · <code>#${esc(j.id)}</code></small></span><button class="btn sm bgx" data-bgx="${esc(j.id)}">Dừng</button></div>`).join('') + ss.map(j => `<div class="bgr" data-sa="${esc(j.id)}"><i class="bgdot"></i><span class="bgr-t"><b>🤖 ${esc(cut1(j.task, 60))}</b><small><span>${j.status === 'queued' ? 'đang xếp hàng' : 'việc phụ đang chạy'}</span>${j.start ? ` · <span class="bgt" data-st="${+j.start}">${bgClock(Date.now() - j.start)}</span>` : ''} · <code>#${esc(j.id)}</code></small></span><button class="btn sm bgx" data-sax="${esc(j.id)}">Dừng</button></div>`).join('');
   }
 }
 $('#bg-pill').onclick = () => { const bar = $('#bgbar'); bar.classList.toggle('open'); $('#bg-pill').setAttribute('aria-expanded', bar.classList.contains('open')); updateBgBar(); };
-$('#bg-pop').addEventListener('click', e => { const x = e.target.closest('[data-bgx]'); if (!x) return; if (BG.stop(x.dataset.bgx)) toast('Đã dừng lệnh nền'); updateBgBar(); });
+$('#bg-pop').addEventListener('click', e => { const sx = e.target.closest('[data-sax]'); if (sx) { if (SUBS.stop(sx.dataset.sax)) toast('Đã dừng việc phụ'); updateBgBar(); return; } const x = e.target.closest('[data-bgx]'); if (!x) return; if (BG.stop(x.dataset.bgx)) toast('Đã dừng lệnh nền'); updateBgBar(); });
 setInterval(() => {
   const now = Date.now();
   // đồng hồ "Đang suy nghĩ" chạy mỗi giây, có hay không có lệnh nền
   $$('#thread .thinking .tk-t[data-t0]').forEach(e => { e.textContent = bgClock(now - +e.dataset.t0); });
-  if (!BG.running()) return;
+  if (!BG.running() && !SUBS.running().length) return;
   $$('#bgbar .bgt[data-st], #thread .bgst.run .bgt[data-st]').forEach(e => { e.textContent = bgClock(now - +e.dataset.st); });
 }, 1000);
 function bgListHTML() {

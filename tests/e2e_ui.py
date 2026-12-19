@@ -2477,6 +2477,48 @@ with sync_playwright() as p:
     check(any("POST https://html.duckduckgo.com/html/" in c for c in ws["calls"]) and any("lite.duckduckgo" in c for c in ws["calls"]), f"thử lại DuckDuckGo bằng POST và bản Lite trước khi đổi nguồn: {ws['calls']}")
     check(ws["badErr"] and "HTTP 202" in ws["bad"] and "Mojeek" in ws["bad"], f"mọi nguồn đều lỗi thì báo rõ từng nguồn: {ws['bad']}")
 
+    print("== Việc phụ chạy nền song song, xong tự báo như lệnh chạy nền")
+    sa = pg.evaluate(r"""(async () => { closeAll();
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const keepAuto = settings.bgAutoTurn; settings.bgAutoTurn = false;
+      const origStart = AgentRun.prototype.start; let live = 0, peak = 0;
+      AgentRun.prototype.start = async function () { live++; peak = Math.max(peak, live); await sleep(250); live--; this.chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'KQ: ' + this.chat.messages[0].content[0].text.split('\n')[0] }] }); };
+      const out = {};
+      try {
+        const c = newChat(); c.title = 'SA thử việc phụ'; c.messages.push({ role: 'user', content: [{ type: 'text', text: 'giao việc' }] }); saveChat(c); chat = c; render();
+        const hooks = { onToolStart() {}, onToolEnd() {}, onRetry() {}, onChange() {}, onStream() {}, onPrompt() {}, onDebug() {} };
+        const r = new AgentRun(c, chatSettings(c), hooks);
+        const t0 = Date.now(), res = [];
+        for (let k = 1; k <= 6; k++) res.push(await r.runTool({ id: 'sp' + k, name: 'spawn_agent', input: { task: 'việc ' + k, background: true } }));
+        out.fast = Date.now() - t0 < 200;
+        out.ret = res.map(x => typeof x.content === 'string' ? x.content : JSON.stringify(x.content)).join(' | ').slice(0, 300);
+        out.running = SUBS.running(c.id).length;
+        render(); out.pill = document.getElementById('bg-n').textContent;
+        // chờ hỏi kết quả của việc cuối bằng agent_result wait=true
+        const last = SUBS.list(c.id).slice(-1)[0];
+        const ar = await r.runTool({ id: 'ar1', name: 'agent_result', input: { id: last.id, wait: true } });
+        out.ar = typeof ar.content === 'string' ? ar.content : '';
+        for (let k = 0; k < 40 && SUBS.running(c.id).length; k++) await sleep(100);
+        out.peak = peak; out.left = SUBS.running(c.id).length;
+        const notes = c.messages.filter(m => m.auto && /Việc phụ #sa/.test(m.content[0].text));
+        out.notes = notes.length; out.note0 = notes.length ? notes[0].content[0].text.slice(0, 120) : '';
+        chat = c; render();
+        out.rows = [...document.querySelectorAll('#thread .autonote .trh')].map(x => x.textContent).filter(x => /Việc phụ/.test(x)).length;
+        // dừng: việc phụ nền đang chạy bị dừng theo agent chính
+        const r2 = new AgentRun(c, chatSettings(c), hooks);
+        await r2.runTool({ id: 'sp9', name: 'spawn_agent', input: { task: 'việc dừng', background: true } });
+        await sleep(50); r2.stop(); for (let k = 0; k < 20 && SUBS.running(c.id).length; k++) await sleep(100);
+        const st = SUBS.list(c.id).slice(-1)[0]; out.stopped = st.status;
+        deleteChats([c.id]);
+      } finally { AgentRun.prototype.start = origStart; settings.bgAutoTurn = keepAuto; }
+      return out; })()""")
+    check(sa["fast"] and sa["running"] >= 5 and "#sa" in sa["ret"] and "chạy nền" in sa["ret"], f"giao 6 việc phụ chạy nền: trả lời ngay, agent chính không phải chờ: {sa}")
+    check(sa["peak"] <= 4 and sa["peak"] >= 2 and sa["left"] == 0, f"tối đa 4 việc phụ chạy cùng lúc, việc còn lại xếp hàng rồi chạy hết: {sa}")
+    check("KQ: việc 6" in sa["ar"], f"agent_result wait=true chờ và trả đúng kết quả: {sa['ar'][:120]}")
+    check(sa["notes"] == 5 and sa["note0"].startswith("🤖 [Thông báo tự động] Việc phụ #sa") and sa["rows"] == 5, f"việc phụ xong tự báo vào hội thoại như lệnh chạy nền, hiện thành dòng gọn (việc đã chờ bằng agent_result thì không báo lại): {sa}")
+    check(sa["stopped"] == "stopped", f"bấm dừng agent chính thì việc phụ nền cũng dừng: {sa['stopped']}")
+    check(sa["pill"] not in ("", "0"), f"ô đếm chạy nền trên khung nhắn tin tính cả việc phụ: {sa['pill']}")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});

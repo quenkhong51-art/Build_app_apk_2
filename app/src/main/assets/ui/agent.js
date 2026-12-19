@@ -66,6 +66,16 @@ const Linux = {
 /* ───── bản 232 · LỆNH CHẠY NỀN: lệnh lâu chạy riêng, agent làm việc khác, TỰ ĐƯỢC BÁO khi xong ───── */
 const cut1 = (s, n) => { s = String(s == null ? '' : s); return s.length <= n ? s : s.slice(0, n - 1) + '…'; };   // cắt gọn cho nhãn/tên
 const fmtDur = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + ' giây' : s < 3600 ? Math.floor(s / 60) + ' phút ' + (s % 60) + ' giây' : Math.floor(s / 3600) + ' giờ ' + Math.floor((s % 3600) / 60) + ' phút'; };
+/* ───── VIỆC PHỤ (agent con): tối đa 4 chạy cùng lúc; chạy nền thì agent chính làm tiếp, xong tự báo như lệnh chạy nền ───── */
+const SUB_MAX = 4;
+const SUBS = {
+  jobs: new Map(), n: 0, active: 0, wait: [], onChange: null, onDone: null,
+  async slot() { if (this.active < SUB_MAX) { this.active++; return; } await new Promise(r => this.wait.push(r)); this.active++; },
+  free() { this.active = Math.max(0, this.active - 1); const r = this.wait.shift(); if (r) r(); },
+  list(chatId) { return [...this.jobs.values()].filter(j => !chatId || j.chatId === chatId); },
+  running(chatId) { return this.list(chatId).filter(j => j.status === 'running' || j.status === 'queued'); },
+  stop(id) { const j = this.jobs.get(id); if (!j || (j.status !== 'running' && j.status !== 'queued')) return false; j.stopReq = true; try { j.child && j.child.stop(); } catch (e) {} return true; },
+};
 const BG = {
   jobs: new Map(), seq: 0,
   onDone: null, onChange: null,   // app.js gắn: báo agent/người dùng khi xong, vẽ lại giao diện
@@ -494,9 +504,15 @@ const TOOLS = [
   },
   {
     name: 'spawn_agent', icon: '🤖',
-    description: 'Giao một VIỆC PHỤ trọn gói cho một AGENT CON chạy riêng, rồi nhận lại KẾT QUẢ GỌN. Agent con có đủ công cụ (bash, trình duyệt, file…) và dùng CHUNG Linux/thư mục với bạn, nhưng NGỮ CẢNH RIÊNG — hợp để: nghiên cứu/thu thập nhiều bước rồi tóm tắt, thử một hướng rủi ro, hoặc làm một nhánh việc độc lập mà KHÔNG làm rối ngữ cảnh chính của bạn. Mô tả task thật rõ, TỰ CHỨA (agent con không thấy hội thoại của bạn); đưa thông tin cần vào context. Nó trả về việc đã làm + kết quả. Dùng cho việc phụ gọn; đừng lồng quá sâu.',
-    input_schema: S({ task: { type: 'string' }, context: { type: 'string' }, max_steps: { type: 'integer' } }, ['task']),
-    label: i => clip(i.task, 50), verb: 'Giao việc phụ', run: () => ({ text: '' }),
+    description: 'Giao một VIỆC PHỤ trọn gói cho một AGENT CON chạy riêng, rồi nhận lại KẾT QUẢ GỌN. Agent con có đủ công cụ (bash, trình duyệt, file…) và dùng CHUNG Linux/thư mục với bạn, nhưng NGỮ CẢNH RIÊNG — hợp để: nghiên cứu/thu thập nhiều bước rồi tóm tắt, thử một hướng rủi ro, hoặc làm một nhánh việc độc lập mà KHÔNG làm rối ngữ cảnh chính của bạn. Mô tả task thật rõ, TỰ CHỨA (agent con không thấy hội thoại của bạn); đưa thông tin cần vào context. Nó trả về việc đã làm + kết quả. Dùng cho việc phụ gọn; đừng lồng quá sâu. Nhiều spawn_agent trong CÙNG một lượt chạy SONG SONG (tối đa 4 cùng lúc). background=true: giao xong làm tiếp ngay, việc phụ chạy nền; khi xong kết quả tự báo vào hội thoại như lệnh chạy nền (xem sớm bằng agent_result).',
+    input_schema: S({ task: { type: 'string' }, context: { type: 'string' }, max_steps: { type: 'integer' }, background: { type: 'boolean' } }, ['task']),
+    label: i => (i.background ? '[nền] ' : '') + clip(i.task, 50), verb: 'Giao việc phụ', run: () => ({ text: '' }),
+  },
+  {
+    name: 'agent_result', icon: '🤖',
+    description: 'Xem trạng thái/kết quả các VIỆC PHỤ đã giao chạy nền (spawn_agent background=true). id: mã việc phụ (vd sa1), bỏ trống = tất cả. wait=true: chờ việc đó (hoặc tất cả) xong rồi trả kết quả. Thường không cần gọi: việc phụ xong sẽ tự báo vào hội thoại như lệnh chạy nền.',
+    input_schema: S({ id: { type: 'string' }, wait: { type: 'boolean' } }),
+    label: i => (i.id || 'tất cả') + (i.wait ? ' · chờ' : ''), verb: 'Kết quả việc phụ', run: () => ({ text: '' }),
   },
   {
     name: 'save_skill', icon: '📚',
@@ -1266,7 +1282,8 @@ const TOOL_DESC_EN = {
   remove_skill: 'Delete a saved skill by name.',
   show_media: 'SHOW an image, video or audio RIGHT IN THE CHAT for the user to see/hear (tap to enlarge or play, with a save button). Takes a file path (integrated Linux like ~/out.png, or /sdcard/Download/a.mp4) or an http(s) link. Use it after you made, downloaded or found an image/video the user wants to see. Not for viewing an image yourself (that is view_image). One file per call.',
   read_doc: 'Extract TEXT from a document: PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV or a text file — at a path (integrated Linux or /sdcard). Picks the method by format (PDF auto-installs poppler if needed; docx/xlsx/pptx read directly). Use when you need a document\'s CONTENT (read_file is for plain text only). For a scanned-image PDF, use view_image to OCR.',
-  spawn_agent: 'Hand off a bounded SUBTASK to a separate CHILD AGENT and get back a CONCISE result. The child has all tools (bash, browser, files…) and SHARES your Linux/working directory, but has its OWN context — good for: multi-step research/gathering then summarizing, trying a risky approach, or an independent branch of work WITHOUT cluttering your main context. Describe the task clearly and SELF-CONTAINED (the child cannot see your conversation); put needed info in context. It returns what it did + the result. Use for small subtasks; do not nest too deep.',
+  spawn_agent: 'Hand off a bounded SUBTASK to a separate CHILD AGENT and get back a CONCISE result. The child has all tools (bash, browser, files…) and SHARES your Linux/working directory, but has its OWN context — good for: multi-step research/gathering then summarizing, trying a risky approach, or an independent branch of work WITHOUT cluttering your main context. Describe the task clearly and SELF-CONTAINED (the child cannot see your conversation); put needed info in context. It returns what it did + the result. Use for small subtasks; do not nest too deep. Several spawn_agent calls in the SAME turn run in PARALLEL (up to 4 at once). background=true: returns immediately so you keep working while it runs; when it finishes its result is posted into the conversation like a background command (check early with agent_result).',
+  agent_result: 'Check status/results of background SUBTASKS (spawn_agent background=true). id: subtask id (e.g. sa1), empty = all. wait=true: wait until it (or all) finish and return results. Usually not needed: finished subtasks report into the conversation like background commands.',
   run_js: 'SELF-MODIFY: run JavaScript right inside the app (same UI context) to inspect and fix Octopus\'s own bugs when something doesn\'t work. You can access window.Agent (TOOLS, TOOL, AgentRun, Linux, PROVIDERS…), window.Host (bridge to Android), document, localStorage. Returns the value (JSON-encoded). Example, list current tools: `JSON.stringify(Agent.TOOLS.map(t=>t.name))`; hot-patch a tool or add one via Agent.TOOLS.push(...). Changes via run_js only last until the app closes — to keep them use save_self_patch.',
   save_self_patch: 'Save a PATCH for Octopus itself: a piece of JavaScript re-run every time the app opens (same context as run_js). Use it to self-fix/override behavior, add tools… PERMANENTLY (kept across restarts). Same name = overwrite the old patch (this is how you "edit" a patch). Keep the code short and self-catching; a faulty patch is skipped rather than breaking the app. You can disable all patches in Settings.',
   remove_self_patch: 'Delete a self-made patch by name.',
@@ -2456,7 +2473,36 @@ function buildContext(messages, budget, opts) {
 class AgentRun {
   /** hooks: onStream(blocks), onToolStart(id), onToolEnd(id, result), onChange(), approve(tool, input) → Promise<'once'|'always'|'deny'> */
   constructor(chat, settings, hooks) { this.chat = chat; this.settings = settings; this.h = hooks; this.ctl = { onWait: m => { try { hooks && hooks.onRetry && hooks.onRetry(m); } catch (x) {} } }; this.stopped = false; SETTINGS = settings || {}; }
-  stop() { this.stopped = true; this.ctl.stopped = true; if (this.ctl.cancel) this.ctl.cancel(); Linux.cancelOwner(this.chat.id); if (this.h.cancelApproval) this.h.cancelApproval(); (this._children || []).forEach(c => { try { c.stop(); } catch (e) {} }); }
+  stop() { this.stopped = true; this.ctl.stopped = true; if (this.ctl.cancel) this.ctl.cancel(); Linux.cancelOwner(this.chat.id); if (this.h.cancelApproval) this.h.cancelApproval(); (this._children || []).forEach(c => { try { c.stop(); } catch (e) {} }); if (!this._depth) SUBS.running(this.chat.id).forEach(j => SUBS.stop(j.id)); }
+  /** Chạy một agent con (chờ chỗ trống nếu đã 4 việc phụ đang chạy). Trả về văn bản kết quả. */
+  async _runChild(task, context, maxSteps, job) {
+    await SUBS.slot();
+    if (job) {
+      if (job.stopReq) { SUBS.free(); return '(việc phụ đã bị dừng)'; }
+      job.status = 'running'; job.start = Date.now(); try { if (SUBS.onChange) SUBS.onChange(job); } catch (e) {}
+    }
+    try {
+      const sub = { id: 'sub-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), title: '(sub) ' + clip(task, 30), cwd: this.chat.cwd, allow: Object.assign({}, this.chat.allow), plan: null,
+        messages: [{ role: 'user', ts: Date.now(), content: [{ type: 'text', text: task + (context ? '\n\n--- Ngữ cảnh ---\n' + String(context) : '') }] }] };
+      const childHooks = Object.assign({}, this.h, { onStream: () => {}, onChange: () => {}, onPrompt: () => {}, onDebug: () => {}, onRetry: () => {}, onCallStart: () => {} });   // không stream/ghi vào UI & Kiểm tra của agent cha
+      const child = new AgentRun(sub, this.settings, childHooks);   // dùng chung mô hình của phiên
+      child._depth = (this._depth || 0) + 1;
+      child._maxSteps = Math.min(Math.max(3, +maxSteps || +this.settings.subAgentSteps || 50), 200);
+      this._children = this._children || []; this._children.push(child);
+      if (job) { job.child = child; if (job.stopReq) child.stop(); }
+      try { await child.start(); } finally { SETTINGS = this.settings; }
+      const last = [...sub.messages].reverse().find(m => m.role === 'assistant' && (m.content || []).some(b => b.type === 'text'));
+      return last ? last.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim() : '(agent con không trả về văn bản)';
+    } catch (e) {
+      return 'Agent con dừng: ' + (e && e.message || e);
+    } finally { SETTINGS = this.settings; SUBS.free(); }
+  }
+  /** Thông báo cho agent chính khi một việc phụ nền xong (giống thông báo lệnh chạy nền). */
+  _subNote(j) {
+    const sec = Math.max(1, Math.round(((j.end || Date.now()) - (j.start || j.queued)) / 1000));
+    const st = j.status === 'done' ? `xong sau ${sec} giây` : j.status === 'stopped' ? 'đã dừng' : 'bị lỗi';
+    return `🤖 [Thông báo tự động] Việc phụ #${j.id} «${clip(j.task, 60)}» ${st}. Kết quả:\n${clip(j.result || '', 6000)}\nHãy xử lý tiếp theo kết quả này.`;
+  }
 
   /** Gọi model để tóm tắt/gộp — tập trung vào VIỆC ĐÃ LÀM, LỆNH đã chạy làm gì và kết quả. */
   async summarize(cfg, text, kind) {
@@ -3343,9 +3389,10 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       // vẫn tuần tự để tránh tranh chấp & hộp duyệt chồng nhau.
       const results = new Array(calls.length);
       for (let i = 0; i < calls.length;) {
-        if (PARALLEL_SAFE.has(calls[i].name)) {
+        const par = c => PARALLEL_SAFE.has(c.name) || (c.name === 'spawn_agent' && !(c.input && c.input.background));   // nhiều agent con trong một lượt → chạy song song
+        if (par(calls[i])) {
           let j = i; const batch = [];
-          while (j < calls.length && PARALLEL_SAFE.has(calls[j].name)) { batch.push(j); j++; }
+          while (j < calls.length && par(calls[j])) { batch.push(j); j++; }
           if (batch.length > 1) await Promise.all(batch.map(async k => { results[k] = await this.runTool(calls[k]); }));
           else results[batch[0]] = await this.runTool(calls[batch[0]]);
           i = j;
@@ -3596,29 +3643,47 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       if ((this._depth || 0) >= 2) return this.instant(call, () => ({ text: 'Đang ở trong agent con sâu — không tạo thêm (tránh lồng vô hạn). Hãy tự làm việc này.', isError: true }));
       const task = String(input.task || '').trim();
       if (!task) return this.instant(call, () => ({ text: 'Thiếu "task" cho agent con.', isError: true }));
+      if (input.background && !this._depth) {   // CHẠY NỀN: trả lời ngay, agent chính làm tiếp; xong tự báo như lệnh chạy nền
+        const id = 'sa' + (++SUBS.n);
+        const job = { id, chatId: chat.id, task, status: 'queued', queued: Date.now(), start: 0, end: 0, result: '' };
+        SUBS.jobs.set(id, job);
+        const busy = SUBS.active >= SUB_MAX;
+        job.promise = this._runChild(task, input.context, input.max_steps, job).then(out => {
+          job.result = out; job.end = Date.now(); job.status = job.stopReq ? 'stopped' : /^Agent con dừng:/.test(out) ? 'failed' : 'done';
+          job.note = this._subNote(job); job.child = null;
+          try { if (SUBS.onChange) SUBS.onChange(job); } catch (e) {}
+          try { if (!job.waiting && SUBS.onDone) SUBS.onDone(job); } catch (e) {}
+        });
+        try { if (SUBS.onChange) SUBS.onChange(job); } catch (e) {}
+        return this.instant(call, () => ({ text: `Đã giao việc phụ #${id} chạy nền${busy ? ` (đang đủ ${SUB_MAX} việc phụ chạy, việc này xếp hàng chờ)` : ''}. Bạn làm tiếp việc khác; khi xong, kết quả tự báo vào hội thoại. Xem sớm: agent_result id="${id}" (wait=true để chờ).` }));
+      }
       this.h.onToolStart(call.id);
       if (this.h.onRetry) this.h.onRetry('🤖 Agent con đang làm việc phụ…');
       let out = '';
-      try {
-        const sub = { id: 'sub-' + Date.now().toString(36), title: '(sub) ' + clip(task, 30), cwd: chat.cwd, allow: Object.assign({}, chat.allow), plan: null,
-          messages: [{ role: 'user', ts: Date.now(), content: [{ type: 'text', text: task + (input.context ? '\n\n--- Ngữ cảnh ---\n' + String(input.context) : '') }] }] };
-        const childHooks = Object.assign({}, this.h, { onStream: () => {}, onChange: () => {}, onPrompt: () => {}, onDebug: () => {} });   // không stream/ghi vào UI & Kiểm tra của agent cha
-        const child = new AgentRun(sub, this.settings, childHooks);
-        child._depth = (this._depth || 0) + 1;
-        child._maxSteps = Math.min(Math.max(3, +input.max_steps || +this.settings.subAgentSteps || 50), 200);   // mặc định theo Cài đặt (50), model có thể đặt riêng qua max_steps
-        this._children = this._children || []; this._children.push(child);
-        await child.start();
-        const last = [...sub.messages].reverse().find(m => m.role === 'assistant' && (m.content || []).some(b => b.type === 'text'));
-        out = last ? last.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim() : '(agent con không trả về văn bản)';
-      } catch (e) {
-        out = 'Agent con dừng: ' + (e && e.message || e);
-      } finally {
-        SETTINGS = this.settings;   // khôi phục con trỏ SETTINGS về của agent cha (constructor của con đã đổi nó)
-        if (this.h.onRetry) this.h.onRetry(null);
-      }
+      try { out = await this._runChild(task, input.context, input.max_steps, null); }
+      finally { if (this.h.onRetry) this.h.onRetry(null); }
       this.chat.views = this.chat.views || {}; this.chat.views[call.id] = { isError: false, text: clip(out, 400) };
       this.h.onToolEnd(call.id, {});
       return { type: 'tool_result', tool_use_id: call.id, content: clip(out, 8000), is_error: false };
+    }
+    if (tool.name === 'agent_result') {
+      const id = String(input.id || '').replace(/^#/, '').trim(), mine = SUBS.list(chat.id);
+      const pick = id ? mine.filter(j => j.id === id) : mine;
+      if (!pick.length) return this.instant(call, () => ({ text: id ? `Không có việc phụ #${id} trong đoạn chat này.` : 'Chưa giao việc phụ chạy nền nào (spawn_agent background=true).', isError: !!id }));
+      this.h.onToolStart(call.id);
+      if (input.wait) {
+        const pend = pick.filter(j => j.status === 'running' || j.status === 'queued');
+        pend.forEach(j => { j.waiting = true; });   // đã chờ ở đây thì không báo thêm lần nữa
+        if (this.h.onRetry && pend.length) this.h.onRetry(`🤖 Đang chờ ${pend.length} việc phụ…`);
+        let tk; try { await Promise.race([Promise.all(pend.map(j => j.promise)), new Promise(r => { tk = setInterval(() => { if (this.stopped) r(); }, 300); })]); }
+        finally { clearInterval(tk); if (this.h.onRetry) this.h.onRetry(null); pend.forEach(j => { if (j.status === 'running' || j.status === 'queued') j.waiting = false; }); }
+      }
+      const txt = pick.map(j => (j.status === 'running' || j.status === 'queued')
+        ? `#${j.id} «${clip(j.task, 60)}»: ${j.status === 'queued' ? 'đang xếp hàng' : 'đang chạy ' + Math.round((Date.now() - j.start) / 1000) + ' giây'}`
+        : (j.note || this._subNote(j)).replace(/^🤖 \[Thông báo tự động\] /, '').replace(/\nHãy xử lý tiếp theo kết quả này\.$/, '')).join('\n\n');
+      this.chat.views = this.chat.views || {}; this.chat.views[call.id] = { isError: false, text: clip(txt, 400) };
+      this.h.onToolEnd(call.id, {});
+      return { type: 'tool_result', tool_use_id: call.id, content: clip(txt, 12000), is_error: false };
     }
     // kế hoạch (lưu vào đoạn chat)
     if (tool.name === 'plan_write' || tool.name === 'plan_step') {
