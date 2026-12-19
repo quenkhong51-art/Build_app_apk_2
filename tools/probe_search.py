@@ -27,6 +27,10 @@ for name, m, url, body, extra in src:
     title = (re.search(r'<title[^>]*>(.*?)</title>', t, re.S) or [None, ''])[1].strip()[:120]
     print(f'### {name}: HTTP {st} len={len(t)} title={title!r}')
     print('   ' + ' '.join(f'{k}={t.count(k)}' for k in MARK))
+    if name.startswith('bing'):
+        u = re.sub(r'<link[^>]*>|<script.*?</script>|<style.*?</style>', '', t, flags=re.S)
+        for m in list(re.finditer(r'<li class="b_algo"', u))[:2]:
+            print('   BING-LI: ' + re.sub(r'\s+', ' ', u[m.start():m.start() + 2500]))
     k = min([i for i in (t.find('result__a'), t.find('result-link'), t.find('b_algo'), t.find('results-standard')) if i >= 0] or [-1])
     ex = t[max(0, k - 300):k + 1500] if k >= 0 else re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', t))[:800]
     print('   ---\n   ' + re.sub(r'\s+', ' ', ex)[:1800])
