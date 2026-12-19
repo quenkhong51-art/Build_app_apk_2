@@ -2548,6 +2548,63 @@ with sync_playwright() as p:
     check(pg.evaluate("I18N.lang + '|' + settings.uiLang") == "vi|auto", "i18n: Theo hệ thống → theo ngôn ngữ Android")
     pg.evaluate("$('#set-back').click()")
 
+    print("== Ảnh minh hoạ cho README (giao diện tiếng Anh)")
+    pg.evaluate(r"""(() => { closeAll(); settings.uiLang = 'en'; settings.theme = 'light'; saveSettings(); I18N.apply('en'); applyTheme();
+      const st = document.createElement('style'); st.id = 'readme-css'; st.textContent = '#toast{display:none!important}'; document.head.appendChild(st);
+      const T = n => TOOLS.find(t => t.name === n);
+      const P = (name, extra) => { const p = Object.assign({ id: newProjId(), name, created: Date.now(), used: Date.now() }, extra || {}); projects.push(p); return p; };
+      const gW = P('Weather'), gC = P('Coding', { instructions: 'Answer with short, tested code.' }), gR = P('Research'); saveProjects();
+      const mk = (title, proj, msgs, views) => { const c = newChat(); c.title = title; c.proj = proj; c.messages = msgs; c.views = views || {}; saveChat(c); return c; };
+      const txt = t => ({ type: 'text', text: t });
+      // 1) thời tiết: tìm kiếm + biểu đồ
+      const chIn = { type: 'bar', title: 'Hanoi this week (°C)', unit: '°C', labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], series: [{ name: 'High', data: [24, 26, 25, 22, 21, 23, 25] }, { name: 'Low', data: [17, 18, 18, 16, 15, 16, 17] }] };
+      const chRes = T('chart').run(null, chIn);
+      const w = mk('Hanoi weather this week', gW.id, [
+        { role: 'user', content: [txt('What is the weather in Hanoi this week? Show me a chart.')] },
+        { role: 'assistant', content: [txt('I will look up the forecast first.'), { type: 'tool_use', id: 'r1', name: 'web_search', input: { query: 'Hanoi weather forecast this week' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r1', content: '7-day forecast: highs 21–26 °C, lows 15–18 °C, light rain on Thursday.' }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'r2', name: 'chart', input: chIn }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r2', content: chRes.text }] },
+        { role: 'assistant', content: [txt('Mild all week, **21–26 °C** in the day. Thursday is the coolest day with light rain, so take an umbrella.')] },
+      ], { r1: { text: '7-day forecast', view: null }, r2: { isError: false, text: chRes.text, view: chRes.view } });
+      // 2) lập trình: lệnh Linux + công thức + code
+      const k = mk('Batch-resize photos', gC.id, [
+        { role: 'user', content: [txt('Resize every photo in /sdcard/DCIM/Trip to 1600 px wide.')] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'k1', name: 'bash', input: { command: 'apk add imagemagick && mkdir -p out && for f in /sdcard/DCIM/Trip/*.jpg; do magick "$f" -resize 1600x "out/$(basename "$f")"; done; ls out | wc -l' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'k1', content: '42' }] },
+        { role: 'assistant', content: [txt('Done: **42 photos** resized into `out/`. Each keeps its aspect ratio, so the new height is $h = \\frac{1600}{w}\\,h_0$.\n\n```bash\nmagick in.jpg -resize 1600x out.jpg\n```')] },
+      ], { k1: { text: '42', view: null } });
+      mk('Fix the Python CSV script', gC.id, [{ role: 'user', content: [txt('Why does my CSV script crash?')] }, { role: 'assistant', content: [txt('The file has a header row.')] }]);
+      mk('Daily backup of Notes', gC.id, [{ role: 'user', content: [txt('Back up my notes every night.')] }, { role: 'assistant', content: [txt('Scheduled for 23:00 every day.')] }]);
+      mk('Compare three phone plans', gR.id, [{ role: 'user', content: [txt('Compare these plans.')] }, { role: 'assistant', content: [txt('Plan B is the cheapest.')] }]);
+      mk('Weekend rain in Da Nang', gW.id, [{ role: 'user', content: [txt('Will it rain in Da Nang this weekend?')] }, { role: 'assistant', content: [txt('Light rain on Saturday morning.')] }]);
+      window.__rd = { w: w.id, k: k.id, gW: gW.id, gC: gC.id };
+      switchProject(gW.id); chat = loadChat(w.id); render(); })()""")
+    pg.wait_for_timeout(600)
+    pg.evaluate("document.querySelector('#scroll').scrollTop = 0")
+    pg.wait_for_timeout(200)
+    pg.screenshot(path=f"{SHOTS}/set_readme_1_chat.png")
+    pg.evaluate("(() => { switchProject(window.__rd.gC); chat = loadChat(window.__rd.k); render(); })()")
+    pg.wait_for_timeout(600)
+    pg.screenshot(path=f"{SHOTS}/set_readme_2_linux.png")
+    pg.evaluate("openDrawer()")
+    pg.wait_for_timeout(400)
+    pg.screenshot(path=f"{SHOTS}/set_readme_3_groups.png")
+    pg.click("#dr-proj")
+    pg.wait_for_timeout(400)
+    pg.screenshot(path=f"{SHOTS}/set_readme_4_groups_sheet.png")
+    pg.evaluate("closeAll(); openSettings()")
+    pg.wait_for_timeout(400)
+    pg.screenshot(path=f"{SHOTS}/set_readme_5_settings.png")
+    pg.evaluate("(() => { closeAll(); settings.theme = 'dark'; saveSettings(); applyTheme(); switchProject(window.__rd.gW); chat = loadChat(window.__rd.w); render(); })()")
+    pg.wait_for_timeout(600)
+    pg.evaluate("document.querySelector('#scroll').scrollTop = 1e6")
+    pg.wait_for_timeout(200)
+    pg.screenshot(path=f"{SHOTS}/set_readme_6_dark.png")
+    rd = pg.evaluate("(() => ({ charts: document.querySelectorAll('#scroll .chartbox .ch-bar').length, lang: I18N.lang }))()")
+    check(rd["charts"] == 14 and rd["lang"] == "en", f"ảnh README: cuộc trò chuyện mẫu hiện đủ biểu đồ, giao diện tiếng Anh ({rd})")
+    pg.evaluate("(() => { const s = document.getElementById('readme-css'); if (s) s.remove(); settings.uiLang = 'auto'; settings.theme = 'auto'; saveSettings(); I18N.apply('auto'); applyTheme(); })()")
+
     browser.close()
 
 # trang thử chạy qua http nên trình duyệt chặn file:// của ảnh/video thử (trong app trang chạy từ file:// nên tải được)
