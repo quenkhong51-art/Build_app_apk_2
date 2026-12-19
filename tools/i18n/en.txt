@@ -979,3 +979,9 @@
 977|Sub-agents run until they finish — tap ■ or Stop to stop them any time
 978|Sub-agents have no step limit — tap ■ to stop
 979|Sub-agents: at most {} steps
+980|Sub-agents
+981|Model for sub-agents
+982|Pick an API group so sub-agents share it on their own: each call uses an API that no agent (including the main agent) is using, or else the API used by the fewest agents
+983|Same as the main agent
+984|Sub-agents running in parallel
+985|How many subtasks run at once; extra ones wait in a queue (1–20, default 5)

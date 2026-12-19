@@ -67,7 +67,7 @@ $('#btn-plus').innerHTML = IC.plus; $('#btn-mic').innerHTML = IC.mic; $('#set-ba
 $('.logo-sm').innerHTML = IC.octo; $('.ic-new').outerHTML = IC.newc; $('.ic-gear').outerHTML = IC.gear;
 
 /* ───── trạng thái ───── */
-const DEFAULTS = { uiLang: 'auto', profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 100, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, subUnlimited: false, selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
+const DEFAULTS = { uiLang: 'auto', profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 100, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, subUnlimited: false, subParallel: 5, subModel: '', selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
 const loadJSON = (n, d) => { try { const v = Host.read(n); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
 let settings = Object.assign({}, DEFAULTS, loadJSON('settings.json', {}));
 let index = loadJSON('chats.json', []);          // [{id,title,updated}]
@@ -2382,7 +2382,7 @@ function syncSettingDeps() {
   show('row-stuckevery', as);
   show('row-stuckmodel', as);
 }
-const SEC_IC = { 'sec-groups': '🔀', 'sec-models': '🤖', 'sec-linux': '💻', 'sec-root': '🔑', 'sec-perm': '🔒', 'sec-me': '👤', 'sec-ui': '🎨', 'sec-tools': '🧩', 'sec-skills': '📘', 'sec-patches': '🛠️', 'sec-audit': '📋', 'sec-compact': '📦', 'sec-sched': '⏰', 'sec-phone': '📱', 'sec-adv': '⚙️' };
+const SEC_IC = { 'sec-groups': '🔀', 'sec-models': '🤖', 'sec-linux': '💻', 'sec-root': '🔑', 'sec-perm': '🔒', 'sec-me': '👤', 'sec-ui': '🎨', 'sec-tools': '🧩', 'sec-skills': '📘', 'sec-patches': '🛠️', 'sec-audit': '📋', 'sec-compact': '📦', 'sec-sched': '⏰', 'sec-phone': '📱', 'sec-sub': '👥', 'sec-adv': '⚙️' };
 function polishSettings() {
   // giao diện Cài đặt: biểu tượng nhóm, ô chọn xuống dòng riêng, mô tả gọn 2 dòng (chạm để xem đủ)
   const body = document.getElementById('set-body'); if (!body) return;
@@ -2510,12 +2510,18 @@ function renderSettings() {
     <div class="row sub" id="row-screencap" style="${settings.a11yControl ? '' : 'display:none'}"><div class="rl">Chụp màn hình (phụ trợ)<small>TÍNH NĂNG PHỤ TRỢ cho Điều khiển bằng Trợ năng: cho agent chụp màn hình (MediaProjection) để model CÓ THỊ GIÁC “nhìn” giao diện. KHÔNG bắt buộc — Trợ năng một mình đã điều khiển được. Cấp quyền một lần ở hộp của hệ thống.</small></div><div class="sw ${settings.a11yControl && settings.screenCap ? 'on' : ''}" id="s-screencap"></div></div>
   </div>
 
+  <div class="sec" id="sec-sub">Agent con</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Mô hình cho agent con<small>Chọn một nhóm API để các agent con tự chia nhau: mỗi lần gọi, agent con dùng API chưa có agent nào (kể cả agent chính) đang dùng, không có thì dùng API ít agent dùng nhất</small></div><select id="s-submodel"><option value="">Giống agent chính</option>${(settings.groups || []).map(x => `<option value="${esc(x.id)}"${settings.subModel === x.id ? ' selected' : ''}>⇄ ${esc(x.name || 'Nhóm API')}</option>`).join('')}${(settings.profiles || []).map(p => `<option value="${esc(p.id)}"${settings.subModel === p.id ? ' selected' : ''}>${esc(profileName(p))}</option>`).join('')}</select></div>
+    <div class="row"><div class="rl">Số agent con chạy song song<small>Số việc phụ chạy cùng lúc; việc thêm sẽ xếp hàng chờ (1–20, mặc định 5)</small></div><input type="number" id="s-subpar" min="1" max="20" value="${+settings.subParallel || 5}"></div>
+    <div class="row"><div class="rl">Không giới hạn số bước của agent con<small>Agent con chạy tới khi tự xong việc — bấm ■ hoặc Dừng để dừng bất cứ lúc nào</small></div><div class="sw ${settings.subUnlimited ? 'on' : ''}" id="s-subunlim"></div></div>
+    <div class="row sub" id="row-substeps" style="${settings.subUnlimited ? 'display:none' : ''}"><div class="rl">Số bước tối đa của agent con<small>Giới hạn bước cho mỗi việc phụ giao qua spawn_agent (mặc định 50). Agent có thể đặt riêng thấp hơn khi gọi</small></div><input type="number" id="s-substeps" min="1" max="200" value="${+settings.subAgentSteps || 50}"></div>
+  </div>
+
   <div class="sec" id="sec-adv">Nâng cao</div>
   <div class="grp">
     <div class="row"><div class="rl">Không giới hạn số bước<small>Agent chạy tới khi tự xong việc — bấm ■ để dừng bất cứ lúc nào</small></div><div class="sw ${settings.unlimitedSteps ? 'on' : ''}" id="s-unlim"></div></div>
     <div class="row sub" id="row-steps" style="${settings.unlimitedSteps ? 'display:none' : ''}"><div class="rl">Số bước tối đa mỗi lượt</div><input type="number" id="s-steps" min="1" value="${settings.maxSteps}"></div>
-    <div class="row"><div class="rl">Không giới hạn số bước của agent con<small>Agent con chạy tới khi tự xong việc — bấm ■ hoặc Dừng để dừng bất cứ lúc nào</small></div><div class="sw ${settings.subUnlimited ? 'on' : ''}" id="s-subunlim"></div></div>
-    <div class="row sub" id="row-substeps" style="${settings.subUnlimited ? 'display:none' : ''}"><div class="rl">Số bước tối đa của agent con<small>Giới hạn bước cho mỗi việc phụ giao qua spawn_agent (mặc định 50). Agent có thể đặt riêng thấp hơn khi gọi</small></div><input type="number" id="s-substeps" min="1" max="200" value="${+settings.subAgentSteps || 50}"></div>
     <div class="row"><div class="rl">Cho agent sửa mã nguồn app (nâng cao)<small>Khi BẬT, agent có công cụ tự đọc/sửa/thêm/xoá mã nguồn của chính app (app.js, agent.js, native.js, css, html) rồi nạp lại để áp dụng — thêm tính năng, sửa prompt, mô tả tool, thêm nút… theo lời bạn. Rủi ro: sửa sai có thể hỏng giao diện (app tự khôi phục bản gốc nếu không khởi động được; hoặc dùng "Khôi phục mã nguồn gốc")</small></div><div class="sw ${settings.selfEdit ? 'on' : ''}" id="s-selfedit"></div></div>
     <div class="row sub" id="row-srcreset" style="${settings.selfEdit ? '' : 'display:none'}"><div class="rl">Khôi phục mã nguồn gốc<small>Bỏ mọi chỉnh sửa, về bản đi kèm APK</small></div><button class="btn" id="s-srcreset" style="color:var(--err)">Khôi phục</button></div>
     <div class="row"><div class="rl">max_tokens</div><input type="number" id="s-maxtok" value="${settings.maxTokens}"></div>
@@ -2540,6 +2546,7 @@ function renderSettings() {
     settings.name = $('#s-name').value.trim(); settings.instructions = $('#s-instr').value;
     settings.maxSteps = +$('#s-steps').value || 60; settings.maxTokens = +$('#s-maxtok').value || 8192;
     if ($('#s-substeps')) settings.subAgentSteps = Math.max(1, Math.min(+$('#s-substeps').value || 50, 200));
+    if ($('#s-subpar')) { settings.subParallel = Math.max(1, Math.min(Math.round(+$('#s-subpar').value) || 5, 20)); SUBS.pump(); }
     if ($('#s-cmdto')) settings.cmdTimeout = Math.max(5, Math.min(+$('#s-cmdto').value || 120, 3600));
     if ($('#s-vrounds')) settings.verifyRounds = Math.max(1, Math.min(+$('#s-vrounds').value || 1, 5));
     if ($('#s-promptlimit')) settings.promptLimit = Math.max(0, Math.min(+$('#s-promptlimit').value || 0, 2000000));
@@ -2575,6 +2582,7 @@ function renderSettings() {
   };
   if ($('#s-ctxdrop')) $('#s-ctxdrop').onchange = e => { settings.ctxDropPct = Math.min(95, Math.max(20, +e.target.value || 60)); e.target.value = settings.ctxDropPct; saveSettings(); };
   if ($('#s-stuckmodel')) $('#s-stuckmodel').onchange = e => { settings.stuckProfile = e.target.value || ''; saveSettings(); };
+  if ($('#s-submodel')) $('#s-submodel').onchange = e => { settings.subModel = e.target.value || ''; saveSettings(); };
   if ($('#s-stuckevery')) $('#s-stuckevery').onchange = e => { settings.stuckCheckEvery = Math.min(200, Math.max(5, Math.round(+e.target.value || 20))); e.target.value = settings.stuckCheckEvery; saveSettings(); };
   syncSettingDeps();
   if ($('#s-cmode')) $('#s-cmode').onchange = e => {
@@ -2756,7 +2764,7 @@ function renderSettings() {
   $('#s-voice').onclick = e => { e.currentTarget.classList.toggle('on'); settings.voice = e.currentTarget.classList.contains('on'); saveSettings(); };
   $$('#s-theme button').forEach(b => b.onclick = () => { settings.theme = b.dataset.v; saveSettings(); applyTheme(); renderSettings(); });
   { const sl = $('#s-lang'); if (sl) sl.onchange = () => { settings.uiLang = sl.value || 'auto'; saveSettings(); try { if (window.I18N) I18N.apply(settings.uiLang); } catch (e) {} renderSettings(); toast('Đã đổi ngôn ngữ giao diện'); }; }
-  ['#s-name', '#s-instr', '#s-steps', '#s-substeps', '#s-maxtok', '#s-cmdto', '#s-vrounds', '#s-promptlimit', '#s-cchunk', '#s-ckeep', '#s-sumto', '#s-cpct'].forEach(s => { const el = $(s); if (el) el.addEventListener('change', persistForm); });
+  ['#s-name', '#s-instr', '#s-steps', '#s-substeps', '#s-subpar', '#s-maxtok', '#s-cmdto', '#s-vrounds', '#s-promptlimit', '#s-cchunk', '#s-ckeep', '#s-sumto', '#s-cpct'].forEach(s => { const el = $(s); if (el) el.addEventListener('change', persistForm); });
   $('#s-wipe').onclick = async () => { if (!await uiConfirm('Xoá toàn bộ đoạn chat?', {ok:'Xoá hết', danger:true})) return; for (const x of index) Host.del(`chats/${x.id}.json`); index = []; Host.write('chats.json', '[]'); chat = newChat(); toast('Đã xoá'); };
   setupSecToggle();
 }
@@ -2919,6 +2927,7 @@ BG.onDone = async j => {
   if (chat === c) renderSoon(); renderDrawer();
 };
 /* VIỆC PHỤ chạy nền (agent con): xong thì báo cho agent chính giống lệnh chạy nền */
+SUBS.limitOf = () => settings.subParallel;
 SUBS.onChange = j => {
   if (j && (j.status === 'running' || j.status === 'queued')) Host.call('keepAwake', true);
   else if (!BG.running() && !SUBS.running().length && !Object.keys(runs).length) Host.call('keepAwake', false);

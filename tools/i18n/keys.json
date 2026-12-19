@@ -978,5 +978,11 @@
 "Không giới hạn số bước của agent con",
 "Agent con chạy tới khi tự xong việc — bấm ■ hoặc Dừng để dừng bất cứ lúc nào",
 "Agent con không giới hạn số bước — bấm ■ để dừng",
-"Agent con tối đa {} bước"
+"Agent con tối đa {} bước",
+"Agent con",
+"Mô hình cho agent con",
+"Chọn một nhóm API để các agent con tự chia nhau: mỗi lần gọi, agent con dùng API chưa có agent nào (kể cả agent chính) đang dùng, không có thì dùng API ít agent dùng nhất",
+"Giống agent chính",
+"Số agent con chạy song song",
+"Số việc phụ chạy cùng lúc; việc thêm sẽ xếp hàng chờ (1–20, mặc định 5)"
 ]

@@ -66,12 +66,14 @@ const Linux = {
 /* ───── bản 232 · LỆNH CHẠY NỀN: lệnh lâu chạy riêng, agent làm việc khác, TỰ ĐƯỢC BÁO khi xong ───── */
 const cut1 = (s, n) => { s = String(s == null ? '' : s); return s.length <= n ? s : s.slice(0, n - 1) + '…'; };   // cắt gọn cho nhãn/tên
 const fmtDur = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + ' giây' : s < 3600 ? Math.floor(s / 60) + ' phút ' + (s % 60) + ' giây' : Math.floor(s / 3600) + ' giờ ' + Math.floor((s % 3600) / 60) + ' phút'; };
-/* ───── VIỆC PHỤ (agent con): tối đa 4 chạy cùng lúc; chạy nền thì agent chính làm tiếp, xong tự báo như lệnh chạy nền ───── */
-const SUB_MAX = 4;
+/* ───── VIỆC PHỤ (agent con): số việc chạy cùng lúc theo cài đặt (mặc định 5); chạy nền thì agent chính làm tiếp, xong tự báo như lệnh chạy nền ───── */
 const SUBS = {
   jobs: new Map(), n: 0, active: 0, wait: [], onChange: null, onDone: null,
-  async slot() { if (this.active < SUB_MAX) { this.active++; return; } await new Promise(r => this.wait.push(r)); this.active++; },
-  free() { this.active = Math.max(0, this.active - 1); const r = this.wait.shift(); if (r) r(); },
+  limitOf: null,   // app.js gắn: () => settings.subParallel
+  max() { const v = Math.round(+(this.limitOf ? this.limitOf() : 5)) || 5; return Math.max(1, Math.min(v, 20)); },
+  async slot() { if (this.active < this.max()) { this.active++; return; } await new Promise(r => this.wait.push(r)); },   // pump() đã tăng active trước khi gọi
+  pump() { while (this.wait.length && this.active < this.max()) { this.active++; this.wait.shift()(); } },
+  free() { this.active = Math.max(0, this.active - 1); this.pump(); },
   list(chatId) { return [...this.jobs.values()].filter(j => !chatId || j.chatId === chatId); },
   running(chatId) { return this.list(chatId).filter(j => j.status === 'running' || j.status === 'queued'); },
   stop(id) { const j = this.jobs.get(id); if (!j || (j.status !== 'running' && j.status !== 'queued')) return false; j.stopReq = true; try { j.child && j.child.stop(); } catch (e) {} return true; },
@@ -504,7 +506,7 @@ const TOOLS = [
   },
   {
     name: 'spawn_agent', icon: '🤖',
-    description: 'Giao một VIỆC PHỤ trọn gói cho một AGENT CON chạy riêng, rồi nhận lại KẾT QUẢ GỌN. Agent con có đủ công cụ (bash, trình duyệt, file…) và dùng CHUNG Linux/thư mục với bạn, nhưng NGỮ CẢNH RIÊNG — hợp để: nghiên cứu/thu thập nhiều bước rồi tóm tắt, thử một hướng rủi ro, hoặc làm một nhánh việc độc lập mà KHÔNG làm rối ngữ cảnh chính của bạn. Mô tả task thật rõ, TỰ CHỨA (agent con không thấy hội thoại của bạn); đưa thông tin cần vào context. Nó trả về việc đã làm + kết quả. Dùng cho việc phụ gọn; đừng lồng quá sâu. Nhiều spawn_agent trong CÙNG một lượt chạy SONG SONG (tối đa 4 cùng lúc). background=true: giao xong làm tiếp ngay, việc phụ chạy nền; khi xong kết quả tự báo vào hội thoại như lệnh chạy nền (xem sớm bằng agent_result).',
+    description: 'Giao một VIỆC PHỤ trọn gói cho một AGENT CON chạy riêng, rồi nhận lại KẾT QUẢ GỌN. Agent con có đủ công cụ (bash, trình duyệt, file…) và dùng CHUNG Linux/thư mục với bạn, nhưng NGỮ CẢNH RIÊNG — hợp để: nghiên cứu/thu thập nhiều bước rồi tóm tắt, thử một hướng rủi ro, hoặc làm một nhánh việc độc lập mà KHÔNG làm rối ngữ cảnh chính của bạn. Mô tả task thật rõ, TỰ CHỨA (agent con không thấy hội thoại của bạn); đưa thông tin cần vào context. Nó trả về việc đã làm + kết quả. Dùng cho việc phụ gọn; đừng lồng quá sâu. Nhiều spawn_agent trong CÙNG một lượt chạy SONG SONG (số việc cùng lúc theo cài đặt, thừa thì xếp hàng). background=true: giao xong làm tiếp ngay, việc phụ chạy nền; khi xong kết quả tự báo vào hội thoại như lệnh chạy nền (xem sớm bằng agent_result).',
     input_schema: S({ task: { type: 'string' }, context: { type: 'string' }, max_steps: { type: 'integer' }, background: { type: 'boolean' } }, ['task']),
     label: i => (i.background ? '[nền] ' : '') + clip(i.task, 50), verb: 'Giao việc phụ', run: () => ({ text: '' }),
   },
@@ -1282,7 +1284,7 @@ const TOOL_DESC_EN = {
   remove_skill: 'Delete a saved skill by name.',
   show_media: 'SHOW an image, video or audio RIGHT IN THE CHAT for the user to see/hear (tap to enlarge or play, with a save button). Takes a file path (integrated Linux like ~/out.png, or /sdcard/Download/a.mp4) or an http(s) link. Use it after you made, downloaded or found an image/video the user wants to see. Not for viewing an image yourself (that is view_image). One file per call.',
   read_doc: 'Extract TEXT from a document: PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV or a text file — at a path (integrated Linux or /sdcard). Picks the method by format (PDF auto-installs poppler if needed; docx/xlsx/pptx read directly). Use when you need a document\'s CONTENT (read_file is for plain text only). For a scanned-image PDF, use view_image to OCR.',
-  spawn_agent: 'Hand off a bounded SUBTASK to a separate CHILD AGENT and get back a CONCISE result. The child has all tools (bash, browser, files…) and SHARES your Linux/working directory, but has its OWN context — good for: multi-step research/gathering then summarizing, trying a risky approach, or an independent branch of work WITHOUT cluttering your main context. Describe the task clearly and SELF-CONTAINED (the child cannot see your conversation); put needed info in context. It returns what it did + the result. Use for small subtasks; do not nest too deep. Several spawn_agent calls in the SAME turn run in PARALLEL (up to 4 at once). background=true: returns immediately so you keep working while it runs; when it finishes its result is posted into the conversation like a background command (check early with agent_result).',
+  spawn_agent: 'Hand off a bounded SUBTASK to a separate CHILD AGENT and get back a CONCISE result. The child has all tools (bash, browser, files…) and SHARES your Linux/working directory, but has its OWN context — good for: multi-step research/gathering then summarizing, trying a risky approach, or an independent branch of work WITHOUT cluttering your main context. Describe the task clearly and SELF-CONTAINED (the child cannot see your conversation); put needed info in context. It returns what it did + the result. Use for small subtasks; do not nest too deep. Several spawn_agent calls in the SAME turn run in PARALLEL (how many at once follows the settings; extra ones queue). background=true: returns immediately so you keep working while it runs; when it finishes its result is posted into the conversation like a background command (check early with agent_result).',
   agent_result: 'Check status/results of background SUBTASKS (spawn_agent background=true). id: subtask id (e.g. sa1), empty = all. wait=true: wait until it (or all) finish and return results. Usually not needed: finished subtasks report into the conversation like background commands.',
   run_js: 'SELF-MODIFY: run JavaScript right inside the app (same UI context) to inspect and fix Octopus\'s own bugs when something doesn\'t work. You can access window.Agent (TOOLS, TOOL, AgentRun, Linux, PROVIDERS…), window.Host (bridge to Android), document, localStorage. Returns the value (JSON-encoded). Example, list current tools: `JSON.stringify(Agent.TOOLS.map(t=>t.name))`; hot-patch a tool or add one via Agent.TOOLS.push(...). Changes via run_js only last until the app closes — to keep them use save_self_patch.',
   save_self_patch: 'Save a PATCH for Octopus itself: a piece of JavaScript re-run every time the app opens (same context as run_js). Use it to self-fix/override behavior, add tools… PERMANENTLY (kept across restarts). Same name = overwrite the old patch (this is how you "edit" a patch). Keep the code short and self-catching; a faulty patch is skipped rather than breaking the app. You can disable all patches in Settings.',
@@ -1617,6 +1619,21 @@ function activeProfile(settings) {
    failover  : mỗi lần gọi thử API đầu tiên còn bật; lỗi/hết lượt → sang API kế; lần gọi sau lại thử API cũ trước.
                Lỗi 3 lần LIÊN TIẾP → ĐÓNG API đó trong nhóm (hiện đỏ kèm lý do, bật lại trong Cài đặt).
    roundrobin: mỗi lần gọi dùng API kế tiếp theo vòng; API lỗi → thử API sau (cũng tính lỗi như trên). */
+/* Bản 232: API nào đang bận — để agent con chọn API rảnh nhất trong nhóm.
+   inflight[id] = số lời gọi đang chạy trên API đó; owner: agent (ctl.agentKey) → API nó dùng gần nhất (giữ tới khi agent đó xong lượt). */
+const API_USE = {
+  inflight: {}, owner: new Map(),
+  load(id, self) { let n = +this.inflight[id] || 0; for (const [k, v] of this.owner) if (v === id && k !== self) n++; return n; },
+  begin(id, ctl) { if (!id) return; this.inflight[id] = (+this.inflight[id] || 0) + 1; if (ctl && ctl.agentKey) this.owner.set(ctl.agentKey, id); },
+  end(id) { if (id && this.inflight[id] > 0) this.inflight[id]--; },
+  release(ctl) { if (ctl && ctl.agentKey) this.owner.delete(ctl.agentKey); },
+};
+/** Cài đặt cho agent con: mô hình/nhóm API riêng (settings.subModel, rỗng = giống agent chính) và tự chọn API rảnh trong nhóm. */
+function subSettings(settings) {
+  const id = settings && settings.subModel;
+  const ok = id && ((settings.profiles || []).some(p => p.id === id) || (settings.groups || []).some(x => x.id === id));
+  return new Proxy(settings, { get: (t, k) => k === 'activeProfile' ? (ok ? id : t.activeProfile) : k === 'subBalance' ? true : t[k] });
+}
 const GROUP_MAX_FAILS = 2;   // mỗi API: gọi 1 lần + thử lại 1 lần; vẫn lỗi thì tắt API đó trong nhóm (cả hai chế độ)
 function activeGroup(settings) { const id = settings && settings.activeProfile; return id ? (settings.groups || []).find(g => g.id === id) || null : null; }
 const GROUP_COOL_SEC = 30;   // mặc định: lỗi tạm (quá tải, giới hạn theo phút, mạng) → API nghỉ 30 giây rồi tự bật lại (đặt riêng từng nhóm: g.coolSec)
@@ -1706,7 +1723,7 @@ function apiCfg(settings) {
   if (g) {
     const ms = groupMembers(settings, g).length ? groupMembers(settings, g) : groupEnabled(settings, g);
     if (!ms.length) return { provider: 'none', wire: 'none', base: '', model: '', key: '', ctx: 0, maxTokens: +settings.maxTokens || 8192, group: g.id, groupName: g.name, groupEmpty: true };
-    return Object.assign(profileCfg(ms[0], settings), { group: g.id, groupName: g.name || 'Nhóm' });
+    return Object.assign(profileCfg(ms[0], settings), { group: g.id, groupName: g.name || 'Nhóm', balance: !!settings.subBalance });
   }
   const p = activeProfile(settings);
   return p ? profileCfg(p, settings) : { provider: 'none', wire: 'none', base: '', model: '', key: '', ctx: 0, maxTokens: +settings.maxTokens || 8192 };
@@ -1725,7 +1742,7 @@ function cfgProblem(c) {
   return '';
 }
 async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
-  if (!cfg || !cfg.group) return (cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(cfg, system, messages, tools, onUpdate, ctl);
+  if (!cfg || !cfg.group) { API_USE.begin(cfg && cfg.id, ctl); try { return await (cfg.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(cfg, system, messages, tools, onUpdate, ctl); } finally { API_USE.end(cfg && cfg.id); } }
   const st = SETTINGS || {}, g = (st.groups || []).find(x => x.id === cfg.group);
   if (!g) throw new Error('Nhóm API đã bị xoá — chọn lại mô hình.');
   const hook = (kind, text, detail) => { try { API_HOOK.onGroup && API_HOOK.onGroup(kind, text, detail); } catch (x) {} };
@@ -1748,7 +1765,8 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
     ms = groupMembers(st, g);
     if (!ms.length) ms = en;
   }
-  if (g.mode === 'roundrobin') { const k = (+g.rr || 0) % ms.length; g.rr = (k + 1) % ms.length; ms = ms.slice(k).concat(ms.slice(0, k)); }
+  if (g.mode === 'roundrobin' || cfg.balance) { const k = (+g.rr || 0) % ms.length; g.rr = (k + 1) % ms.length; ms = ms.slice(k).concat(ms.slice(0, k)); }
+  if (cfg.balance) { const self = ctl && ctl.agentKey, ld = new Map(ms.map(p => [p.id, API_USE.load(p.id, self)])); ms = ms.slice().sort((a, b) => ld.get(a.id) - ld.get(b.id)); }   // agent con: ưu tiên API không agent nào đang dùng, rồi API ít agent dùng nhất
   let last = null;
   for (let i = 0; i < ms.length; i++) {
     const p = ms[i], base = profileCfg(p, st);
@@ -1758,7 +1776,8 @@ async function callModel(cfg, system, messages, tools, onUpdate, ctl) {
     for (let att = 1; att <= GROUP_MAX_FAILS; att++) {
       try {
         const bad = cfgProblem(mc); if (bad) throw Object.assign(new Error(bad), { hard: true });
-        const r = await (mc.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(mc, system, messages, tools, onUpdate, ctl);
+        API_USE.begin(p.id, ctl);
+        let r; try { r = await (mc.wire === 'anthropic' ? streamAnthropic : streamOpenAI)(mc, system, messages, tools, onUpdate, ctl); } finally { API_USE.end(p.id); }
         g.fails[p.id] = 0;
         r.model = mc.model; r.servedBy = name; g.lastId = p.id;
         hook('api', `⇄ Nhóm ${g.name} (${g.mode === 'roundrobin' ? 'xoay vòng' : 'dự phòng'}) · trả lời bởi ${name}`, (i ? `đã thử ${i} API lỗi trước đó · ` : '') + mc.base + ' · ' + mc.model);
@@ -2477,9 +2496,9 @@ function buildContext(messages, budget, opts) {
 /* ───────────── vòng lặp agent ───────────── */
 class AgentRun {
   /** hooks: onStream(blocks), onToolStart(id), onToolEnd(id, result), onChange(), approve(tool, input) → Promise<'once'|'always'|'deny'> */
-  constructor(chat, settings, hooks) { this.chat = chat; this.settings = settings; this.h = hooks; this.ctl = { onWait: m => { try { hooks && hooks.onRetry && hooks.onRetry(m); } catch (x) {} } }; this.stopped = false; SETTINGS = settings || {}; }
+  constructor(chat, settings, hooks) { this.chat = chat; this.settings = settings; this.h = hooks; this.ctl = { agentKey: 'ag' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), onWait: m => { try { hooks && hooks.onRetry && hooks.onRetry(m); } catch (x) {} } }; this.stopped = false; SETTINGS = settings || {}; }
   stop() { this.stopped = true; this.ctl.stopped = true; if (this.ctl.cancel) this.ctl.cancel(); Linux.cancelOwner(this.chat.id); if (this.h.cancelApproval) this.h.cancelApproval(); (this._children || []).forEach(c => { try { c.stop(); } catch (e) {} }); if (!this._depth) SUBS.running(this.chat.id).forEach(j => SUBS.stop(j.id)); }
-  /** Chạy một agent con (chờ chỗ trống nếu đã 4 việc phụ đang chạy). Trả về văn bản kết quả. */
+  /** Chạy một agent con (chờ chỗ trống nếu đã đủ số việc phụ chạy cùng lúc theo cài đặt). Trả về văn bản kết quả. */
   async _runChild(task, context, maxSteps, job) {
     await SUBS.slot();
     if (job) {
@@ -2490,7 +2509,7 @@ class AgentRun {
       const sub = { id: 'sub-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), title: '(sub) ' + clip(task, 30), cwd: this.chat.cwd, allow: Object.assign({}, this.chat.allow), plan: null,
         messages: [{ role: 'user', ts: Date.now(), content: [{ type: 'text', text: task + (context ? '\n\n--- Ngữ cảnh ---\n' + String(context) : '') }] }] };
       const childHooks = Object.assign({}, this.h, { onStream: () => {}, onChange: () => {}, onPrompt: () => {}, onDebug: () => {}, onRetry: () => {}, onCallStart: () => {} });   // không stream/ghi vào UI & Kiểm tra của agent cha
-      const child = new AgentRun(sub, this.settings, childHooks);   // dùng chung mô hình của phiên
+      const child = new AgentRun(sub, subSettings(this.settings), childHooks);   // mô hình/nhóm API riêng cho agent con (Cài đặt › Agent con), mặc định giống agent chính
       child._depth = (this._depth || 0) + 1;
       child._maxSteps = this.settings.subUnlimited ? Infinity : Math.min(Math.max(3, +maxSteps || +this.settings.subAgentSteps || 50), 200);   // công tắc “Không giới hạn số bước của agent con”: chạy tới khi xong (vẫn dừng được)
       this._children = this._children || []; this._children.push(child);
@@ -3233,7 +3252,8 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
     }
   }
 
-  async start() {
+  async start() { try { return await this._start(); } finally { API_USE.release(this.ctl); } }
+  async _start() {
     const chat = this.chat, cfg = apiCfg(this.settings);
     cfg.stripImages = modelBlind(chat);   // model đã từng báo không nhận ảnh → bỏ ảnh ngay từ đầu (khỏi 500 & khỏi bịa)
     if (cfg.stripImages) {   // bản 232: OCR chạy TRONG lượt (sau khi tin của người dùng đã hiện lên khung chat) — không chặn bong bóng như bản cũ
@@ -3652,7 +3672,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
         const id = 'sa' + (++SUBS.n);
         const job = { id, chatId: chat.id, task, status: 'queued', queued: Date.now(), start: 0, end: 0, result: '' };
         SUBS.jobs.set(id, job);
-        const busy = SUBS.active >= SUB_MAX;
+        const busy = SUBS.active >= SUBS.max();
         job.promise = this._runChild(task, input.context, input.max_steps, job).then(out => {
           job.result = out; job.end = Date.now(); job.status = job.stopReq ? 'stopped' : /^Agent con dừng:/.test(out) ? 'failed' : 'done';
           job.note = this._subNote(job); job.child = null;
@@ -3660,7 +3680,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
           try { if (!job.waiting && SUBS.onDone) SUBS.onDone(job); } catch (e) {}
         });
         try { if (SUBS.onChange) SUBS.onChange(job); } catch (e) {}
-        return this.instant(call, () => ({ text: `Đã giao việc phụ #${id} chạy nền${busy ? ` (đang đủ ${SUB_MAX} việc phụ chạy, việc này xếp hàng chờ)` : ''}. Bạn làm tiếp việc khác; khi xong, kết quả tự báo vào hội thoại. Xem sớm: agent_result id="${id}" (wait=true để chờ).` }));
+        return this.instant(call, () => ({ text: `Đã giao việc phụ #${id} chạy nền${busy ? ` (đang đủ ${SUBS.max()} việc phụ chạy, việc này xếp hàng chờ)` : ''}. Bạn làm tiếp việc khác; khi xong, kết quả tự báo vào hội thoại. Xem sớm: agent_result id="${id}" (wait=true để chờ).` }));
       }
       this.h.onToolStart(call.id);
       if (this.h.onRetry) this.h.onRetry('🤖 Agent con đang làm việc phụ…');

@@ -979,3 +979,9 @@
 977|Los subagentes siguen hasta terminar — toca ■ o Detener para pararlos cuando quieras
 978|Subagentes sin límite de pasos — toca ■ para parar
 979|Subagentes: como máximo {} pasos
+980|Subagentes
+981|Modelo de los subagentes
+982|Elige un grupo de API para que los subagentes se lo repartan: cada llamada usa una API que ningún agente (incluido el principal) esté usando, o si no, la que usen menos agentes
+983|Igual que el agente principal
+984|Subagentes en paralelo
+985|Cuántas subtareas se ejecutan a la vez; las demás esperan en cola (1–20, por defecto 5)

@@ -2513,7 +2513,7 @@ with sync_playwright() as p:
       } finally { AgentRun.prototype.start = origStart; settings.bgAutoTurn = keepAuto; }
       return out; })()""")
     check(sa["fast"] and sa["running"] >= 5 and "#sa" in sa["ret"] and "chạy nền" in sa["ret"], f"giao 6 việc phụ chạy nền: trả lời ngay, agent chính không phải chờ: {sa}")
-    check(sa["peak"] <= 4 and sa["peak"] >= 2 and sa["left"] == 0, f"tối đa 4 việc phụ chạy cùng lúc, việc còn lại xếp hàng rồi chạy hết: {sa}")
+    check(sa["peak"] <= 5 and sa["peak"] >= 2 and sa["left"] == 0, f"tối đa 5 việc phụ chạy cùng lúc (mặc định), việc còn lại xếp hàng rồi chạy hết: {sa}")
     check("KQ: việc 6" in sa["ar"], f"agent_result wait=true chờ và trả đúng kết quả: {sa['ar'][:120]}")
     check(sa["notes"] == 5 and sa["note0"].startswith("🤖 [Thông báo tự động] Việc phụ #sa") and sa["rows"] == 5, f"việc phụ xong tự báo vào hội thoại như lệnh chạy nền, hiện thành dòng gọn (việc đã chờ bằng agent_result thì không báo lại): {sa}")
     check(sa["stopped"] == "stopped", f"bấm dừng agent chính thì việc phụ nền cũng dừng: {sa['stopped']}")
@@ -2546,7 +2546,7 @@ with sync_playwright() as p:
     check(ws2["none"] == "Không có kết quả." and not ws2["noneErr"], f"chỉ báo 'Không có kết quả' khi trang ghi rõ không có: {ws2['none']}")
 
     print("== Công tắc không giới hạn số bước của agent con")
-    pg.evaluate("closeAll(); settings.subUnlimited=false; settings.subAgentSteps=50; saveSettings(); openSettings('adv')"); pg.wait_for_timeout(300)
+    pg.evaluate("closeAll(); settings.subUnlimited=false; settings.subAgentSteps=50; saveSettings(); openSettings('sub')"); pg.wait_for_timeout(300)
     su = pg.evaluate(r"""(async () => {
       const out = {};
       const sw = document.getElementById('s-subunlim'), row = document.getElementById('row-substeps');
@@ -2566,10 +2566,87 @@ with sync_playwright() as p:
       } finally { AgentRun.prototype.start = origStart; }
       out.seen = seen.map(x => x === Infinity ? 'inf' : x);
       closeAll(); return out; })()""")
-    check(su["has"] and su["vis0"], f"Cài đặt › Nâng cao có công tắc không giới hạn số bước của agent con: {su}")
+    check(su["has"] and su["vis0"], f"Cài đặt › Agent con có công tắc không giới hạn số bước của agent con: {su}")
     check(su["on"] and su["hid"], f"bật công tắc: lưu cài đặt và ẩn ô số bước tối đa: {su}")
     check(su["seen"][:2] == ["inf", "inf"], f"khi bật, agent con chạy không giới hạn bước (kể cả khi agent tự đặt số bước): {su['seen']}")
     check(su["off"] and su["seen"][2:] == [50], f"tắt công tắc: hiện lại ô số bước, agent con quay về giới hạn 50: {su}")
+
+    print("== Mục Agent con: số agent song song, nhóm API riêng, tự chọn API rảnh")
+    pg.evaluate("closeAll(); openSettings('sub')"); pg.wait_for_timeout(300)
+    ui = pg.evaluate(r"""(() => { const sec = document.getElementById('sec-sub'), grp = sec && sec.nextElementSibling, adv = document.getElementById('sec-adv').nextElementSibling;
+      const ids = ['s-submodel', 's-subpar', 's-subunlim', 's-substeps'];
+      const r = { sec: !!sec, inSub: ids.map(i => !!(grp && grp.querySelector('#' + i))), inAdv: ids.map(i => !!adv.querySelector('#' + i)), par: +document.getElementById('s-subpar').value,
+        opt0: document.querySelector('#s-submodel option').textContent };
+      closeAll(); return r; })()""")
+    check(ui["sec"] and all(ui["inSub"]) and not any(ui["inAdv"]), f"Cài đặt có mục Agent con riêng chứa mọi cài đặt agent con, Nâng cao không còn: {ui}")
+    check(ui["par"] == 5 and ui["opt0"] == "Giống agent chính", f"mặc định 5 agent con song song, mô hình giống agent chính: {ui}")
+    sp = pg.evaluate(r"""(async () => { closeAll();
+      const sleep = ms => new Promise(r => setTimeout(r, ms)); const out = {};
+      const keepAuto = settings.bgAutoTurn; settings.bgAutoTurn = false; const keepPar = settings.subParallel;
+      const origStart = AgentRun.prototype.start; let live = 0, peak = 0;
+      AgentRun.prototype.start = async function () { live++; peak = Math.max(peak, live); await sleep(200); live--; this.chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'ok' }] }); };
+      const hooks = { onToolStart() {}, onToolEnd() {}, onRetry() {}, onChange() {}, onStream() {}, onPrompt() {}, onDebug() {} };
+      const c = newChat(); c.title = 'SP thử'; saveChat(c);
+      try {
+        const run = async n => { peak = 0; const r = new AgentRun(c, chatSettings(c), hooks); for (let k = 1; k <= 8; k++) await r.runTool({ id: 'p' + n + k, name: 'spawn_agent', input: { task: 'v' + k, background: true } }); for (let k = 0; k < 60 && SUBS.running(c.id).length; k++) await sleep(100); return [peak, SUBS.running(c.id).length]; };
+        settings.subParallel = 2; out.two = await run(2);
+        settings.subParallel = 5; out.five = await run(5);
+        // tăng số song song khi đang có việc xếp hàng → chạy thêm ngay
+        settings.subParallel = 1; peak = 0; const r = new AgentRun(c, chatSettings(c), hooks);
+        for (let k = 1; k <= 3; k++) await r.runTool({ id: 'q' + k, name: 'spawn_agent', input: { task: 'w' + k, background: true } });
+        await sleep(30); settings.subParallel = 3; SUBS.pump(); await sleep(60); out.bump = peak;
+        for (let k = 0; k < 40 && SUBS.running(c.id).length; k++) await sleep(100);
+      } finally { AgentRun.prototype.start = origStart; settings.bgAutoTurn = keepAuto; settings.subParallel = keepPar; deleteChats([c.id]); }
+      return out; })()""")
+    check(sp["two"] == [2, 0] and sp["five"] == [5, 0], f"cài 2 → tối đa 2 agent con chạy cùng lúc; cài 5 → 5; việc thừa xếp hàng rồi chạy hết: {sp}")
+    check(sp["bump"] == 3, f"tăng số song song khi có việc đang chờ → chạy thêm ngay: {sp['bump']}")
+    lb = pg.evaluate(r"""(async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms)); const out = {};
+      const keep = { profiles: settings.profiles, groups: settings.groups, ap: settings.activeProfile, sm: settings.subModel };
+      const mk = i => ({ id: 'lbp' + i, name: 'Khoá ' + i, provider: 'custom', baseUrl: 'http://x' + i, model: 'm', key: 'k' + i });
+      settings.profiles = (keep.profiles || []).concat([mk(1), mk(2), mk(3)]);
+      const grp = { id: 'lbg', name: 'Nhóm thử', mode: 'failover', members: ['lbp1', 'lbp2', 'lbp3'] };
+      settings.groups = (keep.groups || []).concat([grp]);
+      const oO = window.streamOpenAI, oA = window.streamAnthropic, used = [];
+      const fake = async cfg => { used.push(cfg.id); await sleep(150); return { blocks: [{ type: 'text', text: 'ok' }], stop: 'stop' }; };
+      window.streamOpenAI = fake; window.streamAnthropic = fake;
+      try {
+        settings.activeProfile = 'lbg'; settings.subModel = '';
+        out.mainBal = !!apiCfg(settings).balance;
+        settings.activeProfile = 'lbp1'; settings.subModel = 'lbg';
+        const ss = subSettings(settings); out.subAct = ss.activeProfile; out.subBal = !!apiCfg(ss).balance;
+        // agent chính đang dùng API 1
+        const mainCtl = { agentKey: 'main-x' }; await callModel(apiCfg(settings), '', [], [], null, mainCtl);
+        used.length = 0;
+        // 2 agent con gọi cùng lúc → tránh API 1, mỗi agent một API
+        const ctls = [1, 2].map(i => ({ agentKey: 'sub-' + i }));
+        await Promise.all(ctls.map(ct => callModel(apiCfg(ss), '', [], [], null, ct)));
+        out.two = used.slice();
+        // agent con thứ 3: cả 3 API đều có 1 agent → chọn ít nhất (cùng 1) — không lỗi
+        used.length = 0; await callModel(apiCfg(ss), '', [], [], null, { agentKey: 'sub-3' }); out.third = used.slice();
+        // agent con 1 xong lượt → API của nó rảnh, agent mới dùng ngay API đó
+        const freed = API_USE.owner.get('sub-1'); API_USE.release(ctls[0]);
+        used.length = 0; await callModel(apiCfg(ss), '', [], [], null, { agentKey: 'sub-4' }); out.reuse = [used[0] === freed, freed];
+        // tích hợp: việc phụ dùng nhóm đã chọn trong Cài đặt › Agent con
+        const origStart = AgentRun.prototype.start, seen = [];
+        AgentRun.prototype.start = async function () { seen.push(this.settings.activeProfile); this.chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'x' }] }); };
+        try {
+          const c = newChat(); saveChat(c); const r = new AgentRun(c, settings, {});
+          await r.runTool({ id: 'z1', name: 'spawn_agent', input: { task: 'a' } });
+          settings.subModel = ''; await r.runTool({ id: 'z2', name: 'spawn_agent', input: { task: 'b' } });
+          deleteChats([c.id]);
+        } finally { AgentRun.prototype.start = origStart; }
+        out.seen = seen;
+      } finally {
+        window.streamOpenAI = oO; window.streamAnthropic = oA;
+        ['main-x', 'sub-1', 'sub-2', 'sub-3', 'sub-4'].forEach(k => API_USE.owner.delete(k));
+        settings.profiles = keep.profiles; settings.groups = keep.groups; settings.activeProfile = keep.ap; settings.subModel = keep.sm; saveSettings();
+      }
+      return out; })()""")
+    check(lb["mainBal"] is False and lb["subAct"] == "lbg" and lb["subBal"] is True, f"agent con dùng nhóm API đã chọn và tự chia API; agent chính giữ cách chọn cũ: {lb}")
+    check("lbp1" not in lb["two"] and len(set(lb["two"])) == 2, f"agent con tránh API agent chính đang dùng, 2 agent con gọi cùng lúc mỗi agent một API: {lb['two']}")
+    check(len(lb["third"]) == 1 and lb["reuse"][0], f"khi mọi API đều có agent dùng thì chọn API ít agent nhất; agent xong lượt thì API đó rảnh lại: {lb}")
+    check(lb["seen"] == ["lbg", "lbp1"], f"việc phụ chạy bằng nhóm đã chọn; để 'Giống agent chính' thì dùng mô hình của agent chính: {lb['seen']}")
 
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
