@@ -398,6 +398,18 @@ public class BrowserPane extends LinearLayout {
                 cbg.setStroke(act.dp(1), on ? (lk ? accent : line) : (lk ? (accent & 0x66FFFFFF) : 0x00000000));
                 chip.setBackground(cbg);
                 chip.setOnClickListener(v -> setActive(w));
+                // GÓC TRÁI: khoá / mở khoá (thẻ riêng tư: agent không đọc được) — đặt xa nút ✕ ở góc phải để không bấm nhầm
+                if (!main) {
+                    TextView lock = new TextView(act);
+                    lock.setText(lk ? "🔒" : "🔓");
+                    lock.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    lock.setGravity(Gravity.CENTER);
+                    lock.setAlpha(lk ? 1f : 0.6f);
+                    lock.setOnClickListener(v -> toggleLock(w));
+                    LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(act.dp(26), act.dp(30));
+                    llp.setMargins(0, 0, act.dp(2), 0);
+                    chip.addView(lock, llp);
+                }
                 // SỐ THẺ trong ô tròn (agent dùng đúng số này)
                 TextView no = new TextView(act);
                 no.setText(String.valueOf(i + 1));
@@ -423,19 +435,12 @@ public class BrowserPane extends LinearLayout {
                 t.setOnClickListener(v -> setActive(w));
                 chip.addView(t);
                 if (!main) {
-                    // khoá / mở khoá (thẻ riêng tư của bạn: agent không đọc được)
-                    TextView lock = new TextView(act);
-                    lock.setText(lk ? "🔒" : "🔓");
-                    lock.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-                    lock.setAlpha(lk ? 1f : 0.55f);
-                    lock.setPadding(act.dp(4), act.dp(6), act.dp(4), act.dp(6));
-                    lock.setOnClickListener(v -> toggleLock(w));
-                    chip.addView(lock);
                     TextView x = new TextView(act);
                     x.setText("✕");
                     x.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                     x.setTextColor(muted);
-                    x.setPadding(act.dp(6), act.dp(6), act.dp(4), act.dp(6));
+                    x.setGravity(Gravity.CENTER);
+                    x.setPadding(act.dp(10), act.dp(6), act.dp(4), act.dp(6));
                     x.setOnClickListener(v -> closeTab(w, false));
                     chip.addView(x);
                 }

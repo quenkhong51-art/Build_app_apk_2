@@ -2828,6 +2828,48 @@ with sync_playwright() as p:
       finally { Host.browserCmd = orig; } })()""")
     check("Đang mở 4 thẻ" in tb and "#" not in tb and "Thẻ 3" in tb and "Kaggle" in tb and "kaggle.com" in tb and "đang hiện trên màn hình" in tb.split("Thẻ 3")[1].split("\n")[0] and "KHOÁ" in tb and "đang làm việc" in tb.split("Thẻ 1")[1].split("\n")[0], f"agent thấy đủ mọi thẻ, thẻ nào đang hiện, thẻ nào đang làm việc, thẻ khoá: {tb}")
 
+    print("== Hiện phần suy luận của mô hình")
+    rz = pg.evaluate(r"""(async () => { closeAll();
+      const sleep = ms => new Promise(r => setTimeout(r, ms)); const out = {};
+      const c = newChat(); c.title = 'RZ thử';
+      const long = 'Bước 1: đọc đề. '.repeat(1500) + 'KẾT LUẬN-CUỐI';
+      c.messages.push({ role: 'user', content: [{ type: 'text', text: 'tính 2+2' }] });
+      c.messages.push({ role: 'assistant', reasoning: long, content: [{ type: 'text', text: 'Bằng 4.' }] });
+      c.messages.push({ role: 'user', content: [{ type: 'text', text: 'cảm ơn' }] });
+      c.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'Không có gì.' }] });
+      saveChat(c); chat = c; render(); await sleep(100);
+      const boxes = document.querySelectorAll('#thread .rz');
+      out.count = boxes.length; out.closed = boxes[0] && !boxes[0].open; out.noBody = boxes[0] && !boxes[0].querySelector('.rz-t');
+      out.order = boxes[0] && boxes[0].nextElementSibling && boxes[0].nextElementSibling.textContent.trim();
+      out.head = boxes[0] ? boxes[0].querySelector('summary').textContent : '';
+      boxes[0].querySelector('summary').click(); await sleep(100);
+      const t = document.querySelector('#thread .rz .rz-t'); out.full = t ? t.textContent.length : 0; out.end = t ? t.textContent.endsWith('KẾT LUẬN-CUỐI') : false;
+      // không gửi phần suy luận lại cho model
+      const wire = JSON.stringify(toOpenAI('S', c.messages, false, {}));
+      out.notSent = !wire.includes('Bước 1: đọc đề') && wire.includes('Bằng 4.');
+      // đang về: khối Suy luận có chấm nhấp nháy, rồi tới câu trả lời
+      const liveHtml = turnHTML([{ type: 'reasoning', text: 'đang nghĩ về câu hỏi' }, { type: 'text', text: 'Trả lời' }], false, true);
+      out.live = /class="rz live"/.test(liveHtml) && liveHtml.indexOf('rz-dot') > 0 && liveHtml.indexOf('rz') < liveHtml.indexOf('Trả lời');
+      // luồng OpenAI: gom reasoning/reasoning_content, khối reasoning chỉ có khi đang về
+      const oH = Host.stream, ups = [];
+      Host.stream = (m, u, h, body, onData) => { const ev = [{ choices: [{ delta: { reasoning_content: 'Nghĩ A. ' } }] }, { choices: [{ delta: { reasoning: 'Nghĩ B.' } }] }, { choices: [{ delta: { content: 'Xong' }, finish_reason: 'stop' }] }];
+        const pr = (async () => { for (const e of ev) onData('data: ' + JSON.stringify(e) + '\n\n'); onData('data: [DONE]\n\n'); return { status: 200, text: '' }; })(); pr.cancel = () => {}; return pr; };
+      try { const r = await streamOpenAI({ base: 'http://x', model: 'm', key: 'k', wire: 'openai', provider: 'custom' }, 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], b => ups.push(b.map(x => x.type).join(',')), {});
+        out.stream = [r.reasoning, r.blocks.map(b => b.type).join(','), ups.some(x => x.startsWith('reasoning'))]; }
+      catch (e) { out.stream = ['ERR ' + e.message]; }
+      finally { Host.stream = oH; }
+      // không có suy luận → không có khối
+      chat = c; c.messages.splice(1, 1, { role: 'assistant', content: [{ type: 'text', text: 'Bằng 4.' }] }); render(); await sleep(50);
+      out.none = document.querySelectorAll('#thread .rz').length;
+      deleteChats([c.id]);
+      return out; })()""")
+    check(rz["count"] == 1 and rz["closed"] and rz["noBody"] and "Suy luận" in rz["head"] and rz["order"] == "Bằng 4.", f"khối Suy luận thu gọn hiện trước câu trả lời, chỉ ở tin có suy luận: {rz}")
+    check(rz["full"] > 20000 and rz["end"], f"mở ra thấy đủ phần suy luận (không còn cắt 20000 ký tự): {rz['full']}")
+    check(rz["notSent"], "phần suy luận không bị gửi lại cho model")
+    check(rz["live"], "đang về: khối Suy luận có chấm báo đang nghĩ, đứng trước câu trả lời")
+    check(rz["stream"] == ["Nghĩ A. Nghĩ B.", "text", True], f"luồng OpenAI gom reasoning_content và reasoning, hiện trực tiếp, không lẫn vào câu trả lời: {rz['stream']}")
+    check(rz["none"] == 0, "mô hình không trả suy luận thì không hiện khối nào")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});

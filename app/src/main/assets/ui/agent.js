@@ -88,6 +88,7 @@ function subCompact(sv) {
     .filter(b => (b.type === 'text' && b.text) || b.type === 'tool_use')
     .map(b => b.type === 'text' ? { type: 'text', text: clip(b.text, 4000) } : { type: 'tool_use', id: b.id, name: b.name, input: Object.fromEntries(Object.entries(b.input || {}).map(([k, v]) => [k, cl(v, 1500)])) }) }))
     .filter(m => m.content.length);
+  (sub.messages || []).filter(m => m.role === 'assistant').slice(-80).forEach((m, k, arr) => { if (m.reasoning && msgs[msgs.length - arr.length + k]) msgs[msgs.length - arr.length + k].reasoning = clip(String(m.reasoning), 8000); });
   const views = {};
   for (const [k, v] of Object.entries(sub.views || {})) {
     if (!v) continue;
@@ -1907,6 +1908,7 @@ function anthClean(messages) {
   return messages.map(m => !Array.isArray(m.content) || !m.content.some(b => b && FOREIGN_KEYS.some(k => k in b)) ? m
     : Object.assign({}, m, { content: m.content.map(b => { if (!b || !FOREIGN_KEYS.some(k => k in b)) return b; const o = Object.assign({}, b); FOREIGN_KEYS.forEach(k => delete o[k]); return o; }) }));
 }
+const REASON_MAX = 100000;   // phần suy luận giữ tối đa 100.000 ký tự mỗi lượt (để hiện cho người dùng)
 async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
   const body = { model: cfg.model, max_tokens: cfg.maxTokens, system, messages: anthClean(messages), stream: true };
   if (tools.length) body.tools = tools.map(t => ({ name: t.name, description: toolDesc(t), input_schema: t.input_schema }));
@@ -1924,13 +1926,14 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
         case 'content_block_start': {
           const cb = e.content_block || {};
           blocks[e.index] = cb.type === 'tool_use' ? { type: 'tool_use', id: cb.id, name: cb.name, input: {}, _json: '' }
-            : cb.type === 'text' ? { type: 'text', text: cb.text || '' } : { type: cb.type, _skip: true };
+            : cb.type === 'text' ? { type: 'text', text: cb.text || '' } : cb.type === 'thinking' ? { type: 'reasoning', text: cb.thinking || '', _skip: true } : { type: cb.type, _skip: true };
           break;
         }
         case 'content_block_delta': {
           const b = blocks[e.index], d = e.delta || {}; if (!b) break;
           if (d.type === 'text_delta') { b.text += d.text; loop.check(b.text); }
           else if (d.type === 'input_json_delta') b._json += d.partial_json || '';
+          else if (d.type === 'thinking_delta' && b.type === 'reasoning' && b.text.length < REASON_MAX) b.text += d.thinking || '';
           break;
         }
         case 'content_block_stop': {
@@ -1941,7 +1944,7 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
         case 'message_delta': stop = (e.delta && e.delta.stop_reason) || stop; Object.assign(usage, e.usage || {}); break;
         case 'error': apiErr = e.error || { message: 'Lỗi API' }; break;
       }
-      onUpdate(blocks);
+      onUpdate(blocks.filter(b => b && (!b._skip || (b.type === 'reasoning' && b.text))));
     }));
   ctl.cancel = () => { try { p.cancel(); } catch (e) {} guard.kick(); };
   let res; try { res = await guard.wait(p); } finally { guard.stop(); }
@@ -1954,7 +1957,8 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
   if (res.status !== 200) throw apiError(res.status, res.text);
   if (apiErr) throw apiError({ overloaded_error: 529, rate_limit_error: 429, api_error: 500 }[apiErr.type] || 400, JSON.stringify({ error: apiErr }));
   for (const b of blocks) if (b && b.type === 'tool_use' && b._json !== undefined) { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch (x) { b.input = {}; } delete b._json; }
-  return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text) && (b.type !== 'tool_use' || String(b.name || '').trim())), stop, usage };
+  const reasoning = blocks.filter(b => b && b.type === 'reasoning' && b.text).map(b => b.text).join('\n\n');
+  return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text) && (b.type !== 'tool_use' || String(b.name || '').trim())), stop, usage, reasoning };
 }
 
 // Đếm "độ dài" nội dung để ước lượng token — bản 232: ẢNH KHÔNG TÍNH (0) theo yêu cầu, không đếm base64 → tránh nén oan / báo tụt ngữ cảnh oan
@@ -2082,7 +2086,7 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
   if (cfg.key) headers.authorization = 'Bearer ' + cfg.key;
   if (cfg.provider === 'openrouter') { headers['HTTP-Referer'] = 'https://github.com/thanhminh97'; headers['X-Title'] = 'Octopus'; }
   const text = { type: 'text', text: '' }; const calls = []; let stop = null, usage = {}, apiErr = null, p, reasoning = '';
-  const view = () => [text, ...calls].filter(b => b && (b.type !== 'text' || b.text));
+  const view = () => (reasoning ? [{ type: 'reasoning', text: reasoning }] : []).concat([text, ...calls].filter(b => b && (b.type !== 'text' || b.text)));   // khối 'reasoning' CHỈ để hiện khi đang về, không gửi lại cho model
   const finalCalls = () => { const out = []; for (const c of calls) { if (!c) continue; if (c._json !== undefined) { try { c.input = c._json ? JSON.parse(c._json) : {}; } catch (x) { c.input = { _raw: c._json }; } delete c._json; } c.name = String(c.name || '').trim(); if (c.name) out.push(c); } return out; };   // bỏ lệnh gọi công cụ TÊN RỖNG (gây lỗi HTTP 400 khi gửi lại)
   const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} }, cfg);
   const loop = loopGuard(() => { try { p && p.cancel(); } catch (e) {} });
@@ -2096,7 +2100,7 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
     const d = ch.delta || ch.message || {};
     if (typeof d.content === 'string') { text.text += d.content; loop.check(text.text); }
     for (const k in d) if (!OAI_DELTA_KEYS.has(k) && d[k] != null) { text.extra = mergeExtra(text.extra, { [k]: d[k] }); text.extraFrom = cfg.base || ''; }   // trường lạ ở tin trả lời (vd extra_content) → giữ
-    { const rz = typeof d.reasoning === 'string' ? d.reasoning : typeof d.reasoning_content === 'string' ? d.reasoning_content : ''; if (rz && reasoning.length < 20000) reasoning += rz; }   // phần SUY LUẬN (OpenRouter/DeepSeek…) — trước đây bỏ qua
+    { const rz = typeof d.reasoning === 'string' ? d.reasoning : typeof d.reasoning_content === 'string' ? d.reasoning_content : ''; if (rz && reasoning.length < REASON_MAX) reasoning += rz; }   // phần SUY LUẬN (OpenRouter/DeepSeek…) — trước đây bỏ qua
     (d.tool_calls || []).forEach((tc, k) => {
       const idx = tc.index == null ? k : tc.index;
       const c = calls[idx] || (calls[idx] = { type: 'tool_use', id: tc.id || `call_${Date.now()}_${idx}`, name: '', input: {}, _json: '' });
@@ -3437,7 +3441,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       const amVerifying = this.verifying; this.verifying = false;
       // lượt tự-kiểm-tra mà model xác nhận đã xong (không gọi công cụ) → ẩn tin này để đoạn chat gọn như cũ
       const hideMsg = amVerifying && !calls.length;
-      chat.messages.push({ role: 'assistant', content: blocks, model: (res && res.model) || cfg.model, ts: Date.now(), ...(hideMsg ? { hidden: true } : {}) });
+      chat.messages.push({ role: 'assistant', content: blocks, model: (res && res.model) || cfg.model, ts: Date.now(), ...(hideMsg ? { hidden: true } : {}), ...(res && res.reasoning ? { reasoning: clip(String(res.reasoning), REASON_MAX) } : {}) });
       chat.usage = chat.usage || {}; for (const [k, v] of Object.entries(res.usage || {})) if (typeof v === 'number') chat.usage[k] = (chat.usage[k] || 0) + v;
       this.h.onChange();
       if (!calls.length) {

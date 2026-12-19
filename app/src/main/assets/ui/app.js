@@ -600,7 +600,7 @@ function subRowHTML(b, src) {
 }
 function subPanelHTML(id, logs) {
   const src = subSrc(id, logs); if (!src) return '';
-  const blocks = []; src.msgs.forEach(m => (m.content || []).forEach(b => blocks.push(b)));
+  const blocks = []; src.msgs.forEach((m, k) => { if (m.reasoning) blocks.push({ type: 'reasoning', text: m.reasoning, _k: k }); (m.content || []).forEach(b => blocks.push(b)); });
   if (src.live && src.sv.live) src.sv.live.forEach(b => blocks.push(b));
   const tools = blocks.filter(b => b.type === 'tool_use');
   const last = [...tools].reverse()[0];
@@ -617,7 +617,7 @@ function subPanelHTML(id, logs) {
     if (src.plan && src.plan.steps && src.plan.steps.length) { const d = src.plan.steps.filter(x => x.done).length; parts.push(`<div class="sv-plan"><b>🗂 ${esc(src.plan.title || 'Kế hoạch')}</b> <span class="pc">${d}/${src.plan.steps.length}</span>${src.plan.steps.map(x => `<div class="pstep ${x.done ? 'done' : ''}"><span class="pb">${x.done ? '✓' : '○'}</span><span class="pt">${esc(x.text)}</span></div>`).join('')}</div>`); }
     let grp = [];
     const flush = () => { if (grp.length) { parts.push(`<div class="tg">${grp.join('')}</div>`); grp = []; } };
-    blocks.forEach(b => { if (b.type === 'text' && b.text) { flush(); parts.push(`<div class="a sv-a">${md(b.text)}</div>`); } else if (b.type === 'tool_use') grp.push(subRowHTML(b, src)); });
+    blocks.forEach((b, k) => { if (b.type === 'reasoning' && b.text) { flush(); parts.push(reasoningHTML(b.text, 'rz:sv:' + id + ':' + (b._k != null ? b._k : 'live' + k), b._k == null && src.live)); } else if (b.type === 'text' && b.text) { flush(); parts.push(`<div class="a sv-a">${md(b.text)}</div>`); } else if (b.type === 'tool_use') grp.push(subRowHTML(b, src)); });
     flush();
     if (src.err) parts.push(`<div class="sv-err">${esc(src.err)}</div>`);
     if (!blocks.length) parts.push(`<div class="sv-empty">${src.status === 'queued' ? 'Đang chờ tới lượt chạy' : 'Agent con đang suy nghĩ…'}</div>`);
@@ -754,7 +754,7 @@ function render() {
       }
       const turn = [];
       while (j < list.length && (list[j].role === 'assistant' || (list[j].role === 'user' && list[j].content.every(b => b.type === 'tool_result')))) {
-        if (list[j].role === 'assistant') { const mi = idxOf.has(list[j]) ? idxOf.get(list[j]) : -1; for (const b of list[j].content) turn.push({ b, mi }); }   // kèm chỉ số tin cho TỪNG block (để nhấn-giữ từng dòng)
+        if (list[j].role === 'assistant') { const mi = idxOf.has(list[j]) ? idxOf.get(list[j]) : -1; if (list[j].reasoning) turn.push({ b: { type: 'reasoning', text: list[j].reasoning }, mi }); for (const b of list[j].content) turn.push({ b, mi }); }   // kèm chỉ số tin cho TỪNG block (để nhấn-giữ từng dòng)
         j++;
       }
       out.push(turnHTML(turn, tail && j >= list.length));
@@ -799,13 +799,21 @@ function boxState(id, defOpen) {
   if (!boxSeen.has(id)) { boxSeen.add(id); if (defOpen) boxOpen.add(id); }
   return boxOpen.has(id) ? ' open' : '';
 }
+/* Bản 232: PHẦN SUY LUẬN của mô hình — khối thu gọn "Suy luận" trước câu trả lời/công cụ (mặc định đóng; đang về thì dòng tiêu đề hiện đoạn cuối). */
+function reasoningHTML(text, id, live) {
+  const t = String(text || '').trim(); if (!t) return '';
+  const tail = t.replace(/\s+/g, ' ').slice(-90);
+  const isOpen = boxState(id, false);
+  return `<details class="rz${live ? ' live' : ''}"${isOpen}><summary data-box="${esc(id)}"><span class="rz-ic">💭</span><b>Suy luận</b>${live ? '<span class="rz-dot"></span>' : ''}${!isOpen ? `<span class="rz-tail" data-noi18n>${esc(tail)}</span>` : ''}</summary>${isOpen ? `<div class="rz-t" data-noi18n>${esc(t)}</div>` : ''}</details>`;
+}
 function turnHTML(items, isLast, live) {
   const r = R(); let html = '', group = [], lastFail = null;
   const flushG = () => { if (group.length) { html += `<div class="tg">${group.join('')}</div>`; group = []; } lastFail = null; };
   for (const it of items) {
     const b = it.b || it, mi = it.mi;   // it: {b,mi} (từ lịch sử) hoặc block thô (lượt đang chạy)
     const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
-    if (b.type === 'text' && b.text) { flushG(); html += `<div class="a"${miA}>${md(b.text)}</div>`; }
+    if (b.type === 'reasoning' && b.text) { flushG(); html += reasoningHTML(b.text, live ? 'rz:live' : 'rz:' + (mi != null ? mi : 'x'), live); }
+    else if (b.type === 'text' && b.text) { flushG(); html += `<div class="a"${miA}>${md(b.text)}</div>`; }
     else if (b.type === 'tool_use') {
       const st = { running: r && r.toolsRunning.has(b.id), waiting: r && r.approval && r.approval.id === b.id, partial: live };
       // hai lần gọi HỎNG giống hệt nhau liền nhau (cùng tên, cùng tham số) → gộp thành một dòng "×2"
