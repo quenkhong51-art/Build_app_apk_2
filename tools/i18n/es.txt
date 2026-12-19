@@ -1013,3 +1013,9 @@
 1011|Error de copia: {}
 1012|Error al restaurar: {}
 1013|Usa la API 1 hasta que falle y luego sigue con la siguiente en orden. Solo vuelve a la API 1 al terminar la lista. Una API que falla se reintenta una vez: los errores temporales (sobrecarga, límite por minuto) la pausan y vuelve sola; la cuota diaria agotada, una clave o modelo incorrectos la desactivan.
+1014|Pensando…
+1015|Pensó
+1016|Mostrar razonamiento
+1017|Si el modelo envía su razonamiento, aparece una fila “Pensó” en la respuesta; tócala para leerlo. No se reenvía al modelo
+1018|Pedir a Gemini su razonamiento
+1019|Gemini no envía su razonamiento por defecto. Si está activo, la app lo pide; si el servidor no lo acepta, lo quita

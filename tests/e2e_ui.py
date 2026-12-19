@@ -2831,44 +2831,66 @@ with sync_playwright() as p:
     print("== Hiện phần suy luận của mô hình")
     rz = pg.evaluate(r"""(async () => { closeAll();
       const sleep = ms => new Promise(r => setTimeout(r, ms)); const out = {};
+      const keepS = { a: settings.showReasoning, b: settings.geminiThoughts }; settings.showReasoning = true; settings.geminiThoughts = true; SETTINGS = settings;
       const c = newChat(); c.title = 'RZ thử';
       const long = 'Bước 1: đọc đề. '.repeat(1500) + 'KẾT LUẬN-CUỐI';
       c.messages.push({ role: 'user', content: [{ type: 'text', text: 'tính 2+2' }] });
-      c.messages.push({ role: 'assistant', reasoning: long, content: [{ type: 'text', text: 'Bằng 4.' }] });
+      c.messages.push({ role: 'assistant', reasoning: long, reasoningMs: 8000, content: [{ type: 'text', text: 'Bằng 4.' }] });
       c.messages.push({ role: 'user', content: [{ type: 'text', text: 'cảm ơn' }] });
       c.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'Không có gì.' }] });
       saveChat(c); chat = c; render(); await sleep(100);
-      const boxes = document.querySelectorAll('#thread .rz');
-      out.count = boxes.length; out.closed = boxes[0] && !boxes[0].open; out.noBody = boxes[0] && !boxes[0].querySelector('.rz-t');
-      out.order = boxes[0] && boxes[0].nextElementSibling && boxes[0].nextElementSibling.textContent.trim();
-      out.head = boxes[0] ? boxes[0].querySelector('summary').textContent : '';
-      boxes[0].querySelector('summary').click(); await sleep(100);
-      const t = document.querySelector('#thread .rz .rz-t'); out.full = t ? t.textContent.length : 0; out.end = t ? t.textContent.endsWith('KẾT LUẬN-CUỐI') : false;
-      // không gửi phần suy luận lại cho model
+      const rows = document.querySelectorAll('#thread .rzr');
+      out.count = rows.length; out.closed = rows[0] && !rows[0].classList.contains('open'); out.noBody = rows[0] && !rows[0].querySelector('.rz-t') && !rows[0].querySelector('.rz-live');
+      out.inGroup = !!(rows[0] && rows[0].closest('.tg'));
+      const g = rows[0] && rows[0].closest('.tg'); out.order = g && g.nextElementSibling ? g.nextElementSibling.textContent.trim() : '';
+      out.head = rows[0] ? rows[0].querySelector('.trh').textContent.replace(/\s+/g, ' ').trim() : '';
+      rows[0].querySelector('.trh').click(); await sleep(100);
+      const t = document.querySelector('#thread .rzr .rz-t'); out.full = t ? t.textContent.length : 0; out.end = t ? t.textContent.endsWith('KẾT LUẬN-CUỐI') : false;
       const wire = JSON.stringify(toOpenAI('S', c.messages, false, {}));
       out.notSent = !wire.includes('Bước 1: đọc đề') && wire.includes('Bằng 4.');
-      // đang về: khối Suy luận có chấm nhấp nháy, rồi tới câu trả lời
-      const liveHtml = turnHTML([{ type: 'reasoning', text: 'đang nghĩ về câu hỏi' }, { type: 'text', text: 'Trả lời' }], false, true);
-      out.live = /class="rz live"/.test(liveHtml) && liveHtml.indexOf('rz-dot') > 0 && liveHtml.indexOf('rz') < liveHtml.indexOf('Trả lời');
-      // luồng OpenAI: gom reasoning/reasoning_content, khối reasoning chỉ có khi đang về
-      const oH = Host.stream, ups = [];
-      Host.stream = (m, u, h, body, onData) => { const ev = [{ choices: [{ delta: { reasoning_content: 'Nghĩ A. ' } }] }, { choices: [{ delta: { reasoning: 'Nghĩ B.' } }] }, { choices: [{ delta: { content: 'Xong' }, finish_reason: 'stop' }] }];
-        const pr = (async () => { for (const e of ev) onData('data: ' + JSON.stringify(e) + '\n\n'); onData('data: [DONE]\n\n'); return { status: 200, text: '' }; })(); pr.cancel = () => {}; return pr; };
-      try { const r = await streamOpenAI({ base: 'http://x', model: 'm', key: 'k', wire: 'openai', provider: 'custom' }, 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], b => ups.push(b.map(x => x.type).join(',')), {});
-        out.stream = [r.reasoning, r.blocks.map(b => b.type).join(','), ups.some(x => x.startsWith('reasoning'))]; }
-      catch (e) { out.stream = ['ERR ' + e.message]; }
+      const l1 = turnHTML([{ type: 'reasoning', text: 'Mình cần tìm tin. Trước hết, xem nguồn chính thống rồi so sánh', t0: Date.now() - 3000 }], false, true);
+      const l2 = turnHTML([{ type: 'reasoning', text: 'xong', t0: Date.now() - 5000, t1: Date.now() - 1000 }, { type: 'text', text: 'Trả lời' }], false, true);
+      out.live = [/Đang suy luận/.test(l1), /class="rz-live"[^>]*>Trước hết, xem nguồn/.test(l1), /Đã suy luận/.test(l2) && /4 giây/.test(l2) && l2.indexOf('rzr') < l2.indexOf('Trả lời')];
+      // luồng OpenAI (OpenRouter/DeepSeek): gom reasoning_content và reasoning
+      const oH = Host.stream, ups = []; let bodies = [], mode = 'oai';
+      Host.stream = (m, u, h, body, onData) => { bodies.push(JSON.parse(body));
+        const ev = mode === 'oai' ? [{ choices: [{ delta: { reasoning_content: 'Nghĩ A. ' } }] }, { choices: [{ delta: { reasoning: 'Nghĩ B.' } }] }, { choices: [{ delta: { content: 'Xong' }, finish_reason: 'stop' }] }]
+          : [{ choices: [{ delta: { content: '<thought>Gemini nghĩ ' } }] }, { choices: [{ delta: { content: 'tiếp.</thought>' } }] }, { choices: [{ delta: { content: 'Trả lời Gemini' }, finish_reason: 'stop' }] }];
+        const pr = (async () => { if (mode === 'reject' && bodies.length === 1) return { status: 400, text: JSON.stringify({ error: { code: 400, message: 'Invalid JSON payload received. Unknown name "extra_body": Cannot find field.' } }) };
+          for (const e of ev) onData('data: ' + JSON.stringify(e) + '\n\n'); onData('data: [DONE]\n\n'); return { status: 200, text: '' }; })(); pr.cancel = () => {}; return pr; };
+      const gem = { base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', key: 'k', wire: 'openai', provider: 'gemini' };
+      try {
+        const r = await streamOpenAI({ base: 'http://x', model: 'm', key: 'k', wire: 'openai', provider: 'custom' }, 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], b => ups.push(b.map(x => x.type).join(',')), {});
+        out.stream = [r.reasoning, r.blocks.map(b => b.type).join(','), ups.some(x => x.startsWith('reasoning')), !('extra_body' in bodies[0])];
+        mode = 'gem'; bodies = [];
+        const r2 = await streamOpenAI(gem, 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], () => {}, {});
+        out.gem = [JSON.stringify(bodies[0].extra_body || null), r2.reasoning, r2.blocks.map(b => b.text).join('|')];
+        settings.geminiThoughts = false; bodies = [];
+        await streamOpenAI(gem, 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], () => {}, {});
+        out.gemOff = !('extra_body' in bodies[0]); settings.geminiThoughts = true;
+        mode = 'reject'; bodies = []; const gem2 = Object.assign({}, gem, { base: 'https://generativelanguage.googleapis.com/v1beta/openai/' });
+        const r3 = await streamOpenAI(gem2, 'S', [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], [], () => {}, {});
+        out.reject = [bodies.length, 'extra_body' in bodies[0], 'extra_body' in bodies[1], r3.blocks.map(b => b.text).join('|')];
+      } catch (e) { out.err = String(e.message || e); }
       finally { Host.stream = oH; }
-      // không có suy luận → không có khối
-      chat = c; c.messages.splice(1, 1, { role: 'assistant', content: [{ type: 'text', text: 'Bằng 4.' }] }); render(); await sleep(50);
-      out.none = document.querySelectorAll('#thread .rz').length;
+      // công tắc trong Cài đặt: tắt thì không hiện dòng suy luận
+      openSettings('ui'); await sleep(250);
+      out.sw = [!!document.getElementById('s-showrz'), !!document.getElementById('s-gemrz')];
+      document.getElementById('s-showrz').click(); await sleep(50);
+      out.swOff = [settings.showReasoning === false, document.getElementById('row-gemrz').style.display === 'none'];
+      closeAll(); chat = c; render(); await sleep(50);
+      out.hidden = document.querySelectorAll('#thread .rzr').length;
+      settings.showReasoning = keepS.a !== false; settings.geminiThoughts = keepS.b !== false; saveSettings();
       deleteChats([c.id]);
       return out; })()""")
-    check(rz["count"] == 1 and rz["closed"] and rz["noBody"] and "Suy luận" in rz["head"] and rz["order"] == "Bằng 4.", f"khối Suy luận thu gọn hiện trước câu trả lời, chỉ ở tin có suy luận: {rz}")
-    check(rz["full"] > 20000 and rz["end"], f"mở ra thấy đủ phần suy luận (không còn cắt 20000 ký tự): {rz['full']}")
+    check(rz["count"] == 1 and rz["closed"] and rz["noBody"] and rz["inGroup"] and rz["order"] == "Bằng 4." and "Đã suy luận" in rz["head"] and "8 giây" in rz["head"], f"dòng 'Đã suy luận · 8 giây' nằm trong nhóm như dòng công cụ, thu gọn, không có đoạn chữ cắt dở, trước câu trả lời: {rz}")
+    check(rz["full"] > 20000 and rz["end"], f"chạm mở ra thấy đủ phần suy luận: {rz['full']}")
     check(rz["notSent"], "phần suy luận không bị gửi lại cho model")
-    check(rz["live"], "đang về: khối Suy luận có chấm báo đang nghĩ, đứng trước câu trả lời")
-    check(rz["stream"] == ["Nghĩ A. Nghĩ B.", "text", True], f"luồng OpenAI gom reasoning_content và reasoning, hiện trực tiếp, không lẫn vào câu trả lời: {rz['stream']}")
-    check(rz["none"] == 0, "mô hình không trả suy luận thì không hiện khối nào")
+    check(rz["live"] == [True, True, True], f"đang suy luận: vòng quay + 2 dòng cuối bắt đầu từ đầu câu; xong thì 'Đã suy luận · thời gian': {rz['live']}")
+    check(rz.get("stream") == ["Nghĩ A. Nghĩ B.", "text", True, True], f"OpenRouter/DeepSeek: gom reasoning_content và reasoning, hiện trực tiếp: {rz.get('stream')} {rz.get('err')}")
+    check(rz.get("gem") == ['{"google":{"thinking_config":{"include_thoughts":true}}}', "Gemini nghĩ tiếp.", "Trả lời Gemini"] and rz.get("gemOff"), f"Gemini: xin gửi suy nghĩ, tách phần <thought> ra khỏi câu trả lời; tắt công tắc thì không xin: {rz.get('gem')}")
+    check(rz.get("reject") == [2, True, False, "Trả lời Gemini"], f"máy chủ không nhận yêu cầu gửi suy nghĩ → tự bỏ và gửi lại: {rz.get('reject')}")
+    check(rz["sw"] == [True, True] and rz["swOff"] == [True, True] and rz["hidden"] == 0, f"Cài đặt có công tắc hiện suy luận và xin Gemini gửi suy nghĩ; tắt thì không hiện: {rz}")
 
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;

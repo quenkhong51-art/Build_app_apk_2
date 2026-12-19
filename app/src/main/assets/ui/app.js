@@ -67,7 +67,7 @@ $('#btn-plus').innerHTML = IC.plus; $('#btn-mic').innerHTML = IC.mic; $('#set-ba
 $('.logo-sm').innerHTML = IC.octo; $('.ic-new').outerHTML = IC.newc; $('.ic-gear').outerHTML = IC.gear;
 
 /* ───── trạng thái ───── */
-const DEFAULTS = { uiLang: 'auto', profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 100, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, subUnlimited: false, subParallel: 5, subModel: '', selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
+const DEFAULTS = { uiLang: 'auto', profiles: [], activeProfile: null, permission: 'ask', rootAuto: false, keepScreen: true, name: '', instructions: '', theme: 'auto', voice: false, maxSteps: 60, unlimitedSteps: false, maxTokens: 8192, customTools: [], patches: [], patchesOff: false, auditOff: false, memory: [], schedules: [], cmdTimeout: 120, noTimeLimit: false, verifyAlways: true, verifyRounds: 1, preTrim: false, summarize: true, offloadBig: true, promptLimit: 0, compactChunk: 10, compactKeep: 100, compactMode: 'claude', compactPct: 100, recallChars: 1600, autoRecall: true, sumTimeout: 10, antiStuck: true, antiStuckMode: 'llm', stuckCheckEvery: 20, ctxDropPct: 60, promptLang: 'vi', leanPrompt: false, memoryOff: false, skills: [], subAgentSteps: 50, subUnlimited: false, subParallel: 5, subModel: '', showReasoning: true, geminiThoughts: true, selfEdit: false, a11yControl: false, screenCap: false, bubbleAlways: false };
 const loadJSON = (n, d) => { try { const v = Host.read(n); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
 let settings = Object.assign({}, DEFAULTS, loadJSON('settings.json', {}));
 let index = loadJSON('chats.json', []);          // [{id,title,updated}]
@@ -600,7 +600,7 @@ function subRowHTML(b, src) {
 }
 function subPanelHTML(id, logs) {
   const src = subSrc(id, logs); if (!src) return '';
-  const blocks = []; src.msgs.forEach((m, k) => { if (m.reasoning) blocks.push({ type: 'reasoning', text: m.reasoning, _k: k }); (m.content || []).forEach(b => blocks.push(b)); });
+  const blocks = []; src.msgs.forEach((m, k) => { if (m.reasoning) blocks.push({ type: 'reasoning', text: m.reasoning, ms: m.reasoningMs || 0, _k: k }); (m.content || []).forEach(b => blocks.push(b)); });
   if (src.live && src.sv.live) src.sv.live.forEach(b => blocks.push(b));
   const tools = blocks.filter(b => b.type === 'tool_use');
   const last = [...tools].reverse()[0];
@@ -617,7 +617,7 @@ function subPanelHTML(id, logs) {
     if (src.plan && src.plan.steps && src.plan.steps.length) { const d = src.plan.steps.filter(x => x.done).length; parts.push(`<div class="sv-plan"><b>🗂 ${esc(src.plan.title || 'Kế hoạch')}</b> <span class="pc">${d}/${src.plan.steps.length}</span>${src.plan.steps.map(x => `<div class="pstep ${x.done ? 'done' : ''}"><span class="pb">${x.done ? '✓' : '○'}</span><span class="pt">${esc(x.text)}</span></div>`).join('')}</div>`); }
     let grp = [];
     const flush = () => { if (grp.length) { parts.push(`<div class="tg">${grp.join('')}</div>`); grp = []; } };
-    blocks.forEach((b, k) => { if (b.type === 'reasoning' && b.text) { flush(); parts.push(reasoningHTML(b.text, 'rz:sv:' + id + ':' + (b._k != null ? b._k : 'live' + k), b._k == null && src.live)); } else if (b.type === 'text' && b.text) { flush(); parts.push(`<div class="a sv-a">${md(b.text)}</div>`); } else if (b.type === 'tool_use') grp.push(subRowHTML(b, src)); });
+    blocks.forEach((b, k) => { if (b.type === 'reasoning' && b.text) { if (settings.showReasoning !== false) grp.push(reasoningHTML(b.text, 'rz:sv:' + id + ':' + (b._k != null ? b._k : 'live' + k), b._k == null && src.live && !b.t1, b.ms || (b.t0 && b.t1 ? b.t1 - b.t0 : 0))); } else if (b.type === 'text' && b.text) { flush(); parts.push(`<div class="a sv-a">${md(b.text)}</div>`); } else if (b.type === 'tool_use') grp.push(subRowHTML(b, src)); });
     flush();
     if (src.err) parts.push(`<div class="sv-err">${esc(src.err)}</div>`);
     if (!blocks.length) parts.push(`<div class="sv-empty">${src.status === 'queued' ? 'Đang chờ tới lượt chạy' : 'Agent con đang suy nghĩ…'}</div>`);
@@ -754,7 +754,7 @@ function render() {
       }
       const turn = [];
       while (j < list.length && (list[j].role === 'assistant' || (list[j].role === 'user' && list[j].content.every(b => b.type === 'tool_result')))) {
-        if (list[j].role === 'assistant') { const mi = idxOf.has(list[j]) ? idxOf.get(list[j]) : -1; if (list[j].reasoning) turn.push({ b: { type: 'reasoning', text: list[j].reasoning }, mi }); for (const b of list[j].content) turn.push({ b, mi }); }   // kèm chỉ số tin cho TỪNG block (để nhấn-giữ từng dòng)
+        if (list[j].role === 'assistant') { const mi = idxOf.has(list[j]) ? idxOf.get(list[j]) : -1; if (list[j].reasoning) turn.push({ b: { type: 'reasoning', text: list[j].reasoning, ms: list[j].reasoningMs || 0 }, mi }); for (const b of list[j].content) turn.push({ b, mi }); }   // kèm chỉ số tin cho TỪNG block (để nhấn-giữ từng dòng)
         j++;
       }
       out.push(turnHTML(turn, tail && j >= list.length));
@@ -799,12 +799,17 @@ function boxState(id, defOpen) {
   if (!boxSeen.has(id)) { boxSeen.add(id); if (defOpen) boxOpen.add(id); }
   return boxOpen.has(id) ? ' open' : '';
 }
-/* Bản 232: PHẦN SUY LUẬN của mô hình — khối thu gọn "Suy luận" trước câu trả lời/công cụ (mặc định đóng; đang về thì dòng tiêu đề hiện đoạn cuối). */
-function reasoningHTML(text, id, live) {
+/* Bản 232: PHẦN SUY LUẬN của mô hình — một dòng trong nhóm công cụ của lượt đó ("💭 Đã suy luận · 8 giây"), giống dòng công cụ.
+   Đang suy luận: vòng quay + 2 dòng cuối (bắt đầu từ đầu câu). Chạm để mở toàn bộ phần suy luận. */
+function rzTail(t) {
+  const s = t.slice(-260), k = s.search(/(?:[.!?…:]\s+|\n)\S/);
+  return (k >= 0 && k < 200 ? s.slice(k).replace(/^[.!?…:\s]+/, '') : s.replace(/^\S*\s/, '')).replace(/\s+/g, ' ').trim();
+}
+function reasoningHTML(text, id, live, ms) {
   const t = String(text || '').trim(); if (!t) return '';
-  const tail = t.replace(/\s+/g, ' ').slice(-90);
-  const isOpen = boxState(id, false);
-  return `<details class="rz${live ? ' live' : ''}"${isOpen}><summary data-box="${esc(id)}"><span class="rz-ic">💭</span><b>Suy luận</b>${live ? '<span class="rz-dot"></span>' : ''}${!isOpen ? `<span class="rz-tail" data-noi18n>${esc(tail)}</span>` : ''}</summary>${isOpen ? `<div class="rz-t" data-noi18n>${esc(t)}</div>` : ''}</details>`;
+  const isOpen = open.has(id);
+  const dur = !live && ms > 0 ? `<small class="rz-d">${esc(fmtDur(ms))}</small>` : '';
+  return `<div class="tr rzr${isOpen ? ' open' : ''}${live ? ' live' : ''}" data-tid="${esc(id)}"><button class="trh"><span class="ti">💭</span><span class="tl"><b>${live ? 'Đang suy luận…' : 'Đã suy luận'}</b>${dur}</span><span class="ts">${live ? '<div class="spin"></div>' : ''}</span>${IC.chev}</button>${live && !isOpen ? `<div class="rz-live" data-noi18n>${esc(rzTail(t))}</div>` : ''}<div class="trb">${isOpen ? `<div class="rz-t" data-noi18n>${esc(t)}</div>` : ''}</div></div>`;
 }
 function turnHTML(items, isLast, live) {
   const r = R(); let html = '', group = [], lastFail = null;
@@ -812,7 +817,11 @@ function turnHTML(items, isLast, live) {
   for (const it of items) {
     const b = it.b || it, mi = it.mi;   // it: {b,mi} (từ lịch sử) hoặc block thô (lượt đang chạy)
     const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
-    if (b.type === 'reasoning' && b.text) { flushG(); html += reasoningHTML(b.text, live ? 'rz:live' : 'rz:' + (mi != null ? mi : 'x'), live); }
+    if (b.type === 'reasoning' && b.text) {   // nằm trong nhóm công cụ của lượt, như một dòng công cụ
+      if (settings.showReasoning === false) continue;
+      const k = items.indexOf(it), still = live && !items.slice(k + 1).some(x => { const y = x.b || x; return (y.type === 'text' && y.text) || y.type === 'tool_use'; }) && !b.t1;
+      group.push(reasoningHTML(b.text, live ? 'rz:live' : 'rz:' + (mi != null ? mi : 'x'), still, b.ms || (b.t0 && b.t1 ? b.t1 - b.t0 : 0))); lastFail = null;
+    }
     else if (b.type === 'text' && b.text) { flushG(); html += `<div class="a"${miA}>${md(b.text)}</div>`; }
     else if (b.type === 'tool_use') {
       const st = { running: r && r.toolsRunning.has(b.id), waiting: r && r.approval && r.approval.id === b.id, partial: live };
@@ -2666,6 +2675,8 @@ function renderSettings() {
     <div class="row" id="s-overlay"><div class="rl">Cửa sổ nổi khi điều khiển máy<small>Khi Octopus mở/điều khiển app khác, tự hiện cửa sổ nổi: tiến trình + nút Mở/Dừng + vài tin nhắn mới. Kéo 🐙 để di chuyển, chạm 🐙 để thu nhỏ dần (đầy đủ → chỉ nút → chỉ tiến trình), kéo ⤢ để đổi cỡ (số tin hiện theo kích thước)</small></div><span class="rst" id="s-overlay-st"></span></div>
     <div class="row"><div class="rl">Luôn hiện bong bóng nổi<small>Giữ bong bóng Octopus trên màn hình kể cả khi KHÔNG chạy phiên (lúc bạn thoát ra ngoài). Chạm nút Mở trên bong bóng để quay lại app chat/chọn phiên. Khi chụp màn hình, bong bóng tự ẩn để không dính vào ảnh.</small></div><div class="sw ${settings.bubbleAlways ? 'on' : ''}" id="s-bubble"></div></div>
     <div class="row"><div class="rl">Chế độ giọng nói<small>Nói xong tự gửi, đọc to câu trả lời</small></div><div class="sw ${settings.voice ? 'on' : ''}" id="s-voice"></div></div>
+    <div class="row"><div class="rl">Hiện phần suy luận<small>Mô hình có gửi phần suy nghĩ thì hiện dòng “Đã suy luận” trong câu trả lời, chạm để xem. Phần này không gửi lại cho mô hình</small></div><div class="sw ${settings.showReasoning !== false ? 'on' : ''}" id="s-showrz"></div></div>
+    <div class="row sub" id="row-gemrz" style="${settings.showReasoning !== false ? '' : 'display:none'}"><div class="rl">Xin Gemini gửi phần suy nghĩ<small>Gemini mặc định không gửi phần suy nghĩ. Bật thì app xin gửi kèm; máy chủ không nhận thì app tự bỏ yêu cầu này</small></div><div class="sw ${settings.geminiThoughts !== false ? 'on' : ''}" id="s-gemrz"></div></div>
   </div>
 
   <div class="sec" id="sec-tools">Công cụ tự tạo</div>
@@ -2974,6 +2985,8 @@ function renderSettings() {
     setTimeout(renderSettings, r.ok ? 1500 : 4000);
   };
   if ($('#rt-revoke')) $('#rt-revoke').onclick = () => { Host.call('rootRevoke'); toast('Đã thu hồi quyền root trong Octopus'); renderSettings(); };
+  if ($('#s-showrz')) $('#s-showrz').onclick = e => { const on = e.currentTarget.classList.toggle('on'); settings.showReasoning = on; saveSettings(); $('#row-gemrz').style.display = on ? '' : 'none'; };
+  if ($('#s-gemrz')) $('#s-gemrz').onclick = e => { settings.geminiThoughts = e.currentTarget.classList.toggle('on'); saveSettings(); };
   $('#s-voice').onclick = e => { e.currentTarget.classList.toggle('on'); settings.voice = e.currentTarget.classList.contains('on'); saveSettings(); };
   $$('#s-theme button').forEach(b => b.onclick = () => { settings.theme = b.dataset.v; saveSettings(); applyTheme(); renderSettings(); });
   { const sl = $('#s-lang'); if (sl) sl.onchange = () => { settings.uiLang = sl.value || 'auto'; saveSettings(); try { if (window.I18N) I18N.apply(settings.uiLang); } catch (e) {} renderSettings(); toast('Đã đổi ngôn ngữ giao diện'); }; }

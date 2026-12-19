@@ -1012,5 +1012,11 @@
 "Đã khôi phục {} đoạn chat — đang mở lại app…",
 "Lỗi sao lưu: {}",
 "Lỗi khôi phục: {}",
-"Dùng API số 1 tới khi nó lỗi, rồi dùng tiếp API kế theo thứ tự. Hết danh sách mới quay lại API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn."
+"Dùng API số 1 tới khi nó lỗi, rồi dùng tiếp API kế theo thứ tự. Hết danh sách mới quay lại API số 1. API lỗi được thử lại 1 lần: lỗi tạm (quá tải, giới hạn theo phút) thì tạm nghỉ rồi tự bật lại; hết hạn mức ngày, sai key hay sai model thì tắt hẳn.",
+"Đang suy luận…",
+"Đã suy luận",
+"Hiện phần suy luận",
+"Mô hình có gửi phần suy nghĩ thì hiện dòng “Đã suy luận” trong câu trả lời, chạm để xem. Phần này không gửi lại cho mô hình",
+"Xin Gemini gửi phần suy nghĩ",
+"Gemini mặc định không gửi phần suy nghĩ. Bật thì app xin gửi kèm; máy chủ không nhận thì app tự bỏ yêu cầu này"
 ]

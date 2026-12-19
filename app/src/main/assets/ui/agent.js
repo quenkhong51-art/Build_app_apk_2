@@ -88,7 +88,7 @@ function subCompact(sv) {
     .filter(b => (b.type === 'text' && b.text) || b.type === 'tool_use')
     .map(b => b.type === 'text' ? { type: 'text', text: clip(b.text, 4000) } : { type: 'tool_use', id: b.id, name: b.name, input: Object.fromEntries(Object.entries(b.input || {}).map(([k, v]) => [k, cl(v, 1500)])) }) }))
     .filter(m => m.content.length);
-  (sub.messages || []).filter(m => m.role === 'assistant').slice(-80).forEach((m, k, arr) => { if (m.reasoning && msgs[msgs.length - arr.length + k]) msgs[msgs.length - arr.length + k].reasoning = clip(String(m.reasoning), 8000); });
+  (sub.messages || []).filter(m => m.role === 'assistant').slice(-80).forEach((m, k, arr) => { if (m.reasoning && msgs[msgs.length - arr.length + k]) Object.assign(msgs[msgs.length - arr.length + k], { reasoning: clip(String(m.reasoning), 8000), reasoningMs: m.reasoningMs || 0 }); });
   const views = {};
   for (const [k, v] of Object.entries(sub.views || {})) {
     if (!v) continue;
@@ -1926,7 +1926,7 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
         case 'content_block_start': {
           const cb = e.content_block || {};
           blocks[e.index] = cb.type === 'tool_use' ? { type: 'tool_use', id: cb.id, name: cb.name, input: {}, _json: '' }
-            : cb.type === 'text' ? { type: 'text', text: cb.text || '' } : cb.type === 'thinking' ? { type: 'reasoning', text: cb.thinking || '', _skip: true } : { type: cb.type, _skip: true };
+            : cb.type === 'text' ? { type: 'text', text: cb.text || '' } : cb.type === 'thinking' ? { type: 'reasoning', text: cb.thinking || '', _skip: true, t0: Date.now(), t1: 0 } : { type: cb.type, _skip: true };
           break;
         }
         case 'content_block_delta': {
@@ -1939,6 +1939,7 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
         case 'content_block_stop': {
           const b = blocks[e.index];
           if (b && b.type === 'tool_use') { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch (x) { b.input = { _raw: b._json }; } delete b._json; }
+          if (b && b.type === 'reasoning') b.t1 = Date.now();
           break;
         }
         case 'message_delta': stop = (e.delta && e.delta.stop_reason) || stop; Object.assign(usage, e.usage || {}); break;
@@ -1957,8 +1958,8 @@ async function streamAnthropic(cfg, system, messages, tools, onUpdate, ctl) {
   if (res.status !== 200) throw apiError(res.status, res.text);
   if (apiErr) throw apiError({ overloaded_error: 529, rate_limit_error: 429, api_error: 500 }[apiErr.type] || 400, JSON.stringify({ error: apiErr }));
   for (const b of blocks) if (b && b.type === 'tool_use' && b._json !== undefined) { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch (x) { b.input = {}; } delete b._json; }
-  const reasoning = blocks.filter(b => b && b.type === 'reasoning' && b.text).map(b => b.text).join('\n\n');
-  return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text) && (b.type !== 'tool_use' || String(b.name || '').trim())), stop, usage, reasoning };
+  const rzb = blocks.filter(b => b && b.type === 'reasoning' && b.text), reasoning = rzb.map(b => b.text).join('\n\n'), reasoningMs = rzb.reduce((n, b) => n + ((b.t1 || Date.now()) - b.t0), 0);
+  return { blocks: blocks.filter(b => b && !b._skip && (b.type !== 'text' || b.text) && (b.type !== 'tool_use' || String(b.name || '').trim())), stop, usage, reasoning, reasoningMs };
 }
 
 // Đếm "độ dài" nội dung để ước lượng token — bản 232: ẢNH KHÔNG TÍNH (0) theo yêu cầu, không đếm base64 → tránh nén oan / báo tụt ngữ cảnh oan
@@ -2046,7 +2047,7 @@ function toOpenAI(system, messages, stripImages, opts) {
 /* Tham số TUỲ CHỌN: vài máy chủ "OpenAI-compatible" (vd Gemini generativelanguage.googleapis.com/v1beta/openai)
    trả 400 "Unknown name \"frequency_penalty\"". Gemini: không gửi phạt lặp. Máy chủ khác: gặp 400 nêu đúng tên
    một tham số tuỳ chọn → bỏ tham số đó, thử lại, NHỚ theo base URL (các lần sau không gửi nữa) và ghi vào trang Kiểm tra. */
-const OPTIONAL_PARAMS = ['frequency_penalty', 'presence_penalty', 'logit_bias', 'seed', 'top_k', 'top_p', 'min_p', 'repetition_penalty', 'parallel_tool_calls', 'stream_options', 'max_tokens'];
+const OPTIONAL_PARAMS = ['extra_body', 'frequency_penalty', 'presence_penalty', 'logit_bias', 'seed', 'top_k', 'top_p', 'min_p', 'repetition_penalty', 'parallel_tool_calls', 'stream_options', 'max_tokens'];
 const OAI_DELTA_KEYS = new Set(['role', 'content', 'tool_calls', 'reasoning', 'reasoning_content', 'reasoning_details', 'refusal', 'function_call', 'audio', 'annotations']);
 const paramDrops = {};                 // base URL → Set tên tham số đã bỏ
 const API_HOOK = { onDrop: null };     // app.js gắn hàm ghi sự kiện
@@ -2054,6 +2055,7 @@ function noPenalty(cfg) { return cfg.provider === 'gemini' || /generativelanguag
 function unknownParam(status, raw) {
   if (status !== 400 && status !== 422) return '';
   const s = String(raw || '');
+  if (/include_thoughts|thinking_config|thinking[ _]?budget|extra_body|thinking is not (?:supported|enabled)/i.test(s)) return 'extra_body';   // Gemini không nhận yêu cầu gửi suy nghĩ → bỏ
   const pats = [/Unknown name \\*"([A-Za-z_]+)\\*"/i, /Unrecognized request arguments? supplied:?\s*([A-Za-z_]+)/i,
     /unknown (?:field|parameter|argument)s?:?\s*[`'"\\]*([A-Za-z_]+)/i, /[`'"]([A-Za-z_]+)[`'"]\s*(?:is not supported|is not allowed|is not permitted|not supported)/i,
     /\b([a-z_]+) is not supported/i, /Extra inputs are not permitted[\s\S]{0,200}?[`'"]([A-Za-z_]+)[`'"]/i, /property [`'"]?([A-Za-z_]+)[`'"]? is unsupported/i];
@@ -2080,13 +2082,16 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
   // max_tokens (chặn sinh vô hạn) + phạt lặp lại để model nhỏ đỡ kẹt lặp (trừ Gemini: không nhận)
   const body = { model: cfg.model, max_tokens: cfg.maxTokens, messages: toOpenAI(system, messages, cfg.stripImages, { base: cfg.base || '', gemini: noPenalty(cfg) }), stream: true };
   if (!noPenalty(cfg)) { body.frequency_penalty = 0.3; body.presence_penalty = 0.3; }
+  else if ((SETTINGS || {}).geminiThoughts !== false && (SETTINGS || {}).showReasoning !== false) body.extra_body = { google: { thinking_config: { include_thoughts: true } } };   // Gemini: xin gửi kèm phần suy nghĩ (trả về trong thẻ <thought>)
   if (omit) for (const f of omit) delete body[f];
   if (tools.length) body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: toolDesc(t), parameters: t.input_schema } }));
   const headers = { 'content-type': 'application/json' };
   if (cfg.key) headers.authorization = 'Bearer ' + cfg.key;
   if (cfg.provider === 'openrouter') { headers['HTTP-Referer'] = 'https://github.com/thanhminh97'; headers['X-Title'] = 'Octopus'; }
-  const text = { type: 'text', text: '' }; const calls = []; let stop = null, usage = {}, apiErr = null, p, reasoning = '';
-  const view = () => (reasoning ? [{ type: 'reasoning', text: reasoning }] : []).concat([text, ...calls].filter(b => b && (b.type !== 'text' || b.text)));   // khối 'reasoning' CHỈ để hiện khi đang về, không gửi lại cho model
+  const text = { type: 'text', text: '' }; const calls = []; let stop = null, usage = {}, apiErr = null, p, reasoning = '', raw = '', tagThink = '', rzT0 = 0, rzT1 = 0;
+  const rzAll = () => reasoning + (tagThink ? (reasoning ? '\n\n' : '') + tagThink : '');
+  const rzMark = () => { if (rzT0 && !rzT1) rzT1 = Date.now(); };   // câu trả lời/công cụ bắt đầu về → hết thời gian suy luận
+  const view = () => (rzAll() ? [{ type: 'reasoning', text: rzAll(), t0: rzT0, t1: rzT1 }] : []).concat([text, ...calls].filter(b => b && (b.type !== 'text' || b.text)));   // khối 'reasoning' CHỈ để hiện khi đang về, không gửi lại cho model
   const finalCalls = () => { const out = []; for (const c of calls) { if (!c) continue; if (c._json !== undefined) { try { c.input = c._json ? JSON.parse(c._json) : {}; } catch (x) { c.input = { _raw: c._json }; } delete c._json; } c.name = String(c.name || '').trim(); if (c.name) out.push(c); } return out; };   // bỏ lệnh gọi công cụ TÊN RỖNG (gây lỗi HTTP 400 khi gửi lại)
   const guard = idleGuard(() => { try { p && p.cancel(); } catch (e) {} }, cfg);
   const loop = loopGuard(() => { try { p && p.cancel(); } catch (e) {} });
@@ -2098,12 +2103,20 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
     if (e.usage) usage = e.usage;
     const ch = (e.choices || [])[0]; if (!ch) return;
     const d = ch.delta || ch.message || {};
-    if (typeof d.content === 'string') { text.text += d.content; loop.check(text.text); }
+    if (typeof d.content === 'string' && d.content) {
+      raw += d.content;
+      if (/<thought>/i.test(raw)) {   // Gemini gửi suy nghĩ trong thẻ <thought>…</thought> ở đầu nội dung → tách ra phần suy luận
+        const th = []; const ans = raw.replace(/<thought>([\s\S]*?)(?:<\/thought>|$)/gi, (m, x) => { th.push(x); return ''; });
+        tagThink = th.join('\n').trim().slice(0, REASON_MAX); if (tagThink && !rzT0) rzT0 = Date.now();
+        text.text = ans.replace(/^\s+/, ''); if (text.text) rzMark();
+      } else { text.text = raw; rzMark(); }
+      loop.check(text.text);
+    }
     for (const k in d) if (!OAI_DELTA_KEYS.has(k) && d[k] != null) { text.extra = mergeExtra(text.extra, { [k]: d[k] }); text.extraFrom = cfg.base || ''; }   // trường lạ ở tin trả lời (vd extra_content) → giữ
-    { const rz = typeof d.reasoning === 'string' ? d.reasoning : typeof d.reasoning_content === 'string' ? d.reasoning_content : ''; if (rz && reasoning.length < REASON_MAX) reasoning += rz; }   // phần SUY LUẬN (OpenRouter/DeepSeek…) — trước đây bỏ qua
+    { const rz = typeof d.reasoning === 'string' ? d.reasoning : typeof d.reasoning_content === 'string' ? d.reasoning_content : ''; if (rz && reasoning.length < REASON_MAX) { reasoning += rz; if (!rzT0) rzT0 = Date.now(); } }   // phần SUY LUẬN (OpenRouter/DeepSeek…) — trước đây bỏ qua
     (d.tool_calls || []).forEach((tc, k) => {
       const idx = tc.index == null ? k : tc.index;
-      const c = calls[idx] || (calls[idx] = { type: 'tool_use', id: tc.id || `call_${Date.now()}_${idx}`, name: '', input: {}, _json: '' });
+      const c = calls[idx] || (calls[idx] = { type: 'tool_use', id: tc.id || `call_${Date.now()}_${idx}`, name: '', input: {}, _json: '' }); rzMark();
       if (tc.id) c.id = tc.id;
       if (tc.function) { if (tc.function.name) c.name += tc.function.name; if (tc.function.arguments) c._json += tc.function.arguments; }
       // giữ NGUYÊN mọi trường lạ (Gemini: extra_content.google.thought_signature) để gửi trả lại đúng như nhận
@@ -2125,7 +2138,7 @@ async function streamOpenAIOnce(cfg, system, messages, tools, onUpdate, ctl, omi
   const good = finalCalls();
   // một số model bọc phân tích trong <think>...</think>: bỏ THẺ nhưng GIỮ nội dung để hiện cùng câu trả lời/lệnh
   if (/<\/?think>/i.test(text.text)) text.text = text.text.replace(/<\/?think>/gi, '').replace(/^\s+/, '');
-  return { blocks: [text, ...good].filter(b => b.type !== 'text' || b.text), stop, usage, reasoning };
+  return { blocks: [text, ...good].filter(b => b.type !== 'text' || b.text), stop, usage, reasoning: rzAll(), reasoningMs: rzT0 ? (rzT1 || Date.now()) - rzT0 : 0 };
 }
 
 /* ───────────── ngữ cảnh ───────────── */
@@ -3441,7 +3454,7 @@ ${prevSummary ? `\n=== PREVIOUS SUMMARY ===\n${prevSummary}\n` : ''}\n=== CONVER
       const amVerifying = this.verifying; this.verifying = false;
       // lượt tự-kiểm-tra mà model xác nhận đã xong (không gọi công cụ) → ẩn tin này để đoạn chat gọn như cũ
       const hideMsg = amVerifying && !calls.length;
-      chat.messages.push({ role: 'assistant', content: blocks, model: (res && res.model) || cfg.model, ts: Date.now(), ...(hideMsg ? { hidden: true } : {}), ...(res && res.reasoning ? { reasoning: clip(String(res.reasoning), REASON_MAX) } : {}) });
+      chat.messages.push({ role: 'assistant', content: blocks, model: (res && res.model) || cfg.model, ts: Date.now(), ...(hideMsg ? { hidden: true } : {}), ...(res && res.reasoning ? { reasoning: clip(String(res.reasoning), REASON_MAX), reasoningMs: +res.reasoningMs || 0 } : {}) });
       chat.usage = chat.usage || {}; for (const [k, v] of Object.entries(res.usage || {})) if (typeof v === 'number') chat.usage[k] = (chat.usage[k] || 0) + v;
       this.h.onChange();
       if (!calls.length) {
