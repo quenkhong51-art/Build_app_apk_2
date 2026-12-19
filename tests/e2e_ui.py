@@ -2839,33 +2839,36 @@ with sync_playwright() as p:
       c.messages.push({ role: 'user', content: [{ type: 'text', text: 'cảm ơn' }] });
       c.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'Không có gì.' }] });
       saveChat(c); chat = c; render(); await sleep(100);
-      const rows = document.querySelectorAll('#thread .rzl');
-      out.count = rows.length; out.closed = rows[0] && !rows[0].classList.contains('open'); out.noBody = rows[0] && !rows[0].querySelector('.rz-body') && !rows[0].querySelector('.rz-live');
-      out.inGroup = !!(rows[0] && rows[0].closest('.tg'));
-      out.order = rows[0] && rows[0].nextElementSibling ? rows[0].nextElementSibling.textContent.trim() : '';
-      out.head = rows[0] ? rows[0].querySelector('.rzl-h').textContent.replace(/\s+/g, ' ').trim() : '';
-      rows[0].querySelector('.rzl-h').click(); await sleep(100);
-      const t = document.querySelector('#thread .rzl .rz-c'); out.full = t ? t.textContent.length : 0; out.end = t ? t.textContent.endsWith('KẾT LUẬN-CUỐI') : false;
-      // một lượt có nhiều đoạn suy luận quanh lệnh → MỘT dòng ở đầu lượt, đoạn quá ngắn bỏ qua
+      const sn = document.querySelectorAll('#thread .rzs');
+      out.count = sn.length; out.closed = sn[0] && !sn[0].classList.contains('open') && !!sn[0].querySelector('.rzs-t') && !sn[0].querySelector('.rzs-full');
+      out.inAns = !!(sn[0] && sn[0].closest('.rza')); out.order = sn[0] && sn[0].closest('.rza').nextElementSibling ? sn[0].closest('.rza').nextElementSibling.textContent.trim() : '';
+      out.oneLine = sn[0] ? sn[0].getBoundingClientRect().height < 30 : false;
+      out.noSecs = !/giây/.test(document.getElementById('thread').textContent);
+      sn[0].click(); await sleep(100);
+      const t = document.querySelector('#thread .rzs .rzs-full'); out.full = t ? t.textContent.length : 0; out.end = t ? t.textContent.endsWith('KẾT LUẬN-CUỐI') : false;
+      // nhiều đoạn suy luận quanh lệnh → mỗi đoạn gắn vào đúng bước nó dẫn tới; đoạn ngắn vẫn giữ
       const c3 = newChat(); c3.title = 'RZ nhiều đoạn';
       c3.messages.push({ role: 'user', content: [{ type: 'text', text: 'thời tiết' }] });
       c3.messages.push({ role: 'assistant', reasoning: 'Cần tìm dự báo thời tiết Hà Nội hôm nay trước, rồi mở trang chi tiết.', reasoningMs: 4000, content: [{ type: 'tool_use', id: 'rzm1', name: 'web_search', input: { query: 'thời tiết' } }] });
       c3.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'rzm1', content: 'ok' }] });
       c3.messages.push({ role: 'assistant', reasoning: 'ok', reasoningMs: 300, content: [{ type: 'tool_use', id: 'rzm2', name: 'web_search', input: { query: 'thời tiết 2' } }] });
       c3.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'rzm2', content: 'ok' }] });
+      c3.messages.push({ role: 'assistant', reasoning: '   ', content: [{ type: 'tool_use', id: 'rzm3', name: 'web_search', input: { query: 'thời tiết 3' } }] });
+      c3.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'rzm3', content: 'ok' }] });
       c3.messages.push({ role: 'assistant', reasoning: 'Đã có đủ số liệu, giờ tóm tắt lại cho người dùng thật ngắn gọn.', reasoningMs: 3000, content: [{ type: 'text', text: 'Trời mát.' }] });
-      c3.views = { rzm1: { isError: false, text: 'ok' }, rzm2: { isError: false, text: 'ok' } };
-      chat = c3; render(); await sleep(50);
-      const m3 = document.querySelectorAll('#thread .rzl');
-      out.multi = [m3.length, m3[0] ? m3[0].querySelector('.rzl-h').textContent.replace(/\s+/g, ' ').trim() : '', document.querySelectorAll('#thread .tg .rzl').length, m3[0] && m3[0].nextElementSibling ? m3[0].nextElementSibling.className : ''];
-      open.delete('rz:1'); render(); await sleep(30); document.querySelector('#thread .rzl .rzl-h').click(); await sleep(50);
-      out.chunks = document.querySelectorAll('#thread .rzl .rz-c').length;
+      c3.views = { rzm1: { isError: false, text: 'ok' }, rzm2: { isError: false, text: 'ok' }, rzm3: { isError: false, text: 'ok' } };
+      open.delete('rz:1'); chat = c3; render(); await sleep(50);
+      const rows = [...document.querySelectorAll('#thread .trw')];
+      out.multi = [document.querySelectorAll('#thread .rzs').length, rows.map(w => w.querySelector('.rzs') ? w.querySelector('.rzs').textContent.trim() : '').map(x => x.slice(0, 12)), !!document.querySelector('#thread .rza .rzs'), document.querySelectorAll('#thread .rzl, #thread .rz-sec').length];
+      out.firstAbove = rows[0] ? (rows[0].firstElementChild && rows[0].firstElementChild.classList.contains('rzs')) : false;
+      document.querySelectorAll('#thread .rzs')[1].click(); await sleep(50);
+      out.inlineOpen = [document.querySelectorAll('#thread .rzs.open').length, document.querySelector('#thread .rzs.open .rzs-full') ? document.querySelector('#thread .rzs.open .rzs-full').textContent : ''];
       chat = c; render(); await sleep(50);
       const wire = JSON.stringify(toOpenAI('S', c.messages, false, {}));
       out.notSent = !wire.includes('Bước 1: đọc đề') && wire.includes('Bằng 4.');
       const l1 = turnHTML([{ type: 'reasoning', text: 'Mình cần tìm tin. Trước hết, xem nguồn chính thống rồi so sánh', t0: Date.now() - 3000 }], false, true);
       const l2 = turnHTML([{ type: 'reasoning', text: 'Mình đã nghĩ xong phần này rồi, giờ trả lời thôi.', t0: Date.now() - 5000, t1: Date.now() - 1000 }, { type: 'text', text: 'Trả lời' }], false, true);
-      out.live = [/Đang suy luận/.test(l1), /class="rz-live"[^>]*>Trước hết, xem nguồn/.test(l1), !/rzl/.test(l2)];
+      out.live = [/rzg/.test(l1) && /rz-dot/.test(l1), /Trước hết, xem nguồn/.test(l1), !/rzg/.test(l2) && !/rz-dot/.test(l2) && /class="rza"/.test(l2)];
       // luồng OpenAI (OpenRouter/DeepSeek): gom reasoning_content và reasoning
       const oH = Host.stream, ups = []; let bodies = [], mode = 'oai';
       Host.stream = (m, u, h, body, onData) => { bodies.push(JSON.parse(body));
@@ -2898,12 +2901,15 @@ with sync_playwright() as p:
       document.getElementById('s-showrz').click(); await sleep(50);
       out.swOff = [settings.showReasoning === false, true];
       closeAll(); chat = c; render(); await sleep(50);
-      out.hidden = document.querySelectorAll('#thread .rzl').length;
+      out.hidden = document.querySelectorAll('#thread .rzs').length;
       settings.showReasoning = keepS.a !== false; saveSettings();
       // nút mức suy luận trong khung nhắn tin: chọn mức, nhớ theo phiên, phiên mới dùng mức gần nhất
       const keepLv = settings.reasoningLevel; settings.reasoningLevel = 'auto';
       chat = c; render(); await sleep(50);
-      const btn = document.getElementById('btn-rz'); out.chip0 = btn ? btn.textContent.trim() : null;
+      const btn = document.getElementById('btn-rz'); out.chip0 = btn ? [btn.className, !!btn.querySelector('svg path[d^="M3.5"]'), btn.querySelectorAll('.rzbars i').length] : null;
+      c.reasoning = 'off'; rzChipSync(); out.chipOff = [btn.classList.contains('off'), !!btn.querySelector('svg path[d^="M3.5"]'), btn.textContent.trim()];
+      c.reasoning = 'medium'; rzChipSync(); out.chipMid = [btn.classList.contains('on'), btn.querySelectorAll('.rzbars i.on').length, btn.querySelector('svg').getAttribute('fill'), getComputedStyle(btn).color !== getComputedStyle(document.getElementById('btn-model')).color];
+      c.reasoning = 'auto'; rzChipSync();
       btn.click(); await sleep(250);
       out.menu = [...document.querySelectorAll('#sheet .opt b')].map(x => x.textContent);
       document.querySelector('#sheet [data-s="rz:high"]').click(); await sleep(100);
@@ -2918,33 +2924,37 @@ with sync_playwright() as p:
       settings.reasoningLevel = keepLv || 'auto'; saveSettings();
       deleteChats([c.id]);
       return out; })()""")
-    check(rz["count"] == 1 and rz["closed"] and rz["noBody"] and not rz["inGroup"] and rz["order"] == "Bằng 4." and "Đã suy luận" in rz["head"] and "8 giây" in rz["head"], f"một dòng gọn 'Đã suy luận · 8 giây' ở đầu lượt, thu gọn, không có đoạn chữ cắt dở: {rz}")
-    check(rz["multi"][0] == 1 and "7 giây" in rz["multi"][1] and rz["multi"][2] == 0 and rz["multi"][3] == "tg" and rz["chunks"] == 2, f"nhiều đoạn suy luận trong một lượt gộp thành MỘT dòng ở đầu lượt (không chen giữa các lệnh), đoạn quá ngắn bỏ qua: {rz['multi']} {rz['chunks']}")
+    check(rz["count"] == 1 and rz["closed"] and rz["inAns"] and rz["order"] == "Bằng 4." and rz["oneLine"] and rz["noSecs"], f"suy luận là một dòng nhỏ 💭 gắn ngay trên câu trả lời, gọn một dòng, không có dòng 'N giây': {rz}")
+    check(rz["multi"][0] == 3 and rz["multi"][1][0].startswith("💭Cần tìm") and rz["multi"][1][1] == "💭ok" and rz["multi"][1][2] == "" and rz["multi"][2] and rz["multi"][3] == 0 and rz["firstAbove"], f"mỗi đoạn suy luận đi theo đúng bước nó dẫn tới (trên dòng lệnh / câu trả lời), đoạn ngắn vẫn giữ, đoạn rỗng bỏ: {rz['multi']} {rz['firstAbove']}")
+    check(rz["inlineOpen"] == [1, "ok"], f"chạm vào dòng suy luận thì mở ngay tại chỗ: {rz['inlineOpen']}")
     check(rz["full"] > 20000 and rz["end"], f"chạm mở ra thấy đủ phần suy luận: {rz['full']}")
     check(rz["notSent"], "phần suy luận không bị gửi lại cho model")
-    check(rz["live"] == [True, True, True], f"đang suy luận: dòng 'Đang suy luận…' + 2 dòng cuối bắt đầu từ đầu câu; nghĩ xong thì gộp vào dòng của lượt: {rz['live']}")
+    check(rz["live"] == [True, True, True], f"đang suy luận: chỉ một dòng nhỏ của bước hiện tại cập nhật; nghĩ xong thì gắn vào câu trả lời: {rz['live']}")
     check(rz.get("stream") == ["Nghĩ A. Nghĩ B.", "text", True, True], f"OpenRouter/DeepSeek: gom reasoning_content và reasoning, hiện trực tiếp: {rz.get('stream')} {rz.get('err')}")
     check(rz.get("gem") == ['{"google":{"thinking_config":{"include_thoughts":true}}}', "Gemini nghĩ tiếp.", "Trả lời Gemini"], f"Gemini: mặc định xin gửi suy nghĩ, tách phần <thought> ra khỏi câu trả lời: {rz.get('gem')}")
     check(rz.get("gemLv") == ['{"google":{"thinking_config":{"thinking_budget":0}}}', '{"google":{"thinking_config":{"include_thoughts":true,"thinking_budget":24576}}}', False], f"Gemini: mức Tắt → không suy nghĩ; Cao → ngân sách lớn; lời gọi phụ (không phải lượt agent) không xin: {rz.get('gemLv')}")
     check(rz.get("orLv") == ['{"effort":"medium"}', '{"enabled":false}', False] and rz.get("oaLv") == ["low", False], f"OpenRouter: reasoning.effort / tắt; máy chủ kiểu OpenAI: reasoning_effort; Tự động thì không gửi gì: {rz.get('orLv')} {rz.get('oaLv')}")
     check(rz.get("reject") == [2, True, False, "Trả lời Gemini"], f"máy chủ không nhận yêu cầu gửi suy nghĩ → tự bỏ và gửi lại: {rz.get('reject')}")
     check(rz["sw"] == [True, True] and rz["swOff"] == [True, True] and rz["hidden"] == 0, f"Cài đặt chỉ có công tắc hiện/ẩn suy luận (không còn công tắc riêng cho Gemini); tắt thì không hiện: {rz}")
-    check(rz.get("chip0") == "💭" and rz.get("menu") == ["Tự động", "Tắt", "Thấp", "Vừa", "Cao"] and rz.get("pick") == ["high", 3, True] and rz.get("oneLine") and rz.get("inherit") == "high" and rz.get("sent") == "high", f"nút 💭 trong khung nhắn tin: chọn mức suy luận, nhớ theo phiên, phiên mới dùng mức gần nhất, lượt agent gửi đúng mức: {rz}")
+    check(rz.get("chip0") == ["chip-btn rz-btn auto", False, 0] and rz.get("chipOff") == [True, True, "Tắt"] and rz.get("chipMid") == [True, 2, "currentColor", True] and rz.get("menu") == ["Tự động", "Tắt", "Thấp", "Vừa", "Cao"] and rz.get("pick") == ["high", 3, True] and rz.get("oneLine") and rz.get("inherit") == "high" and rz.get("sent") == "high", f"nút 💭 trong khung nhắn tin: chọn mức suy luận, nhớ theo phiên, phiên mới dùng mức gần nhất, lượt agent gửi đúng mức: {rz}")
 
-    # ảnh minh hoạ: dòng suy luận (một dòng đã mở, một dòng đang suy luận) + nút mức suy luận
+    # ảnh minh hoạ: suy luận đi theo từng bước + nút mức suy luận
     pg.evaluate(r"""(() => { closeAll(); const c = newChat(); c.title = 'Suy luận'; c.reasoning = 'high';
       c.messages.push({ role: 'user', content: [{ type: 'text', text: 'Tìm 5 tin công nghệ nổi bật hôm nay' }] });
-      c.messages.push({ role: 'assistant', reasoning: 'Người dùng muốn 5 tin công nghệ của hôm nay. Mình sẽ tìm bằng tiếng Việt trước, rồi tìm thêm bằng tiếng Anh để đủ nguồn. Sau đó chọn 5 tin nổi bật nhất và ghi nguồn cho từng tin.', reasoningMs: 6000, content: [{ type: 'tool_use', id: 'rzs1', name: 'web_search', input: { query: 'tin công nghệ nổi bật hôm nay' } }] });
-      c.views = { rzs1: { isError: false, text: 'ok' } };
+      c.messages.push({ role: 'assistant', reasoning: 'Người dùng muốn 5 tin công nghệ của hôm nay. Mình sẽ tìm bằng tiếng Việt trước.', reasoningMs: 6000, content: [{ type: 'tool_use', id: 'rzs1', name: 'web_search', input: { query: 'tin công nghệ nổi bật hôm nay' } }] });
       c.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'rzs1', content: 'ok' }] });
-      c.messages.push({ role: 'assistant', reasoning: 'Đã có đủ kết quả. Giờ sắp xếp theo mức độ quan trọng.', reasoningMs: 3000, content: [{ type: 'text', text: 'Đây là 5 tin công nghệ nổi bật hôm nay, kèm nguồn.' }] });
-      saveChat(c); chat = c; settings.reasoningLevel = 'high'; render();
-      const mi = c.messages.length - 1; open.add('rz:1'); render(); return true; })()""")
+      c.messages.push({ role: 'assistant', reasoning: 'Kết quả tiếng Việt còn ít, tìm thêm bằng tiếng Anh để đủ nguồn.', reasoningMs: 3000, content: [{ type: 'tool_use', id: 'rzs2', name: 'web_search', input: { query: 'top tech news today' } }] });
+      c.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'rzs2', content: 'ok' }] });
+      c.messages.push({ role: 'assistant', reasoning: 'Mở bài đầu tiên để đọc chi tiết.', reasoningMs: 1000, content: [{ type: 'tool_use', id: 'rzs3', name: 'web_fetch', input: { url: 'https://example.com/tin-1' } }] });
+      c.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'rzs3', content: 'ok' }] });
+      c.views = { rzs1: { isError: false, text: 'ok' }, rzs2: { isError: false, text: 'ok' }, rzs3: { isError: false, text: 'ok' } };
+      c.messages.push({ role: 'assistant', reasoning: 'Đã có đủ kết quả. Giờ sắp xếp theo mức độ quan trọng và ghi nguồn cho từng tin.', reasoningMs: 3000, content: [{ type: 'text', text: 'Đây là 5 tin công nghệ nổi bật hôm nay, kèm nguồn.' }] });
+      saveChat(c); chat = c; settings.reasoningLevel = 'high'; render(); return true; })()""")
     pg.wait_for_timeout(300)
     pg.screenshot(path=f"{SHOTS}/set_rz_1_chat.png")
     pg.evaluate("document.getElementById('btn-rz').click()"); pg.wait_for_timeout(400)
     pg.screenshot(path=f"{SHOTS}/set_rz_2_menu.png")
-    pg.evaluate("(() => { closeSheet(); open.delete('rz:1'); const c = chat; settings.reasoningLevel = 'auto'; deleteChats([c.id]); chat = null; render(); })()")
+    pg.evaluate("(() => { closeSheet(); const c = chat; settings.reasoningLevel = 'auto'; deleteChats([c.id]); chat = null; render(); })()")
 
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;

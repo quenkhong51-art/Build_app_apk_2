@@ -617,8 +617,13 @@ function subPanelHTML(id, logs) {
     if (src.plan && src.plan.steps && src.plan.steps.length) { const d = src.plan.steps.filter(x => x.done).length; parts.push(`<div class="sv-plan"><b>🗂 ${esc(src.plan.title || 'Kế hoạch')}</b> <span class="pc">${d}/${src.plan.steps.length}</span>${src.plan.steps.map(x => `<div class="pstep ${x.done ? 'done' : ''}"><span class="pb">${x.done ? '✓' : '○'}</span><span class="pt">${esc(x.text)}</span></div>`).join('')}</div>`); }
     let grp = [];
     const flush = () => { if (grp.length) { parts.push(`<div class="tg">${grp.join('')}</div>`); grp = []; } };
-    { const rz = blocks.map((b, k) => ({ b, k })).filter(x => x.b.type === 'reasoning' && x.b.text); if (rz.length) { const lb = rz[rz.length - 1].b, still = lb._k == null && src.live && !lb.t1 && !blocks.slice(rz[rz.length - 1].k + 1).some(y => (y.type === 'text' && y.text) || y.type === 'tool_use'); parts.push(rzLineHTML(rz.map(x => ({ text: x.b.text, ms: x.b.ms || (x.b.t0 && x.b.t1 ? x.b.t1 - x.b.t0 : 0) })), 'rz:sv:' + id, still)); } }
-    blocks.forEach((b, k) => { if (b.type === 'reasoning') {} else if (b.type === 'text' && b.text) { flush(); parts.push(`<div class="a sv-a">${md(b.text)}</div>`); } else if (b.type === 'tool_use') grp.push(subRowHTML(b, src)); });
+        let pend = null;
+    blocks.forEach((b, k) => {
+      if (b.type === 'reasoning') { if (!b.text) return; const still = b._k == null && src.live && !blocks.slice(k + 1).some(y => (y.type === 'text' && y.text) || y.type === 'tool_use'); const rid = 'rz:sv:' + id + ':' + (b._k != null ? b._k : 'live'); if (still) { flush(); parts.push(`<div class="tg rzg">${rzSnipHTML(b.text, rid, true)}</div>`); } else pend = { text: b.text, id: rid }; return; }
+      const rzh = pend ? rzSnipHTML(pend.text, pend.id, false) : ''; pend = null;
+      if (b.type === 'text' && b.text) { flush(); if (rzh) parts.push(`<div class="rza">${rzh}</div>`); parts.push(`<div class="a sv-a">${md(b.text)}</div>`); }
+      else if (b.type === 'tool_use') grp.push(rzh + subRowHTML(b, src));
+    });
     flush();
     if (src.err) parts.push(`<div class="sv-err">${esc(src.err)}</div>`);
     if (!blocks.length) parts.push(`<div class="sv-empty">${src.status === 'queued' ? 'Đang chờ tới lượt chạy' : 'Agent con đang suy nghĩ…'}</div>`);
@@ -626,7 +631,7 @@ function subPanelHTML(id, logs) {
   }
   return `<div class="tr sv-wrap${isOpen ? ' open' : ''}" data-tid="${esc(pid)}"><button class="trh"><span class="ti">${ic}</span><span class="tl"><b>Agent con</b> <small class="sv-st">${st}${tools.length ? ` · <span>${tools.length} công cụ</span>` : ''}</small></span>${IC.chev}</button><div class="trb">${inner}</div></div>`;
 }
-function toolRow(b, st, mi, rep) {
+function toolRow(b, st, mi, rep, rzh) {
   const h = toolHead(b.name, b.input), v = chat.views[b.id];
   const unk = !st.running && !st.partial && !st.waiting && (!v || v.isError) && !knownTool(b.name);   // model gọi tên công cụ không có (vd ghép nhầm "plan_stepbash") → hiện đỏ
   let status = '';
@@ -641,7 +646,7 @@ function toolRow(b, st, mi, rep) {
   const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
   const bgc = b.name === 'bg_run' && v && !v.isError ? bgChipHTML(bgJobOf(v.text)) : '';
   const svp = b.name === 'spawn_agent' ? subPanelHTML(b.id, chat.subLogs) : '';
-  return `<span class="trw"${miA}>${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason ? ' hasreason' : ''}${isOpen ? ' open' : ''}${unk ? ' tr-unk' : ''}${isErr ? ' tr-err' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${unk ? '<i class="tx-ic">!</i>' : h.icon}</span><span class="tl"><b>${unk ? 'Công cụ không có' : esc(h.verb)}</b> ${unk ? `<code>${esc(String(b.name || '').slice(0, 80))}</code>` : `<code>${esc(String(h.lab).slice(0, 120))}</code>`}</span>${rep > 1 ? `<span class="trep">×${rep}</span>` : ''}${bgc}<span class="ts">${unk ? '<span class="errc">!</span>' : status}</span>${IC.chev}</button>
+  return `<span class="trw"${miA}>${rzh || ''}${reason ? `<div class="treason">${esc(reason)}</div>` : ''}<div class="tr${reason || rzh ? ' hasreason' : ''}${isOpen ? ' open' : ''}${unk ? ' tr-unk' : ''}${isErr ? ' tr-err' : ''}" data-tid="${esc(b.id)}"><button class="trh"><span class="ti">${unk ? '<i class="tx-ic">!</i>' : h.icon}</span><span class="tl"><b>${unk ? 'Công cụ không có' : esc(h.verb)}</b> ${unk ? `<code>${esc(String(b.name || '').slice(0, 80))}</code>` : `<code>${esc(String(h.lab).slice(0, 120))}</code>`}</span>${rep > 1 ? `<span class="trep">×${rep}</span>` : ''}${bgc}<span class="ts">${unk ? '<span class="errc">!</span>' : status}</span>${IC.chev}</button>
     <div class="trb">${isOpen ? toolBody(b.name, b.input, v, b.id) : ''}</div></div>${svp ? `<div class="tg sv-box">${svp}</div>` : ''}${v && v.view && v.view.kind === 'chart' ? `<div class="chartbox">${renderChart(v.view)}<button class="ch-save" data-chsave title="Lưu ảnh">${MI_SAVE}<span>Lưu ảnh</span></button></div>` : ''}${v && !v.isError && v.view && v.view.kind === 'media' ? mediaHTML({ src: v.view.src, kind: v.view.media, caption: v.view.caption, save: v.view.src }) : ''}${v && !v.isError && b.name === 'view_image' && v.view && v.view.kind === 'image' && v.view.data ? mediaHTML({ src: (b.input || {}).path, data: 'data:image/jpeg;base64,' + v.view.data, kind: 'image', save: (b.input || {}).path }) : ''}</span>`;
 }
 
@@ -800,47 +805,45 @@ function boxState(id, defOpen) {
   if (!boxSeen.has(id)) { boxSeen.add(id); if (defOpen) boxOpen.add(id); }
   return boxOpen.has(id) ? ' open' : '';
 }
-/* Bản 232: PHẦN SUY LUẬN của mô hình — MỘT dòng gọn ở đầu mỗi lượt ("💭 Đã suy luận · 7 giây"), gộp mọi đoạn suy luận của lượt đó.
-   Bỏ qua đoạn quá ngắn (chưa thành câu). Đang suy luận: "Đang suy luận…" + 2 dòng cuối. Chạm để mở: các đoạn theo thứ tự. */
-const RZ_MIN = 40;
+/* Bản 232: PHẦN SUY LUẬN — đi theo TỪNG BƯỚC: một dòng nhỏ, mờ, nghiêng "💭 …" ngay trên lệnh (hoặc câu trả lời) mà nó dẫn tới.
+   Một dòng, cắt bằng "…", bắt đầu từ đầu câu; chạm để mở cả đoạn tại chỗ. Đoạn quá ngắn (chưa thành câu) không hiện.
+   Đang nghĩ: chỉ dòng của bước hiện tại, hiện đoạn cuối và chấm nhấp nháy. */
 function rzTail(t) {
   const s = t.slice(-260), k = s.search(/(?:[.!?…:]\s+|\n)\S/);
   return (k >= 0 && k < 200 ? s.slice(k).replace(/^[.!?…:\s]+/, '') : s.replace(/^\S*\s/, '')).replace(/\s+/g, ' ').trim();
 }
-function rzLineHTML(chunks, id, live) {
-  chunks = chunks.filter(c => String(c.text || '').trim().length >= RZ_MIN || (live && c === chunks[chunks.length - 1] && String(c.text || '').trim()));
-  if (!chunks.length || settings.showReasoning === false) return '';
-  const ms = chunks.reduce((n, c) => n + (c.ms || 0), 0), isOpen = open.has(id);
-  const head = live ? 'Đang suy luận…' : 'Đã suy luận';
-  const body = isOpen ? `<div class="rz-body" data-noi18n>${chunks.map(c => `<div class="rz-c">${esc(String(c.text).trim())}</div>`).join('')}</div>` : '';
-  return `<div class="rzl${isOpen ? ' open' : ''}${live ? ' live' : ''}"><button class="rzl-h" data-rz="${esc(id)}"><span class="rz-ic">💭</span><span class="rz-h">${head}</span>${!live && ms >= 1000 ? `<span class="rz-d">· ${esc(fmtDur(ms))}</span>` : ''}${live ? '<span class="rz-dot"></span>' : ''}<i class="chev"></i></button>${live && !isOpen ? `<div class="rz-live" data-noi18n>${esc(rzTail(String(chunks[chunks.length - 1].text)))}</div>` : ''}${body}</div>`;
+function rzSnipHTML(text, id, live) {
+  const t = String(text || '').trim();
+  if (!t || settings.showReasoning === false) return '';
+  const isOpen = open.has(id);
+  return `<div class="rzs${isOpen ? ' open' : ''}${live ? ' live' : ''}" data-rz="${esc(id)}" data-noi18n><span class="rz-ic">💭</span>${isOpen ? `<span class="rzs-full">${esc(t)}</span>` : `<span class="rzs-t">${esc(live ? rzTail(t) : t.replace(/\s+/g, ' '))}</span>`}${live ? '<span class="rz-dot"></span>' : ''}</div>`;
 }
 function turnHTML(items, isLast, live) {
   const r = R(); let html = '', group = [], lastFail = null;
-  {   // dòng suy luận gọn của cả lượt
-    const rz = [], firstMi = (items.find(x => x && x.mi != null && x.mi >= 0) || {}).mi;
-    items.forEach((it, k) => { const b = it.b || it; if (b.type === 'reasoning' && b.text) rz.push({ text: b.text, ms: b.ms || (b.t0 && b.t1 ? b.t1 - b.t0 : 0), k }); });
-    if (rz.length) {
-      const last = rz[rz.length - 1], still = live && !items.slice(last.k + 1).some(x => { const y = x.b || x; return (y.type === 'text' && y.text) || y.type === 'tool_use'; }) && !(items[last.k].b || items[last.k]).t1;
-      if (!live || still) html += rzLineHTML(rz, live ? 'rz:live' : 'rz:' + (firstMi != null ? firstMi : 'x'), still);   // đang chạy: chỉ hiện lúc còn đang nghĩ (xong thì gộp vào dòng của lượt)
-    }
-  }
-  const flushG = () => { if (group.length) { html += `<div class="tg">${group.join('')}</div>`; group = []; } lastFail = null; };
+  let rzPend = null;   // đoạn suy luận đang chờ gắn vào bước kế tiếp
   for (const it of items) {
     const b = it.b || it, mi = it.mi;   // it: {b,mi} (từ lịch sử) hoặc block thô (lượt đang chạy)
     const miA = (mi != null && mi >= 0) ? ` data-mi="${mi}"` : '';
-    if (b.type === 'reasoning') continue;   // suy luận: gộp thành một dòng ở đầu lượt (xem rzTop)
-    else if (b.type === 'text' && b.text) { flushG(); html += `<div class="a"${miA}>${md(b.text)}</div>`; }
+    if (b.type === 'reasoning') {   // gắn vào bước kế tiếp (lệnh hoặc câu trả lời)
+      if (!String(b.text || '').trim()) continue;
+      const k = items.indexOf(it), still = live && !items.slice(k + 1).some(x => { const y = x.b || x; return (y.type === 'text' && y.text) || y.type === 'tool_use'; });
+      rzPend = { text: b.text, id: live ? 'rz:live' : 'rz:' + (mi != null ? mi : 'x') };
+      if (still) { flushG(); html += `<div class="tg rzg">${rzSnipHTML(b.text, 'rz:live', true)}</div>`; rzPend = null; }
+      continue;
+    }
+    const rzh = rzPend ? rzSnipHTML(rzPend.text, rzPend.id, false) : ''; rzPend = null;
+    if (b.type === 'text' && b.text) { flushG(); if (rzh) html += `<div class="rza">${rzh}</div>`; html += `<div class="a"${miA}>${md(b.text)}</div>`; }
     else if (b.type === 'tool_use') {
       const st = { running: r && r.toolsRunning.has(b.id), waiting: r && r.approval && r.approval.id === b.id, partial: live };
       // hai lần gọi HỎNG giống hệt nhau liền nhau (cùng tên, cùng tham số) → gộp thành một dòng "×2"
       const v = chat.views && chat.views[b.id], failed = !st.running && !st.waiting && !st.partial && (v ? v.isError : !knownTool(b.name));
       const key = failed ? b.name + '\u0000' + JSON.stringify(b.input || {}) : null;
       if (key && lastFail && lastFail.key === key && lastFail.gi === group.length - 1) { lastFail.n++; group[lastFail.gi] = toolRow(lastFail.b, lastFail.st, lastFail.mi, lastFail.n); }
-      else { group.push(toolRow(b, st, mi)); lastFail = key ? { key, gi: group.length - 1, n: 1, b, st, mi } : null; }
+      else { group.push(toolRow(b, st, mi, 1, rzh)); lastFail = key ? { key, gi: group.length - 1, n: 1, b, st, mi } : null; }
     }
   }
   flushG();
+  if (rzPend) html += `<div class="rza">${rzSnipHTML(rzPend.text, rzPend.id, false)}</div>`;   // suy luận cuối lượt không có bước nào theo sau
   if (isLast && !live && !R()) {
     html += `<div class="acts"><button data-act="copy" aria-label="Sao chép">${IC.copy}</button><button data-act="retry" aria-label="Thử lại">${IC.retry}</button><button data-act="continue" aria-label="Chạy tiếp">${IC.cont}</button></div>`;
   }
@@ -1189,12 +1192,16 @@ const RZ_LEVELS = [
   ['high', 'Cao', 'Nghĩ kỹ nhất, chậm và tốn token hơn'],
 ];
 const curRz = () => (chat && chat.reasoning) || settings.reasoningLevel || 'auto';
+function rzIcon(slash, fill) {
+  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="${fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 16.5C4.9 16.5 3 14.7 3 12.4c0-2.1 1.6-3.8 3.7-4.1C7.3 5.6 9.7 3.6 12.6 3.6c3.2 0 5.8 2.4 6 5.4 1.6.5 2.6 1.9 2.6 3.5 0 2.2-1.8 4-4.1 4z"/><circle cx="6.3" cy="19.4" r="1.3"/><circle cx="3.6" cy="21.6" r=".8"/>${slash ? '<path d="M3.5 3.5l17 17" fill="none"/>' : ''}</svg>`;
+}
 function rzChipSync() {
   const b = document.getElementById('btn-rz'); if (!b) return;
   const lv = curRz(), L = RZ_LEVELS.find(x => x[0] === lv) || RZ_LEVELS[0];
-  b.classList.toggle('on', lv !== 'auto' && lv !== 'off'); b.classList.toggle('off', lv === 'off');
   const n = lv === 'low' ? 1 : lv === 'medium' ? 2 : lv === 'high' ? 3 : 0;
-  b.innerHTML = `<span class="rz-i">💭</span>${n ? `<span class="rzbars sm">${[1, 2, 3].map(k => `<i class="${k <= n ? 'on' : ''}"></i>`).join('')}</span>` : ''}`;
+  b.classList.toggle('on', n > 0); b.classList.toggle('off', lv === 'off'); b.classList.toggle('auto', lv === 'auto'); b.dataset.lv = lv;
+  // Tắt: bong bóng xám có gạch chéo · Tự động: bong bóng viền thường · Thấp/Vừa/Cao: bong bóng cam đặc + 1/2/3 vạch
+  b.innerHTML = `<span class="rz-i">${rzIcon(lv === 'off', n > 0)}</span>${n ? `<span class="rzbars sm">${[1, 2, 3].map(k => `<i class="${k <= n ? 'on' : ''}"></i>`).join('')}</span>` : lv === 'off' ? '<span class="rz-l">Tắt</span>' : ''}`;
   b.setAttribute('aria-label', 'Mức suy luận: ' + L[1]);
 }
 function openRzMenu() {
