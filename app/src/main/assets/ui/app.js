@@ -2465,6 +2465,14 @@ function renderSettings() {
   <p style="color:var(--muted);font-size:12.5px;margin:8px 2px 0">Chạm một mô hình để dùng. Mỗi mô hình có key, Base URL và ngữ cảnh riêng — có thể lưu nhiều key của cùng một provider.</p>
 
 
+  <div class="sec" id="sec-sub">Agent con</div>
+  <div class="grp">
+    <div class="row"><div class="rl">Mô hình cho agent con<small>Chọn một nhóm API để các agent con tự chia nhau: mỗi lần gọi, agent con dùng API chưa có agent nào (kể cả agent chính) đang dùng, không có thì dùng API ít agent dùng nhất</small></div><select id="s-submodel"><option value="">Giống agent chính</option>${(settings.groups || []).map(x => `<option value="${esc(x.id)}"${settings.subModel === x.id ? ' selected' : ''}>⇄ ${esc(x.name || 'Nhóm API')}</option>`).join('')}${(settings.profiles || []).map(p => `<option value="${esc(p.id)}"${settings.subModel === p.id ? ' selected' : ''}>${esc(profileName(p))}</option>`).join('')}</select></div>
+    <div class="row"><div class="rl">Số agent con chạy song song<small>Số việc phụ chạy cùng lúc; việc thêm sẽ xếp hàng chờ (1–20, mặc định 5)</small></div><input type="number" id="s-subpar" min="1" max="20" value="${+settings.subParallel || 5}"></div>
+    <div class="row"><div class="rl">Không giới hạn số bước của agent con<small>Agent con chạy tới khi tự xong việc — bấm ■ hoặc Dừng để dừng bất cứ lúc nào</small></div><div class="sw ${settings.subUnlimited ? 'on' : ''}" id="s-subunlim"></div></div>
+    <div class="row sub" id="row-substeps" style="${settings.subUnlimited ? 'display:none' : ''}"><div class="rl">Số bước tối đa của agent con<small>Giới hạn bước cho mỗi việc phụ giao qua spawn_agent (mặc định 50). Agent có thể đặt riêng thấp hơn khi gọi</small></div><input type="number" id="s-substeps" min="1" max="200" value="${+settings.subAgentSteps || 50}"></div>
+  </div>
+
   <div class="sec" id="sec-linux">Linux tích hợp — terminal của agent</div>
   <div class="grp">
     <div class="row"><div class="rl">Trạng thái<small>${lx.installed ? `Alpine Linux ${esc(lx.release)} · ${esc(lx.arch)} · ${esc((lx.shell || '').replace('/bin/', ''))}` : (lx.proot === false ? 'APK thiếu proot cho máy này (' + esc(lx.abi) + ')' : 'Chưa cài')}</small></div><i class="dot ${lx.installed ? 'ok' : 'bad'}"></i></div>
@@ -2554,14 +2562,6 @@ function renderSettings() {
     <div class="row"><div class="rl">Điều khiển bằng Trợ năng<small>Khi BẬT, agent có công cụ đọc màn hình và chạm/vuốt/gõ/bấm phím để điều khiển cả máy — không cần root. Phải bật thêm dịch vụ “Octopus” trong Cài đặt Trợ năng của hệ thống.</small></div><div class="sw ${settings.a11yControl ? 'on' : ''}" id="s-a11y"></div></div>
     <div class="row sub" id="row-a11yopen" style="${settings.a11yControl ? '' : 'display:none'}"><div class="rl">Dịch vụ Trợ năng hệ thống<small id="a11y-st">Kiểm tra…</small></div><button class="btn" id="s-a11yopen">Mở Cài đặt</button></div>
     <div class="row sub" id="row-screencap" style="${settings.a11yControl ? '' : 'display:none'}"><div class="rl">Chụp màn hình (phụ trợ)<small>TÍNH NĂNG PHỤ TRỢ cho Điều khiển bằng Trợ năng: cho agent chụp màn hình (MediaProjection) để model CÓ THỊ GIÁC “nhìn” giao diện. KHÔNG bắt buộc — Trợ năng một mình đã điều khiển được. Cấp quyền một lần ở hộp của hệ thống.</small></div><div class="sw ${settings.a11yControl && settings.screenCap ? 'on' : ''}" id="s-screencap"></div></div>
-  </div>
-
-  <div class="sec" id="sec-sub">Agent con</div>
-  <div class="grp">
-    <div class="row"><div class="rl">Mô hình cho agent con<small>Chọn một nhóm API để các agent con tự chia nhau: mỗi lần gọi, agent con dùng API chưa có agent nào (kể cả agent chính) đang dùng, không có thì dùng API ít agent dùng nhất</small></div><select id="s-submodel"><option value="">Giống agent chính</option>${(settings.groups || []).map(x => `<option value="${esc(x.id)}"${settings.subModel === x.id ? ' selected' : ''}>⇄ ${esc(x.name || 'Nhóm API')}</option>`).join('')}${(settings.profiles || []).map(p => `<option value="${esc(p.id)}"${settings.subModel === p.id ? ' selected' : ''}>${esc(profileName(p))}</option>`).join('')}</select></div>
-    <div class="row"><div class="rl">Số agent con chạy song song<small>Số việc phụ chạy cùng lúc; việc thêm sẽ xếp hàng chờ (1–20, mặc định 5)</small></div><input type="number" id="s-subpar" min="1" max="20" value="${+settings.subParallel || 5}"></div>
-    <div class="row"><div class="rl">Không giới hạn số bước của agent con<small>Agent con chạy tới khi tự xong việc — bấm ■ hoặc Dừng để dừng bất cứ lúc nào</small></div><div class="sw ${settings.subUnlimited ? 'on' : ''}" id="s-subunlim"></div></div>
-    <div class="row sub" id="row-substeps" style="${settings.subUnlimited ? 'display:none' : ''}"><div class="rl">Số bước tối đa của agent con<small>Giới hạn bước cho mỗi việc phụ giao qua spawn_agent (mặc định 50). Agent có thể đặt riêng thấp hơn khi gọi</small></div><input type="number" id="s-substeps" min="1" max="200" value="${+settings.subAgentSteps || 50}"></div>
   </div>
 
   <div class="sec" id="sec-adv">Nâng cao</div>

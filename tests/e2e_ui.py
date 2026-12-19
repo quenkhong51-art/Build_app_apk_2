@@ -2579,6 +2579,8 @@ with sync_playwright() as p:
         opt0: document.querySelector('#s-submodel option').textContent };
       closeAll(); return r; })()""")
     check(ui["sec"] and all(ui["inSub"]) and not any(ui["inAdv"]), f"Cài đặt có mục Agent con riêng chứa mọi cài đặt agent con, Nâng cao không còn: {ui}")
+    order = pg.evaluate("(() => { openSettings(); const ids = [...document.querySelectorAll('#settings .sec')].map(e => e.id); closeAll(); return ids; })()")
+    check(order.index("sec-sub") == order.index("sec-models") + 1, f"mục Agent con nằm ngay sau Mô hình AI đã lưu: {order}")
     check(ui["par"] == 5 and ui["opt0"] == "Giống agent chính", f"mặc định 5 agent con song song, mô hình giống agent chính: {ui}")
     sp = pg.evaluate(r"""(async () => { closeAll();
       const sleep = ms => new Promise(r => setTimeout(r, ms)); const out = {};
