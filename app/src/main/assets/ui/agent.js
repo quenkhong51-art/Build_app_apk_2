@@ -1125,18 +1125,9 @@ esac`;
     input_schema: S({ query: { type: 'string' } }, ['query']),
     label: i => i.query, verb: 'Tìm kiếm',
     async run(chat, i) {
-      const r = await Host.http('GET', 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(i.query), { 'User-Agent': UA, 'Accept-Language': 'vi,en;q=0.8' });
-      if (r.status !== 200) return { text: `Tìm kiếm thất bại (HTTP ${r.status}). Thử browser_navigate tới trang tìm kiếm.`, isError: true };
-      const doc = new DOMParser().parseFromString(r.text, 'text/html');
-      const items = [...doc.querySelectorAll('.result')].slice(0, 10).map(el => {
-        const a = el.querySelector('a.result__a'); if (!a) return null;
-        let href = a.getAttribute('href') || '';
-        const m = href.match(/[?&]uddg=([^&]+)/); if (m) href = decodeURIComponent(m[1]);
-        if (href.startsWith('//')) href = 'https:' + href;
-        const sn = el.querySelector('.result__snippet');
-        return { title: a.textContent.trim(), url: href, snippet: sn ? sn.textContent.trim().replace(/\s+/g, ' ') : '' };
-      }).filter(x => x && !/duckduckgo\.com\/y\.js/.test(x.url));
-      if (!items.length) return { text: 'Không có kết quả.', isError: false };
+      const r = await webSearch(String(i.query || ''));
+      if (!r.items.length) return r.ok ? { text: 'Không có kết quả.', isError: false } : { text: `Tìm kiếm thất bại (${r.tried.join('; ')}). Thử browser_navigate tới trang tìm kiếm.`, isError: true };
+      const items = r.items;
       return { text: items.map((x, k) => `${k + 1}. ${x.title}\n   ${x.url}\n   ${x.snippet}`).join('\n'), view: { kind: 'links', items } };
     },
   },
@@ -1374,6 +1365,78 @@ function applySelfPatches(settings) {
   return out;
 }
 const UA = 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Mobile Safari/537.36';
+
+/* ───── Tìm kiếm web: nhiều nguồn, nguồn này chặn (DuckDuckGo hay trả HTTP 202 = trang chống bot) thì sang nguồn khác ───── */
+const _sClean = t => String(t || '').replace(/\s+/g, ' ').trim();
+function _sDoc(html) { return new DOMParser().parseFromString(html || '', 'text/html'); }
+function parseDDG(html) {
+  const doc = _sDoc(html);
+  return [...doc.querySelectorAll('.result')].slice(0, 10).map(el => {
+    const a = el.querySelector('a.result__a'); if (!a) return null;
+    let href = a.getAttribute('href') || '';
+    const m = href.match(/[?&]uddg=([^&]+)/); if (m) href = decodeURIComponent(m[1]);
+    if (href.startsWith('//')) href = 'https:' + href;
+    const sn = el.querySelector('.result__snippet');
+    return { title: _sClean(a.textContent), url: href, snippet: sn ? _sClean(sn.textContent) : '' };
+  }).filter(x => x && x.url && !/duckduckgo\.com\/y\.js/.test(x.url));
+}
+function parseDDGLite(html) {
+  const doc = _sDoc(html), out = [];
+  for (const a of doc.querySelectorAll('a.result-link')) {
+    let href = a.getAttribute('href') || ''; const m = href.match(/[?&]uddg=([^&]+)/); if (m) href = decodeURIComponent(m[1]);
+    if (href.startsWith('//')) href = 'https:' + href;
+    const tr = a.closest('tr'); let sn = '';
+    if (tr) { let n = tr.nextElementSibling; for (let k = 0; n && k < 2; k++, n = n.nextElementSibling) { const c = n.querySelector('.result-snippet'); if (c) { sn = _sClean(c.textContent); break; } } }
+    if (href && !/duckduckgo\.com\/y\.js/.test(href)) out.push({ title: _sClean(a.textContent), url: href, snippet: sn });
+  }
+  return out.slice(0, 10);
+}
+function bingUrl(href) {   // https://www.bing.com/ck/a?…&u=a1aHR0cHM6Ly9… → địa chỉ thật
+  try {
+    const u = new URL(href, 'https://www.bing.com'); const x = u.searchParams.get('u');
+    if (/bing\.com$/.test(u.hostname) && x && x.startsWith('a1')) { const b = x.slice(2).replace(/-/g, '+').replace(/_/g, '/'); return decodeURIComponent(escape(atob(b + '==='.slice((b.length + 3) % 4)))); }
+  } catch (e) {}
+  return href;
+}
+function parseBing(html) {
+  const doc = _sDoc(html);
+  return [...doc.querySelectorAll('li.b_algo')].slice(0, 10).map(el => {
+    const a = el.querySelector('h2 a'); if (!a) return null;
+    const sn = el.querySelector('.b_caption p, p.b_lineclamp2, p.b_lineclamp3, p.b_lineclamp4, p');
+    return { title: _sClean(a.textContent), url: bingUrl(a.getAttribute('href') || ''), snippet: sn ? _sClean(sn.textContent) : '' };
+  }).filter(x => x && /^https?:\/\//.test(x.url));
+}
+function parseMojeek(html) {
+  const doc = _sDoc(html);
+  return [...doc.querySelectorAll('ul.results-standard > li')].slice(0, 10).map(el => {
+    const a = el.querySelector('h2 a') || el.querySelector('a.title') || el.querySelector('a.ob'); if (!a) return null;
+    const sn = el.querySelector('p.s');
+    return { title: _sClean(a.textContent), url: a.getAttribute('href') || '', snippet: sn ? _sClean(sn.textContent) : '' };
+  }).filter(x => x && /^https?:\/\//.test(x.url));
+}
+const _sBlocked = t => /anomaly-modal|g-recaptcha|challenge-form|captcha/i.test(String(t || '').slice(0, 200000));
+/** Trả { items, ok, tried }: ok = có nguồn trả lời bình thường (kể cả 0 kết quả); tried = các nguồn đã thử và kết quả. */
+async function webSearch(q) {
+  const enc = encodeURIComponent(q), H = { 'User-Agent': UA, 'Accept-Language': 'vi,en;q=0.8', 'Accept': 'text/html,application/xhtml+xml' };
+  const form = Object.assign({ 'Content-Type': 'application/x-www-form-urlencoded', 'Referer': 'https://html.duckduckgo.com/', 'Origin': 'https://html.duckduckgo.com' }, H);
+  const srcs = [
+    { name: 'DuckDuckGo', go: () => Host.http('GET', 'https://html.duckduckgo.com/html/?q=' + enc, H), parse: parseDDG },
+    { name: 'DuckDuckGo (POST)', go: () => Host.http('POST', 'https://html.duckduckgo.com/html/', form, 'q=' + enc + '&b='), parse: parseDDG },
+    { name: 'DuckDuckGo Lite', go: () => Host.http('POST', 'https://lite.duckduckgo.com/lite/', Object.assign({}, form, { 'Referer': 'https://lite.duckduckgo.com/', 'Origin': 'https://lite.duckduckgo.com' }), 'q=' + enc), parse: parseDDGLite },
+    { name: 'Bing', go: () => Host.http('GET', 'https://www.bing.com/search?q=' + enc + '&setlang=vi', H), parse: parseBing },
+    { name: 'Mojeek', go: () => Host.http('GET', 'https://www.mojeek.com/search?q=' + enc, H), parse: parseMojeek },
+  ];
+  const tried = []; let ok = false;
+  for (const s of srcs) {
+    let r; try { r = await s.go(); } catch (e) { r = { status: 0, text: String(e) }; }
+    if (!r || r.status !== 200) { tried.push(`${s.name}: HTTP ${r ? r.status : 0}`); continue; }   // 202 = DuckDuckGo đang chặn máy → thử nguồn sau
+    if (_sBlocked(r.text)) { tried.push(`${s.name}: trang chống bot`); continue; }
+    let items = []; try { items = s.parse(r.text); } catch (e) {}
+    if (items.length) return { items, ok: true, tried: tried.concat(`${s.name}: ${items.length} kết quả`) };
+    ok = true; tried.push(`${s.name}: 0 kết quả`);
+  }
+  return { items: [], ok, tried };
+}
 
 /* Bí mật người dùng nhập qua ask_user (mật khẩu…): giữ trong RAM, KHÔNG gửi cho mô hình, KHÔNG lưu vào đoạn chat.
    Mô hình chỉ thấy token; token được thay bằng giá trị thật ngay trước khi gõ vào trang. */

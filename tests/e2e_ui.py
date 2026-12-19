@@ -2462,6 +2462,21 @@ with sync_playwright() as p:
     check(cm["newModel"] == cm["p1"], f"phiên mới dùng mô hình đang dùng: {cm}")
     check(cm["grpNew"] == cm["p2"] and cm["grpActive"] == cm["p2"] and cm["aAfter"] == cm["p1"], f"mô hình mặc định của nhóm chat chỉ áp cho phiên mới, không đè phiên cũ: {cm}")
 
+    print("== Tìm kiếm web: DuckDuckGo chặn (HTTP 202) thì chuyển nguồn khác")
+    ws = pg.evaluate(r"""(async () => { const orig = Host.http, calls = [];
+      const bing = '<ol id="b_results"><li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&&p=x&u=a1' + btoa('https://kienthuc.example.com/thien-van').replace(/=+$/, '') + '&ntb=1">Kiến Thức Khoa Học &amp; Thiên Văn</a></h2><div class="b_caption"><p>Trang tin thiên văn</p></div></li><li class="b_algo"><h2><a href="https://www.facebook.com/kienthucthienvan">Facebook</a></h2><p>Fanpage</p></li></ol>';
+      Host.http = (m, u, h, b) => { calls.push(m + ' ' + u.replace(/\?.*$/, '')); if (/duckduckgo/.test(u)) return Promise.resolve({ status: 202, text: '<html>anomaly</html>' }); if (/bing\.com/.test(u)) return Promise.resolve({ status: 200, text: bing }); return Promise.resolve({ status: 500, text: '' }); };
+      try {
+        const T = TOOLS.find(t => t.name === 'web_search');
+        const r = await T.run(null, { query: 'Kiến Thức Khoa Học Thiên Văn facebook' });
+        Host.http = () => Promise.resolve({ status: 202, text: '' });
+        const bad = await T.run(null, { query: 'x' });
+        return { text: r.text, err: !!r.isError, n: (r.view && r.view.items || []).length, url0: r.view && r.view.items[0].url, calls, bad: bad.text, badErr: !!bad.isError };
+      } finally { Host.http = orig; } })()""")
+    check(not ws["err"] and ws["n"] == 2 and ws["url0"] == "https://kienthuc.example.com/thien-van", f"DuckDuckGo trả 202 → tự chuyển sang Bing, lấy đúng link thật: {ws}")
+    check(any("POST https://html.duckduckgo.com/html/" in c for c in ws["calls"]) and any("lite.duckduckgo" in c for c in ws["calls"]), f"thử lại DuckDuckGo bằng POST và bản Lite trước khi đổi nguồn: {ws['calls']}")
+    check(ws["badErr"] and "HTTP 202" in ws["bad"] and "Mojeek" in ws["bad"], f"mọi nguồn đều lỗi thì báo rõ từng nguồn: {ws['bad']}")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});
