@@ -1370,8 +1370,8 @@ function renderDrawer() {
   const toggleBtn = (k, total) => total <= N ? '' : (drawerMore[k]
     ? `<button class="dr-more" data-more="${k}"><span>Thu gọn</span>${chevU}</button>`
     : `<button class="dr-more" data-more="${k}"><span>Xem tất cả</span><b class="dr-more-n">${total - N}</b>${chevD}</button>`);
-  const pinHtml = pinShow.length ? `<div class="dr-g">📌 Đã ghim</div>` + pinShow.map(row).join('') + toggleBtn('pin', pinned.length) : '';
-  const restHtml = Object.entries(groups).map(([g, items]) => `<div class="dr-g">${g}</div>` + items.map(row).join('')).join('') + toggleBtn('recent', rest.length);
+  const pinHtml = pinShow.length ? `<div class="dr-g">📌 Đã ghim</div>` + pinShow.map(x => row(x)).join('') + toggleBtn('pin', pinned.length) : '';
+  const restHtml = Object.entries(groups).map(([g, items]) => `<div class="dr-g">${g}</div>` + items.map(x => row(x)).join('')).join('') + toggleBtn('recent', rest.length);
   others.sort(byNew);
   const otherHtml = others.length ? `<div class="dr-g">Trong nhóm khác</div>` + others.slice(0, 30).map(x => row(x, (projById(x.proj) || {}).name || '')).join('') : '';
   $('#dr-list').innerHTML = (pinHtml + restHtml + otherHtml)

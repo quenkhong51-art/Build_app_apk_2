@@ -2392,6 +2392,8 @@ with sync_playwright() as p:
       shown: [...document.querySelectorAll('#dr-list [data-open]')].map(x => x.dataset.open) }}))()""")
     check("2" in selt and mv["a"] == wid and mv["b"] == wid and mv["d"] != wid and not mv["sel"], f"chọn nhiều 2 phiên rồi chuyển sang nhóm Thời tiết: {selt} {mv}")
     check(pr["a"] not in mv["shown"] and pr["d"] in mv["shown"], "ngăn kéo chỉ hiện phiên của nhóm đang mở")
+    subs = pg.evaluate("(() => [...document.querySelectorAll('#dr-list .dr-i .dr-sub')].length)()")
+    check(subs == 0, f"dòng phiên không có chữ phụ thừa khi không tìm kiếm ({subs})")
     pg.click("#dr-proj")
     pg.wait_for_timeout(250)
     pg.screenshot(path=f"{SHOTS}/set_9_groups_sheet.png")
