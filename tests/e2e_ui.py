@@ -2858,7 +2858,7 @@ with sync_playwright() as p:
       chat = c3; render(); await sleep(50);
       const m3 = document.querySelectorAll('#thread .rzl');
       out.multi = [m3.length, m3[0] ? m3[0].querySelector('.rzl-h').textContent.replace(/\s+/g, ' ').trim() : '', document.querySelectorAll('#thread .tg .rzl').length, m3[0] && m3[0].nextElementSibling ? m3[0].nextElementSibling.className : ''];
-      m3[0].querySelector('.rzl-h').click(); await sleep(50);
+      open.delete('rz:1'); render(); await sleep(30); document.querySelector('#thread .rzl .rzl-h').click(); await sleep(50);
       out.chunks = document.querySelectorAll('#thread .rzl .rz-c').length;
       chat = c; render(); await sleep(50);
       const wire = JSON.stringify(toOpenAI('S', c.messages, false, {}));
