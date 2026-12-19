@@ -298,7 +298,28 @@ function migrateProfiles() {
 }
 migrateProfiles();
 
-function newChat() { return { id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: '', created: Date.now(), updated: Date.now(), messages: [], cwd: null, allow: {}, views: {} }; }
+/* ───── Nhóm chat: mọi phiên chat thuộc đúng một nhóm (không có phiên ngoài nhóm) ───── */
+let projects = loadJSON('projects.json', []);
+function saveProjects() { Host.write('projects.json', JSON.stringify(projects)); }
+const newProjId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+function ensureProjects() {
+  if (!Array.isArray(projects)) projects = [];
+  if (!projects.length) { projects.push({ id: 'p_chung', name: 'Chung', created: Date.now(), used: Date.now() }); saveProjects(); }
+  const ids = new Set(projects.map(p => p.id));
+  if (!settings.curProject || !ids.has(settings.curProject)) { settings.curProject = projects[0].id; saveSettings(); }
+  let ch = false;
+  for (const x of index) if (!x.proj || !ids.has(x.proj)) { x.proj = projects[0].id; ch = true; }   // phiên cũ (trước khi có nhóm) → nhóm đầu tiên ("Chung")
+  if (ch) Host.write('chats.json', JSON.stringify(index));
+}
+ensureProjects();
+const curProj = () => projects.find(p => p.id === settings.curProject) || projects[0];
+const projById = id => projects.find(p => p.id === id);
+const projOfId = id => (index.find(x => x.id === id) || {}).proj;
+function projectOf(c) { const id = (c && c.proj) || (c && projOfId(c.id)) || settings.curProject; return projById(id) || curProj(); }
+const projCount = pid => index.filter(x => x.proj === pid).length;
+function projSorted() { return projects.slice().sort((a, b) => (b.pin ? 1 : 0) - (a.pin ? 1 : 0) || (b.used || 0) - (a.used || 0)); }
+
+function newChat() { return { id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: '', created: Date.now(), updated: Date.now(), messages: [], cwd: null, allow: {}, views: {}, proj: settings.curProject }; }
 const saveTimers = {};
 function saveChatSoon(c) {   // đoạn chat DÀI: lưu trễ ~1,5 giây, gộp nhiều thay đổi liên tiếp làm một lần ghi; đoạn ngắn lưu ngay như cũ
   if (c.messages.length < 300) return saveChat(c);
@@ -313,11 +334,13 @@ function saveChat(c) {
   const lite = Object.assign({}, c, { _error: c._error || null, _ledger: undefined, _ledgerBuilt: undefined, _recall: undefined, _insp: insp, messages: c.messages.map(m => m.role !== 'user' ? m : Object.assign({}, m, {
     content: m.content.map(b => b.type === 'tool_result' && Array.isArray(b.content) ? Object.assign({}, b, { content: b.content.map(x => x.type === 'image' ? { type: 'text', text: '[ảnh chụp màn hình]' } : x) }) : b) })) });
   Host.write(`chats/${c.id}.json`, JSON.stringify(lite));
-  const prevPin = (index.find(x => x.id === c.id) || {}).pin;   // giữ trạng thái ghim khi chat được cập nhật
-  index = [{ id: c.id, title: c.title || 'Đoạn chat mới', updated: c.updated, pin: prevPin }, ...index.filter(x => x.id !== c.id)];
+  const prev = index.find(x => x.id === c.id) || {}, prevPin = prev.pin;   // giữ trạng thái ghim khi chat được cập nhật
+  if (!c.proj || !projById(c.proj)) c.proj = (prev.proj && projById(prev.proj)) ? prev.proj : curProj().id;   // phiên luôn thuộc một nhóm chat
+  if (prev.proj && projById(prev.proj)) c.proj = prev.proj;   // đã chuyển nhóm ở ngăn kéo → theo danh sách
+  index = [{ id: c.id, title: c.title || 'Đoạn chat mới', updated: c.updated, pin: prevPin, proj: c.proj }, ...index.filter(x => x.id !== c.id)];
   Host.write('chats.json', JSON.stringify(index));
 }
-function loadChat(id) { const c = loadJSON(`chats/${id}.json`, null); if (c) { c.allow = c.allow || {}; c.views = c.views || {}; } return c; }
+function loadChat(id) { const c = loadJSON(`chats/${id}.json`, null); if (c) { c.allow = c.allow || {}; c.views = c.views || {}; c.proj = projOfId(id) || c.proj || curProj().id; } return c; }
 const R = () => chat && runs[chat.id];
 
 /* ───── công thức toán (KaTeX đóng gói sẵn trong app, chạy cả khi không có mạng) ───── */
@@ -1317,12 +1340,15 @@ function uiPrompt(message, def, opts) {
 
 /* ───── ngăn kéo ───── */
 let drawerMore = { pin: false, recent: false };   // đã bấm "Xem thêm" chưa (riêng phần ghim / phần gần đây)
+let drSel = null;   // Set id phiên đang chọn (chế độ chọn nhiều) hoặc null
 function renderDrawer() {
   const q = ($('#dr-q').value || '').toLowerCase().trim();
+  const P = curProj(), others = [];
   const now = new Date(); const day = d => Math.floor((new Date(now.toDateString()) - new Date(new Date(d).toDateString())) / 864e5);
   const pinned = [], rest = [];
   for (const x of index) {
     if (q && !(x.title || '').toLowerCase().includes(q)) continue;
+    if (x.proj !== P.id) { if (q) others.push(x); continue; }   // chỉ hiện phiên của nhóm đang mở; khi tìm thì kèm kết quả ở nhóm khác
     (x.pin ? pinned : rest).push(x);
   }
   const byNew = (a, b) => (b.updated || 0) - (a.updated || 0);   // mới nhất lên trước
@@ -1336,7 +1362,8 @@ function renderDrawer() {
     (groups[g] = groups[g] || []).push(x);
   }
   const pinMark = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" style="vertical-align:-1px;margin-right:4px"><path d="M9 4h6l-1 7 3 3v1H7v-1l3-3z"/><path d="M12 15v5"/></svg>';
-  const row = x => `<div class="dr-i${chat && chat.id === x.id ? ' on' : ''}" data-open="${x.id}">${runs[x.id] ? '<i class="run"></i>' : ''}<span>${x.pin ? pinMark : ''}${esc(x.title)}</span><button class="dots" data-menu="${x.id}">${IC.dots}</button></div>`;
+  const sel = drSel, ck = id => `<i class="dr-ck${sel && sel.has(id) ? ' on' : ''}"></i>`;
+  const row = (x, sub) => `<div class="dr-i${chat && chat.id === x.id ? ' on' : ''}${sel && sel.has(x.id) ? ' sel' : ''}" data-open="${x.id}">${sel ? ck(x.id) : ''}${runs[x.id] ? '<i class="run"></i>' : ''}<span>${x.pin ? pinMark : ''}${esc(x.title)}${sub ? `<small class="dr-sub">${esc(sub)}</small>` : ''}</span>${sel ? '' : `<button class="dots" data-menu="${x.id}">${IC.dots}</button>`}</div>`;
   const chevD = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
   const chevU = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>';
   // >N thì có nút: chưa bung → "Xem tất cả" + số còn lại; đã bung → "Thu gọn".
@@ -1345,12 +1372,21 @@ function renderDrawer() {
     : `<button class="dr-more" data-more="${k}"><span>Xem tất cả</span><b class="dr-more-n">${total - N}</b>${chevD}</button>`);
   const pinHtml = pinShow.length ? `<div class="dr-g">📌 Đã ghim</div>` + pinShow.map(row).join('') + toggleBtn('pin', pinned.length) : '';
   const restHtml = Object.entries(groups).map(([g, items]) => `<div class="dr-g">${g}</div>` + items.map(row).join('')).join('') + toggleBtn('recent', rest.length);
-  $('#dr-list').innerHTML = (pinHtml + restHtml)
-    || `<div class="dr-g" style="font-weight:400">${q ? 'Không tìm thấy' : 'Chưa có đoạn chat nào'}</div>`;
+  others.sort(byNew);
+  const otherHtml = others.length ? `<div class="dr-g">Trong nhóm khác</div>` + others.slice(0, 30).map(x => row(x, (projById(x.proj) || {}).name || '')).join('') : '';
+  $('#dr-list').innerHTML = (pinHtml + restHtml + otherHtml)
+    || `<div class="dr-g" style="font-weight:400">${q ? 'Không tìm thấy' : 'Nhóm này chưa có đoạn chat nào'}</div>`;
+  const n = projCount(P.id);
+  $('#dr-proj').innerHTML = `<span class="dp-ic">${MI.folder}</span><span class="dp-t"><small>Nhóm chat</small><b>${esc(P.name)}</b></span><span class="dp-n">${n}</span>${chevD}`;
+  $('#dr-selbtn').textContent = sel ? 'Xong' : 'Chọn';
+  $('#drawer').classList.toggle('sel', !!sel);
+  $('#dr-selbar').innerHTML = sel ? `<div class="dsb-n">Đã chọn ${sel.size}</div><div class="dsb-btns">
+      <button data-sb="all">${MI.select}<span>Tất cả</span></button><button data-sb="move"${sel.size ? '' : ' disabled'}>${MI.folder}<span>Chuyển</span></button>
+      <button data-sb="copy"${sel.size ? '' : ' disabled'}>${MI.copy}<span>Sao chép</span></button><button data-sb="del" class="danger"${sel.size ? '' : ' disabled'}>${MI.trash}<span>Xoá</span></button></div>` : '';
   const lx = Host.linux();
   $('#tx-status').innerHTML = `<i class="dot ${lx.installed ? 'ok' : 'bad'}"></i>Terminal`;
 }
-function openDrawer() { drawerMore = { pin: false, recent: false }; renderDrawer(); $('#drawer').classList.add('on'); $('#drawer-mask').classList.add('on'); }
+function openDrawer() { drawerMore = { pin: false, recent: false }; drSel = null; renderDrawer(); $('#drawer').classList.add('on'); $('#drawer-mask').classList.add('on'); }
 function closeDrawer() { $('#drawer').classList.remove('on'); $('#drawer-mask').classList.remove('on'); }
 /* nút ⚡ cạnh icon web: bật = tự chạy MỌI lệnh, không hỏi lại (toàn bộ đoạn chat) */
 function syncAutoBtn() { $('#btn-auto').classList.toggle('on', settings.permission === 'auto'); }
@@ -1388,16 +1424,160 @@ $('#dr-list').onclick = e => {
     sheet(`<h3>${esc(x.title)}</h3>
       <button class="opt" data-s="pin"><span class="oi">${MI.pin}</span><span class="ot"><b>${x.pin ? 'Bỏ ghim' : 'Ghim lên đầu'}</b></span></button>
       <button class="opt" data-s="rename"><span class="oi">${MI.edit}</span><span class="ot"><b>Đổi tên</b></span></button>
+      <button class="opt" data-s="move"><span class="oi">${MI.folder}</span><span class="ot"><b>Chuyển sang nhóm khác</b></span></button>
+      <button class="opt" data-s="copy"><span class="oi">${MI.copy}</span><span class="ot"><b>Sao chép sang nhóm</b></span></button>
+      <button class="opt" data-s="multi"><span class="oi">${MI.select}</span><span class="ot"><b>Chọn nhiều đoạn chat</b></span></button>
       <button class="opt danger" data-s="del"><span class="oi">${MI.trash}</span><span class="ot"><b>Xoá đoạn chat</b></span></button>`, async s => {
+      if (s === 'move') { const to = await pickProject('Chuyển sang nhóm', x.proj); if (to) { moveChats([id], to); toast('Đã chuyển sang nhóm ' + projById(to).name); } return; }
+      if (s === 'copy') { const to = await pickProject('Sao chép sang nhóm', null); if (to) { copyChats([id], to); toast('Đã sao chép sang nhóm ' + projById(to).name); } return; }
+      if (s === 'multi') { drSel = new Set([id]); renderDrawer(); return; }
       if (s === 'pin') { x.pin = !x.pin; Host.write('chats.json', JSON.stringify(index)); renderDrawer(); toast(x.pin ? 'Đã ghim lên đầu' : 'Đã bỏ ghim'); }
       if (s === 'rename') { const n = await uiPrompt('Đổi tên đoạn chat', x.title); if (n != null && n.trim()) { const c = chat && chat.id === id ? chat : loadChat(id); if (c) { c.title = n.trim(); saveChat(c); } render(); renderDrawer(); } }
-      if (s === 'del') { uiConfirm('Xoá đoạn chat này? Không thể hoàn tác.', { ok: 'Xoá', cancel: 'Huỷ', danger: true }).then(ok => { if (!ok) return; if (runs[id]) runs[id].run.stop(); Host.del(`chats/${id}.json`); index = index.filter(i => i.id !== id); Host.write('chats.json', JSON.stringify(index)); if (chat && chat.id === id) chat = newChat(); render(); renderDrawer(); }); }
+      if (s === 'del') { uiConfirm('Xoá đoạn chat này? Không thể hoàn tác.', { ok: 'Xoá', cancel: 'Huỷ', danger: true }).then(ok => { if (!ok) return; deleteChats([id]); }); }
     });
     return;
   }
   const it = e.target.closest('[data-open]');
-  if (it) { const id = it.dataset.open; chat = (runs[id] && runs[id].run.chat) || loadChat(id) || newChat(); open.clear(); closeDrawer(); render(); scrollBottom(); }
+  if (it && drSel) { const id = it.dataset.open; drSel.has(id) ? drSel.delete(id) : drSel.add(id); renderDrawer(); return; }
+  if (it) {
+    const id = it.dataset.open; chat = (runs[id] && runs[id].run.chat) || loadChat(id) || newChat();
+    const pj = projOfId(id); if (pj && pj !== settings.curProject) { settings.curProject = pj; saveSettings(); }   // mở phiên ở nhóm khác → nhóm đó thành nhóm đang mở
+    chat.proj = pj || chat.proj; open.clear(); closeDrawer(); render(); scrollBottom();
+  }
 };
+$('#dr-selbtn').onclick = () => { drSel = drSel ? null : new Set(); renderDrawer(); };
+$('#dr-selbar').onclick = async e => {
+  const b = e.target.closest('[data-sb]'); if (!b || b.disabled || !drSel) return;
+  const k = b.dataset.sb, ids = [...drSel];
+  if (k === 'all') { const P = curProj(), all = index.filter(x => x.proj === P.id).map(x => x.id); drSel = drSel.size >= all.length ? new Set() : new Set(all); renderDrawer(); return; }
+  if (!ids.length) return;
+  if (k === 'move') { const to = await pickProject(`Chuyển ${ids.length} đoạn chat sang`, curProj().id); if (!to) return; moveChats(ids, to); drSel = null; renderDrawer(); toast(`Đã chuyển ${ids.length} đoạn chat sang nhóm ${projById(to).name}`); }
+  if (k === 'copy') { const to = await pickProject(`Sao chép ${ids.length} đoạn chat sang`, null); if (!to) return; copyChats(ids, to); drSel = null; renderDrawer(); toast(`Đã sao chép ${ids.length} đoạn chat sang nhóm ${projById(to).name}`); }
+  if (k === 'del') { if (!await uiConfirm(`Xoá ${ids.length} đoạn chat đã chọn? Không thể hoàn tác.`, { ok: 'Xoá', cancel: 'Huỷ', danger: true })) return; deleteChats(ids); drSel = null; renderDrawer(); toast(`Đã xoá ${ids.length} đoạn chat`); }
+};
+
+/* ───── thao tác phiên & nhóm ───── */
+function writeIndex() { Host.write('chats.json', JSON.stringify(index)); }
+function deleteChats(ids) {
+  const set = new Set(ids);
+  for (const id of set) { if (runs[id]) { try { runs[id].run.stop(); } catch (e) {} } Host.del(`chats/${id}.json`); }
+  index = index.filter(i => !set.has(i.id)); writeIndex();
+  if (chat && set.has(chat.id)) chat = newChat();
+  render(); renderDrawer();
+}
+function moveChats(ids, to) {
+  for (const id of ids) {
+    const x = index.find(i => i.id === id); if (x) x.proj = to;
+    if (chat && chat.id === id) chat.proj = to;
+    if (runs[id] && runs[id].run.chat) runs[id].run.chat.proj = to;
+  }
+  writeIndex(); renderDrawer();
+}
+function copyChats(ids, to) {
+  let n = 0;
+  for (const id of ids.slice().reverse()) {   // giữ thứ tự cũ trong danh sách
+    const src = loadJSON(`chats/${id}.json`, null) || (chat && chat.id === id ? chat : null); if (!src || !(src.messages || []).length) continue;
+    const c = JSON.parse(JSON.stringify(src));
+    const x = index.find(i => i.id === id) || {};
+    c.id = newChat().id + n; c.proj = to; c.created = Date.now(); delete c.fromSchedule; delete c._error;
+    c.title = (src.title || x.title || 'Đoạn chat') + (x.proj === to ? ' (bản sao)' : '');
+    c.allow = c.allow || {}; c.views = c.views || {};
+    index = index.filter(i => i.id !== c.id); saveChat(c); n++;
+  }
+  renderDrawer(); return n;
+}
+/** chọn nhóm đích (sheet). Trả về id nhóm hoặc null. Có "+ Nhóm mới". */
+function pickProject(title, exclude) {
+  return new Promise(resolve => {
+    const list = projSorted().filter(p => p.id !== exclude);
+    sheet(`<h3>${esc(title)}</h3>` + list.map(p => `<button class="opt" data-s="go:${p.id}"><span class="oi">${MI.folder}</span><span class="ot"><b>${esc(p.name)}</b><small>${projCount(p.id)} đoạn chat</small></span></button>`).join('') +
+      `<button class="opt" data-s="new"><span class="oi">+</span><span class="ot"><b>Nhóm mới…</b></span></button>`, async s => {
+      if (s === 'new') { const p = await createProject(); resolve(p ? p.id : null); return; }
+      resolve(s.startsWith('go:') ? s.slice(3) : null);
+    });
+  });
+}
+async function createProject() {
+  const r = await projEditor(null); if (!r) return null;
+  const p = Object.assign({ id: newProjId(), created: Date.now(), used: Date.now() }, r);
+  projects.push(p); saveProjects(); renderDrawer(); return p;
+}
+function switchProject(pid) {
+  const p = projById(pid); if (!p) return;
+  settings.curProject = pid; p.used = Date.now(); saveProjects(); saveSettings();
+  if (p.model && (profiles().some(x => x.id === p.model) || (settings.groups || []).some(g => g.id === p.model)) && settings.activeProfile !== p.model) setActive(p.model);   // mô hình mặc định của dự án
+  if (chat && (chat.proj || projOfId(chat.id)) !== pid) { if (chat.messages.length) chat = newChat(); else chat.proj = pid; render(); }
+  drSel = null; renderDrawer();
+}
+/** hộp tạo / sửa nhóm chat: tên, hướng dẫn riêng, mô hình mặc định */
+function projEditor(p) {
+  return new Promise(resolve => {
+    const prev = document.querySelector('.cfm-mask'); if (prev) { if (prev.__cancel) prev.__cancel(); else prev.remove(); }
+    const opts = [`<option value="">Không đổi (dùng mô hình đang chọn)</option>`]
+      .concat((settings.groups || []).map(g => `<option value="${esc(g.id)}"${p && p.model === g.id ? ' selected' : ''}>⇄ ${esc(g.name || 'Nhóm API')}</option>`))
+      .concat(profiles().map(x => `<option value="${esc(x.id)}"${p && p.model === x.id ? ' selected' : ''}>${esc(profileName(x))}</option>`)).join('');
+    const mask = document.createElement('div'); mask.className = 'cfm-mask';
+    mask.innerHTML = `<div class="cfm pje" role="dialog" aria-modal="true"><div class="cfm-msg"><b>${p ? 'Sửa nhóm chat' : 'Nhóm chat mới'}</b></div>
+      <label class="pje-l">Tên nhóm</label><input class="cfm-input" id="pje-name" value="${esc(p ? p.name : '')}" placeholder="Ví dụ: Thời tiết">
+      <label class="pje-l">Hướng dẫn riêng cho nhóm</label><textarea class="cfm-input" id="pje-instr" rows="3" placeholder="Octopus làm theo trong mọi đoạn chat của nhóm này">${esc(p && p.instructions || '')}</textarea>
+      <label class="pje-l">Mô hình mặc định</label><select class="cfm-input" id="pje-model">${opts}</select>
+      <div class="cfm-btns"><button class="cfm-btn" id="cfm-cancel">Huỷ</button><button class="cfm-btn pri" id="cfm-ok">${p ? 'Lưu' : 'Tạo nhóm chat'}</button></div></div>`;
+    document.body.appendChild(mask);
+    const name = mask.querySelector('#pje-name');
+    const done = v => { mask.__cancel = null; mask.classList.remove('on'); setTimeout(() => mask.remove(), 160); resolve(v); };
+    mask.__cancel = () => { mask.__cancel = null; mask.remove(); resolve(null); };
+    mask.querySelector('#cfm-ok').onclick = () => {
+      const n = name.value.trim(); if (!n) { name.focus(); toast('Nhập tên nhóm'); return; }
+      done({ name: n.slice(0, 60), instructions: mask.querySelector('#pje-instr').value.trim(), model: mask.querySelector('#pje-model').value });
+    };
+    mask.querySelector('#cfm-cancel').onclick = () => done(null);
+    mask.onclick = e => { if (e.target === mask) done(null); };
+    requestAnimationFrame(() => { mask.classList.add('on'); try { name.focus(); } catch (e) {} });
+  });
+}
+function openProjects() {
+  const cur = curProj();
+  sheet(`<h3>Nhóm chat</h3>` + projSorted().map(p => `<div class="pj-row${p.id === cur.id ? ' on' : ''}"><button class="pj-go" data-s="go:${p.id}"><span class="oi">${MI.folder}</span><span class="ot"><b>${p.pin ? '📌 ' : ''}${esc(p.name)}</b><small>${projCount(p.id)} đoạn chat${p.instructions ? ' · có hướng dẫn riêng' : ''}</small></span>${p.id === cur.id ? '<i class="pj-ok">✓</i>' : ''}</button><button class="pj-dots" data-keep="pm:${p.id}" aria-label="Tuỳ chọn">${IC.dots}</button></div>`).join('') +
+    `<button class="opt" data-s="new"><span class="oi">+</span><span class="ot"><b>Nhóm mới…</b></span></button>`, async s => {
+    if (s === 'new') { const p = await createProject(); if (p) { switchProject(p.id); toast('Đã tạo nhóm chat ' + p.name); } return; }
+    if (s.startsWith('go:')) switchProject(s.slice(3));
+  }, k => { if (k.startsWith('pm:')) projMenu(k.slice(3)); });
+}
+function projMenu(pid) {
+  const p = projById(pid); if (!p) return; const n = projCount(pid);
+  sheet(`<h3>${esc(p.name)}</h3>
+    <button class="opt" data-s="edit"><span class="oi">${MI.edit}</span><span class="ot"><b>Sửa tên, hướng dẫn, mô hình</b></span></button>
+    <button class="opt" data-s="pin"><span class="oi">${MI.pin}</span><span class="ot"><b>${p.pin ? 'Bỏ ghim' : 'Ghim lên đầu'}</b></span></button>
+    <button class="opt" data-s="dup"><span class="oi">${MI.copy}</span><span class="ot"><b>Nhân bản nhóm</b><small>Sao chép cả ${n} đoạn chat</small></span></button>
+    <button class="opt danger" data-s="del"><span class="oi">${MI.trash}</span><span class="ot"><b>Xoá nhóm chat</b></span></button>`, async s => {
+    if (s === 'edit') { const r = await projEditor(p); if (r) { Object.assign(p, r); saveProjects(); renderDrawer(); toast('Đã lưu nhóm chat ' + p.name); } }
+    if (s === 'pin') { p.pin = !p.pin; saveProjects(); openProjects(); }
+    if (s === 'dup') {
+      const q = { id: newProjId(), name: (p.name + ' (bản sao)').slice(0, 60), instructions: p.instructions || '', model: p.model || '', created: Date.now(), used: Date.now() };
+      projects.push(q); saveProjects();
+      const k = copyChats(index.filter(x => x.proj === pid).map(x => x.id), q.id);
+      switchProject(q.id); toast(`Đã nhân bản nhóm (${k} đoạn chat)`);
+    }
+    if (s === 'del') deleteProject(pid);
+  });
+}
+async function deleteProject(pid) {
+  const p = projById(pid); if (!p) return;
+  if (projects.length <= 1) { toast('Cần giữ ít nhất một nhóm, vì mọi đoạn chat phải thuộc một nhóm'); return; }
+  const ids = index.filter(x => x.proj === pid).map(x => x.id);
+  if (ids.length) {
+    const how = await new Promise(res => sheet(`<h3>Xoá nhóm chat ${esc(p.name)}?</h3><p class="sh-note">Nhóm còn ${ids.length} đoạn chat.</p>
+      <button class="opt" data-s="move"><span class="oi">${MI.folder}</span><span class="ot"><b>Chuyển ${ids.length} đoạn chat sang nhóm khác rồi xoá</b></span></button>
+      <button class="opt danger" data-s="all"><span class="oi">${MI.trash}</span><span class="ot"><b>Xoá cả nhóm và ${ids.length} đoạn chat</b></span></button>`, s => res(s)));
+    if (how === 'move') { const to = await pickProject(`Chuyển ${ids.length} đoạn chat sang`, pid); if (!to) return; moveChats(ids, to); }
+    else if (how === 'all') { if (!await uiConfirm(`Xoá nhóm chat ${p.name} và ${ids.length} đoạn chat? Không thể hoàn tác.`, { ok: 'Xoá hết', cancel: 'Huỷ', danger: true })) return; deleteChats(ids); }
+    else return;
+  } else if (!await uiConfirm(`Xoá nhóm chat ${p.name}?`, { ok: 'Xoá', cancel: 'Huỷ', danger: true })) return;
+  projects = projects.filter(x => x.id !== pid); saveProjects();
+  if (settings.curProject === pid) switchProject(projSorted()[0].id); else renderDrawer();
+  toast('Đã xoá nhóm chat ' + p.name);
+}
+$('#dr-proj').onclick = () => openProjects();
 
 /* ───── sheet ───── */
 let sheetCb = null;

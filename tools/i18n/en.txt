@@ -929,3 +929,49 @@
 927|Couldn't save the chart
 928|File not found: {}
 929|Downloading…
+930|Select
+931|Done
+932|All
+933|Chat group
+934|In other groups
+935|This group has no chats yet
+936|{} selected
+937|Move to another group
+938|Copy to a group
+939|Select several chats
+940|Move to group
+941|Moved to group {}
+942|Copied to group {}
+943|Move {} chats to
+944|Copy {} chats to
+945|Moved {} chats to group {}
+946|Copied {} chats to group {}
+947|Delete {} selected chats? This can't be undone.
+948|Deleted {} chats
+949|{} chats
+950|{} chats · has its own instructions
+951|New group…
+952|New chat group
+953|Edit chat group
+954|For example: Weather
+955|Instructions for this group
+956|Octopus follows these in every chat in this group
+957|Default model
+958|No change (use the current model)
+959|Create chat group
+960|Enter a group name
+961|Edit name, instructions, model
+962|Duplicate group
+963|Also copies {} chats
+964|Delete chat group
+965|Keep at least one group, since every chat must belong to a group
+966|Delete chat group {}?
+967|The group still has {} chats.
+968|Move {} chats to another group, then delete
+969|Delete the group and {} chats
+970|Delete chat group {} and {} chats? This can't be undone.
+971|Deleted chat group {}
+972|Created chat group {}
+973|Saved chat group {}
+974|Group duplicated ({} chats)
+975|Options

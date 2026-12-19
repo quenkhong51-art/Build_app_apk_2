@@ -929,3 +929,49 @@
 927|No se pudo guardar el gráfico
 928|No se encontró el archivo {}
 929|Descargando…
+930|Seleccionar
+931|Listo
+932|Todo
+933|Grupo de chats
+934|En otros grupos
+935|Este grupo aún no tiene chats
+936|{} seleccionados
+937|Mover a otro grupo
+938|Copiar a un grupo
+939|Seleccionar varios chats
+940|Mover al grupo
+941|Movido al grupo {}
+942|Copiado al grupo {}
+943|Mover {} chats a
+944|Copiar {} chats a
+945|{} chats movidos al grupo {}
+946|{} chats copiados al grupo {}
+947|¿Eliminar {} chats seleccionados? No se puede deshacer.
+948|{} chats eliminados
+949|{} chats
+950|{} chats · con instrucciones propias
+951|Nuevo grupo…
+952|Nuevo grupo de chats
+953|Editar grupo de chats
+954|Por ejemplo: Tiempo
+955|Instrucciones de este grupo
+956|Octopus las sigue en todos los chats de este grupo
+957|Modelo predeterminado
+958|Sin cambio (usar el modelo actual)
+959|Crear grupo de chats
+960|Escribe un nombre de grupo
+961|Editar nombre, instrucciones y modelo
+962|Duplicar grupo
+963|También copia {} chats
+964|Eliminar grupo de chats
+965|Conserva al menos un grupo, ya que cada chat debe pertenecer a uno
+966|¿Eliminar el grupo de chats {}?
+967|El grupo aún tiene {} chats.
+968|Mover {} chats a otro grupo y luego eliminar
+969|Eliminar el grupo y {} chats
+970|¿Eliminar el grupo {} y {} chats? No se puede deshacer.
+971|Grupo {} eliminado
+972|Grupo {} creado
+973|Grupo {} guardado
+974|Grupo duplicado ({} chats)
+975|Opciones

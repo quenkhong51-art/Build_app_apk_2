@@ -2362,6 +2362,71 @@ with sync_playwright() as p:
     check(len(sv) == 1 and sv[0].get("url") == "https://example.invalid/v/clip.mp4" and sv[0].get("mime") == "video/mp4" and "Movies/Octopus/clip.mp4" in pg.locator("#toast").inner_text(), f"Lưu video từ link tải về và báo nơi lưu: {sv}")
     pg.evaluate("closeAll()")
 
+    print("== Nhóm chat: mọi phiên thuộc một nhóm")
+    pr = pg.evaluate("""(() => { closeAll();
+      const ok = projects.length >= 1 && index.every(x => projById(x.proj));
+      const mk = (t) => { const c = newChat(); c.title = t; c.messages.push({role:'user', content:[{type:'text', text:t}]}, {role:'assistant', content:[{type:'text', text:'ok'}]}); saveChat(c); return c.id; };
+      const a = mk('PJ thời tiết Hà Nội'), b = mk('PJ thời tiết Huế'), d = mk('PJ code app');
+      return { ok, first: projects[0].name, cur: curProj().name, a, b, d, inCur: [a, b, d].every(id => projOfId(id) === settings.curProject) }; })()""")
+    check(pr["ok"] and pr["first"] == "Chung" and pr["inCur"], f"phiên cũ và phiên mới đều thuộc nhóm (mặc định Chung): {pr}")
+    pg.evaluate("(() => { createProject(); })()")
+    pg.wait_for_timeout(250)
+    pg.fill("#pje-name", "Thời tiết")
+    pg.fill("#pje-instr", "Luôn trả lời nhiệt độ bằng độ C")
+    pg.click("#cfm-ok")
+    pg.wait_for_timeout(300)
+    wid = pg.evaluate("(() => (projects.find(p => p.name === 'Thời tiết') || {}).id || '')()")
+    check(bool(wid), "tạo nhóm mới bằng hộp Nhóm chat mới")
+    pg.evaluate("closeAll(); openDrawer()")
+    pg.wait_for_timeout(250)
+    pg.click("#dr-selbtn")
+    pg.locator(f'#dr-list [data-open="{pr["a"]}"]').click()
+    pg.locator(f'#dr-list [data-open="{pr["b"]}"]').click()
+    selt = pg.locator("#dr-selbar .dsb-n").inner_text()
+    pg.screenshot(path=f"{SHOTS}/set_9_groups_select.png")
+    pg.click('#dr-selbar [data-sb="move"]')
+    pg.wait_for_timeout(250)
+    pg.click(f'#sheet [data-s="go:{wid}"]')
+    pg.wait_for_timeout(300)
+    mv = pg.evaluate(f"""(() => ({{ a: projOfId('{pr["a"]}'), b: projOfId('{pr["b"]}'), d: projOfId('{pr["d"]}'), sel: !!drSel,
+      shown: [...document.querySelectorAll('#dr-list [data-open]')].map(x => x.dataset.open) }}))()""")
+    check("2" in selt and mv["a"] == wid and mv["b"] == wid and mv["d"] != wid and not mv["sel"], f"chọn nhiều 2 phiên rồi chuyển sang nhóm Thời tiết: {selt} {mv}")
+    check(pr["a"] not in mv["shown"] and pr["d"] in mv["shown"], "ngăn kéo chỉ hiện phiên của nhóm đang mở")
+    pg.click("#dr-proj")
+    pg.wait_for_timeout(250)
+    pg.screenshot(path=f"{SHOTS}/set_9_groups_sheet.png")
+    pg.click(f'#sheet [data-s="go:{wid}"]')
+    pg.wait_for_timeout(300)
+    sw = pg.evaluate(f"""(() => {{ const shown = [...document.querySelectorAll('#dr-list [data-open]')].map(x => x.dataset.open);
+      const c = newChat(); c.messages.push({{role:'user', content:[{{type:'text', text:'x'}}]}}); const sp = systemPrompt(c, settings);
+      return {{ cur: curProj().name, label: document.getElementById('dr-proj').textContent, shown, np: c.proj, instr: sp.includes('Luôn trả lời nhiệt độ bằng độ C') }}; }})()""")
+    check(sw["cur"] == "Thời tiết" and "Thời tiết" in sw["label"] and pr["a"] in sw["shown"] and pr["d"] not in sw["shown"], f"đổi sang nhóm Thời tiết: ngăn kéo hiện đúng phiên của nhóm: {sw}")
+    check(sw["np"] == wid and sw["instr"], "đoạn chat mới tạo trong nhóm đang mở, có hướng dẫn riêng của nhóm")
+    pg.screenshot(path=f"{SHOTS}/set_9_groups_drawer.png")
+    # sao chép 1 phiên sang nhóm Chung qua menu ⋯
+    pg.locator(f'#dr-list [data-menu="{pr["a"]}"]').click()
+    pg.wait_for_timeout(200)
+    pg.click('#sheet [data-s="copy"]')
+    pg.wait_for_timeout(250)
+    chung = pg.evaluate("(() => projects.find(p => p.name === 'Chung').id)()")
+    pg.click(f'#sheet [data-s="go:{chung}"]')
+    pg.wait_for_timeout(300)
+    cp = pg.evaluate(f"""(() => {{ const cs = index.filter(x => x.proj === '{chung}' && x.title === 'PJ thời tiết Hà Nội');
+      const c = cs[0] && loadChat(cs[0].id); return {{ n: cs.length, msgs: c ? c.messages.length : 0, orig: projOfId('{pr["a"]}') }}; }})()""")
+    check(cp["n"] == 1 and cp["msgs"] == 2 and cp["orig"] == wid, f"sao chép phiên sang nhóm Chung: bản gốc vẫn ở nhóm cũ: {cp}")
+    # xoá nhóm còn phiên → chuyển phiên sang Chung rồi xoá
+    pg.evaluate(f"(() => {{ closeAll(); deleteProject('{wid}'); }})()")
+    pg.wait_for_timeout(250)
+    pg.click('#sheet [data-s="move"]')
+    pg.wait_for_timeout(250)
+    pg.click(f'#sheet [data-s="go:{chung}"]')
+    pg.wait_for_timeout(300)
+    dl = pg.evaluate(f"""(() => ({{ gone: !projById('{wid}'), a: projOfId('{pr["a"]}'), cur: curProj().name }}))()""")
+    check(dl["gone"] and dl["a"] == chung and dl["cur"] == "Chung", f"xoá nhóm còn phiên: hỏi trước, chuyển phiên sang nhóm khác rồi xoá: {dl}")
+    last = pg.evaluate("(() => { closeAll(); projects.slice(1).forEach(p => { projects = projects.filter(x => x !== p); }); saveProjects(); deleteProject(projects[0].id); return projects.length; })()")
+    check(last == 1, "không xoá được nhóm cuối cùng (mọi phiên phải thuộc một nhóm)")
+    pg.evaluate(f"""(() => {{ deleteChats(index.filter(x => /^PJ /.test(x.title)).map(x => x.id)); closeAll(); }})()""")
+
     print("== Tạo phiên mới từ đây (fork) trên đoạn chat dài")
     r = pg.evaluate("""() => { const c = newChat(); c.title = 'Dài để fork'; const M = c.messages; let k = 0;
       const tu = (name, input, err) => { const id = 'fk' + (k++); M.push({role:'assistant', content:[{type:'text', text:'bước ' + k}, {type:'tool_use', id, name, input}]});
