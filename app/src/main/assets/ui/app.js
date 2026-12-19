@@ -1190,7 +1190,7 @@ function rzChipSync() {
 }
 function openRzMenu() {
   const lv = curRz();
-  sheet(`<h3>Mức suy luận</h3>${RZ_LEVELS.map(([k, n, d]) => `<button class="opt" data-s="rz:${k}"><span class="oi">${k === 'off' ? '⏻' : k === 'auto' ? '✦' : '💭'.repeat(k === 'low' ? 1 : k === 'medium' ? 2 : 3)}</span><span class="ot"><b>${esc(n)}</b><small>${esc(d)}</small></span>${k === lv ? '<span class="ck">✓</span>' : ''}</button>`).join('')}
+  sheet(`<h3>Mức suy luận</h3>${RZ_LEVELS.map(([k, n, d]) => `<button class="opt" data-s="rz:${k}"><span class="oi">${k === 'off' ? '⏻' : k === 'auto' ? '✦' : `<span class="rzbars">${[1, 2, 3].map(n => `<i class="${n <= (k === 'low' ? 1 : k === 'medium' ? 2 : 3) ? 'on' : ''}"></i>`).join('')}</span>`}</span><span class="ot"><b>${esc(n)}</b><small>${esc(d)}</small></span>${k === lv ? '<span class="ck">✓</span>' : ''}</button>`).join('')}
     <p class="sheet-note">Áp dụng cho đoạn chat này. Mô hình không hỗ trợ chỉnh mức suy luận thì bỏ qua lựa chọn này.</p>`, s => {
     const v = String(s || '').replace(/^rz:/, ''); if (!RZ_LEVELS.some(x => x[0] === v)) return;
     settings.reasoningLevel = v; saveSettings();

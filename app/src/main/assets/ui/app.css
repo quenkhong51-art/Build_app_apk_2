@@ -761,3 +761,7 @@ code.mathraw{white-space:pre-wrap}
 .rz-btn.on .rz-i{filter:none;opacity:1}
 .rz-btn.off .rz-l{text-decoration:line-through;opacity:.8}
 .sheet-note{margin:10px 4px 2px;font:12.5px/1.5 var(--sans);color:var(--muted)}
+.rzbars{display:inline-flex;align-items:flex-end;gap:3px;height:16px}
+.rzbars i{display:block;width:4px;border-radius:2px;background:var(--line)}
+.rzbars i:nth-child(1){height:6px}.rzbars i:nth-child(2){height:11px}.rzbars i:nth-child(3){height:16px}
+.rzbars i.on{background:var(--accent)}
